@@ -1,0 +1,470 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  auth,
+  loadFirestoreWishlist,
+  logOutFirebase,
+  signInWithGoogle,
+  syncFirebaseUserProfile,
+  syncWishlistItemToFirestore,
+} from '../lib/firebase.ts';
+import {
+  INITIAL_STORE_SETTINGS,
+  SEED_CATEGORIES,
+  SEED_PRODUCTS,
+  SEED_REVIEWS,
+} from '../lib/seed-data.ts';
+import type {
+  CartItem,
+  Category,
+  Coupon,
+  Order,
+  Product,
+  Review,
+  StoreSettings,
+  UserProfile,
+} from '../lib/types.ts';
+
+interface ToastMessage {
+  id: string;
+  text: string;
+  tone: 'success' | 'error' | 'info';
+}
+
+interface StoreContextValue {
+  route: string;
+  navigate: (to: string) => void;
+  categories: Category[];
+  products: Product[];
+  reviews: Review[];
+  settings: StoreSettings;
+  loadingStorefront: boolean;
+  storefrontError: string | null;
+  refreshStorefront: () => Promise<void>;
+
+  cart: CartItem[];
+  cartCount: number;
+  isCartOpen: boolean;
+  setCartOpen: (open: boolean) => void;
+  addToCart: (productId: string, variantId?: string, quantity?: number, openDrawer?: boolean) => void;
+  updateCartQty: (productId: string, variantId: string | undefined, qty: number) => void;
+  removeFromCart: (productId: string, variantId?: string) => void;
+  clearCart: () => void;
+  appliedCoupon: Coupon | null;
+  setAppliedCoupon: (coupon: Coupon | null) => void;
+
+  wishlist: string[];
+  isWishlistOpen: boolean;
+  setWishlistOpen: (open: boolean) => void;
+  toggleWishlist: (productId: string) => void;
+
+  isSearchOpen: boolean;
+  setSearchOpen: (open: boolean) => void;
+
+  isAuthModalOpen: boolean;
+  setAuthModalOpen: (open: boolean) => void;
+
+  user: UserProfile | null;
+  authToken: string | null;
+  authProvider: 'local' | 'firebase' | null;
+  loginWithEmail: (email: string, password: string) => Promise<UserProfile>;
+  registerWithEmail: (email: string, password: string, displayName: string) => Promise<UserProfile>;
+  loginWithGoogle: () => Promise<UserProfile>;
+  logout: () => Promise<void>;
+  updateLocalUser: (user: UserProfile) => void;
+
+  lastOrder: Order | null;
+  setLastOrder: (order: Order | null) => void;
+
+  toast: (text: string, tone?: 'success' | 'error' | 'info') => void;
+}
+
+const StoreContext = createContext<StoreContextValue | null>(null);
+
+const CART_STORAGE_KEY = 'thingly_cart_v1';
+const WISHLIST_STORAGE_KEY = 'thingly_wishlist_v1';
+
+export function StoreProvider({ children }: { children: ReactNode }) {
+  const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
+  const [categories, setCategories] = useState<Category[]>(SEED_CATEGORIES);
+  const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
+  const [reviews, setReviews] = useState<Review[]>(SEED_REVIEWS);
+  const [settings, setSettings] = useState<StoreSettings>(INITIAL_STORE_SETTINGS);
+  const [loadingStorefront, setLoadingStorefront] = useState(true);
+  const [storefrontError, setStorefrontError] = useState<string | null>(null);
+
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(CART_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as CartItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [wishlist, setWishlist] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(WISHLIST_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [isCartOpen, setCartOpen] = useState(false);
+  const [isWishlistOpen, setWishlistOpen] = useState(false);
+  const [isSearchOpen, setSearchOpen] = useState(false);
+  const [isAuthModalOpen, setAuthModalOpen] = useState(false);
+  const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
+  const [lastOrder, setLastOrder] = useState<Order | null>(null);
+
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authProvider, setAuthProvider] = useState<'local' | 'firebase' | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const toast = useCallback((text: string, tone: 'success' | 'error' | 'info' = 'success') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
+  }, []);
+
+  const navigate = useCallback((to: string) => {
+    if (to !== window.location.pathname + window.location.search) {
+      window.history.pushState({}, '', to);
+    }
+    setRoute(to);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setRoute(window.location.pathname + window.location.search);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const refreshStorefront = useCallback(async () => {
+    setLoadingStorefront(true);
+    setStorefrontError(null);
+    try {
+      const res = await fetch('/api/storefront');
+      if (!res.ok) throw new Error('Unable to load storefront catalog.');
+      const data = (await res.json()) as {
+        categories: Category[];
+        products: Product[];
+        reviews: Review[];
+        settings: StoreSettings;
+      };
+      setCategories(data.categories);
+      setProducts(data.products);
+      setReviews(data.reviews);
+      setSettings(data.settings);
+    } catch (err) {
+      setStorefrontError(err instanceof Error ? err.message : 'Storefront connection error.');
+    } finally {
+      setLoadingStorefront(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStorefront();
+  }, [refreshStorefront]);
+
+  const exchangeFirebaseToken = useCallback(async (idToken: string): Promise<string | null> => {
+    try {
+      const res = await fetch('/api/auth/firebase', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { token?: string; user?: UserProfile };
+      if (data.token) {
+        setAuthToken(data.token);
+        return data.token;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  // Listen for Firebase Auth state (Google Sign-In)
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser && fbUser.email) {
+        try {
+          const [profile, idToken] = await Promise.all([
+            syncFirebaseUserProfile(
+              fbUser.uid,
+              fbUser.email,
+              fbUser.displayName || fbUser.email.split('@')[0],
+            ),
+            fbUser.getIdToken(),
+          ]);
+          await exchangeFirebaseToken(idToken);
+          setUser(profile);
+          setAuthProvider('firebase');
+          const fbWish = await loadFirestoreWishlist(fbUser.uid);
+          if (fbWish.length > 0) {
+            setWishlist((prev) => Array.from(new Set([...prev, ...fbWish])));
+          }
+        } catch (err) {
+          console.error('Firebase profile sync failed:', err);
+        }
+      }
+    });
+    return unsub;
+  }, [exchangeFirebaseToken]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [cart]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(wishlist));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [wishlist]);
+
+  const addToCart = useCallback(
+    (productId: string, variantId?: string, quantity = 1, openDrawer = true) => {
+      const product = products.find((p) => p.id === productId);
+      if (!product) return;
+      const targetVariantId = variantId ?? product.variants[0]?.id;
+      const variant = product.variants.find((v) => v.id === targetVariantId);
+      const maxStock = variant ? variant.stock : product.stock;
+      if (maxStock <= 0) {
+        toast('This option is currently out of stock.', 'error');
+        return;
+      }
+
+      setCart((prev) => {
+        const existingIdx = prev.findIndex(
+          (item) => item.productId === productId && item.variantId === targetVariantId,
+        );
+        if (existingIdx > -1) {
+          const next = [...prev];
+          const updatedQty = Math.min(maxStock, next[existingIdx].quantity + quantity);
+          next[existingIdx] = { ...next[existingIdx], quantity: updatedQty };
+          return next;
+        }
+        return [...prev, { productId, variantId: targetVariantId, quantity: Math.min(maxStock, quantity) }];
+      });
+
+      toast(`Added ${product.title} to your bag.`);
+      if (openDrawer) setCartOpen(true);
+    },
+    [products, toast],
+  );
+
+  const updateCartQty = useCallback(
+    (productId: string, variantId: string | undefined, qty: number) => {
+      const product = products.find((p) => p.id === productId);
+      const variant = product?.variants.find((v) => v.id === variantId);
+      const maxStock = product ? (variant ? variant.stock : product.stock) : Infinity;
+
+      if (qty > maxStock) {
+        toast(`Only ${maxStock} left in stock for ${product?.title || 'this item'}.`, 'info');
+      }
+
+      setCart((prev) => {
+        if (qty <= 0 || maxStock <= 0) {
+          return prev.filter((item) => !(item.productId === productId && item.variantId === variantId));
+        }
+        const cappedQty = Math.min(maxStock, qty);
+        return prev.map((item) =>
+          item.productId === productId && item.variantId === variantId
+            ? { ...item, quantity: cappedQty }
+            : item,
+        );
+      });
+    },
+    [products, toast],
+  );
+
+  const removeFromCart = useCallback((productId: string, variantId?: string) => {
+    setCart((prev) =>
+      prev.filter((item) => !(item.productId === productId && item.variantId === variantId)),
+    );
+  }, []);
+
+  const clearCart = useCallback(() => {
+    setCart([]);
+    setAppliedCoupon(null);
+  }, []);
+
+  const toggleWishlist = useCallback(
+    (productId: string) => {
+      const exists = wishlist.includes(productId);
+      setWishlist((prev) => (exists ? prev.filter((id) => id !== productId) : [...prev, productId]));
+      if (authProvider === 'firebase' && user) {
+        void syncWishlistItemToFirestore(user.uid, productId, !exists);
+      }
+      toast(exists ? 'Removed from saved items.' : 'Saved to wishlist.');
+    },
+    [authProvider, toast, user, wishlist],
+  );
+
+  const loginWithEmail = useCallback(
+    async (email: string, password: string): Promise<UserProfile> => {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Sign in failed.');
+      setUser(data.user);
+      setAuthToken(data.token);
+      setAuthProvider('local');
+      setAuthModalOpen(false);
+      toast(`Welcome back, ${data.user.displayName}.`);
+      return data.user;
+    },
+    [toast],
+  );
+
+  const registerWithEmail = useCallback(
+    async (email: string, password: string, displayName: string): Promise<UserProfile> => {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, displayName }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Registration failed.');
+      setUser(data.user);
+      setAuthToken(data.token);
+      setAuthProvider('local');
+      setAuthModalOpen(false);
+      toast(`Account created for ${data.user.displayName}.`);
+      return data.user;
+    },
+    [toast],
+  );
+
+  const loginWithGoogle = useCallback(async (): Promise<UserProfile> => {
+    const result = await signInWithGoogle();
+    const fbUser = result.user;
+    if (!fbUser.email) throw new Error('Google account email is unavailable.');
+    const [profile, idToken] = await Promise.all([
+      syncFirebaseUserProfile(
+        fbUser.uid,
+        fbUser.email,
+        fbUser.displayName || fbUser.email.split('@')[0],
+      ),
+      fbUser.getIdToken(),
+    ]);
+    await exchangeFirebaseToken(idToken);
+    setUser(profile);
+    setAuthProvider('firebase');
+    setAuthModalOpen(false);
+    toast(`Signed in as ${profile.displayName}.`);
+    return profile;
+  }, [exchangeFirebaseToken, toast]);
+
+  const logout = useCallback(async () => {
+    if (authProvider === 'firebase') {
+      await logOutFirebase();
+    }
+    setUser(null);
+    setAuthToken(null);
+    setAuthProvider(null);
+    toast('Signed out.');
+  }, [authProvider, toast]);
+
+  const cartCount = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart],
+  );
+
+  const value: StoreContextValue = {
+    route,
+    navigate,
+    categories,
+    products,
+    reviews,
+    settings,
+    loadingStorefront,
+    storefrontError,
+    refreshStorefront,
+    cart,
+    cartCount,
+    isCartOpen,
+    setCartOpen,
+    addToCart,
+    updateCartQty,
+    removeFromCart,
+    clearCart,
+    appliedCoupon,
+    setAppliedCoupon,
+    wishlist,
+    isWishlistOpen,
+    setWishlistOpen,
+    toggleWishlist,
+    isSearchOpen,
+    setSearchOpen,
+    isAuthModalOpen,
+    setAuthModalOpen,
+    user,
+    authToken,
+    authProvider,
+    loginWithEmail,
+    registerWithEmail,
+    loginWithGoogle,
+    logout,
+    updateLocalUser: setUser,
+    lastOrder,
+    setLastOrder,
+    toast,
+  };
+
+  return (
+    <StoreContext.Provider value={value}>
+      {children}
+      {/* Accessible Toast Region */}
+      <div
+        className="fixed bottom-20 md:bottom-6 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm"
+        aria-live="polite"
+      >
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            role="status"
+            className={`pointer-events-auto px-4 py-3 rounded-lg shadow-lg border text-sm font-medium transition-all ${
+              t.tone === 'error'
+                ? 'bg-red-600 text-white border-red-700'
+                : t.tone === 'info'
+                  ? 'bg-gray-900 text-white border-gray-800'
+                  : 'bg-gray-900 text-white border-gray-800'
+            }`}
+          >
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </StoreContext.Provider>
+  );
+}
+
+export function useStore() {
+  const ctx = useContext(StoreContext);
+  if (!ctx) throw new Error('useStore must be used inside StoreProvider');
+  return ctx;
+}

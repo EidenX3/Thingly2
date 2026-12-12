@@ -1,0 +1,6 @@
+{
+  "name": "Thingly",
+  "description": "Thingly — Curated lifestyle objects, ambient lighting, kinetic desk sculptures, and aesthetic room decor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

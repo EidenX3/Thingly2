@@ -1,0 +1,958 @@
+import { useEffect, useState } from 'react';
+import { Check, EyeOff, Plus, Trash2, X } from 'lucide-react';
+import { formatCurrency, slugify } from '../../lib/catalog-utils.ts';
+import { updateOrderInFirestore } from '../../lib/firebase.ts';
+import type {
+  Category,
+  Coupon,
+  CustomerSummary,
+  FulfillmentStatus,
+  Order,
+  PaymentStatus,
+  Review,
+  StoreSettings,
+} from '../../lib/types.ts';
+
+interface ModuleProps {
+  authToken: string | null;
+  onChanged: () => Promise<void>;
+  toast: (text: string, tone?: 'success' | 'error' | 'info') => void;
+}
+
+export function AdminCategories({
+  categories,
+  authToken,
+  onChanged,
+  toast,
+}: ModuleProps & { categories: Category[] }) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [coverImage, setCoverImage] = useState('/src/assets/images/product_sunset_lamp_1797063300076.jpg');
+  const [seoDescription, setSeoDescription] = useState('');
+  const [featured, setFeatured] = useState(true);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/admin/categories', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({
+        name,
+        slug: slugify(name),
+        description,
+        coverImage,
+        seoDescription,
+        featured,
+      }),
+    });
+    if (!res.ok) {
+      toast('Could not create category.', 'error');
+      return;
+    }
+    setName('');
+    setDescription('');
+    setSeoDescription('');
+    await onChanged();
+    toast('Category added.');
+  };
+
+  const toggleFeatured = async (cat: Category) => {
+    await fetch(`/api/admin/categories/${cat.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ featured: !cat.featured }),
+    });
+    await onChanged();
+    toast('Category visibility updated.');
+  };
+
+  const handleDelete = async (id: string) => {
+    await fetch(`/api/admin/categories/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    await onChanged();
+    toast('Category removed.');
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="lg:col-span-7 bg-white border border-gray-200 rounded-xl divide-y divide-gray-100">
+        {categories.map((cat) => (
+          <div key={cat.id} className="p-4 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={cat.coverImage}
+                alt={cat.name}
+                referrerPolicy="no-referrer"
+                className="w-12 h-12 rounded-lg object-cover bg-gray-100 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-gray-900 truncate">{cat.name}</div>
+                <div className="text-xs text-gray-500 truncate">{cat.description}</div>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => void toggleFeatured(cat)}
+                className={`px-2.5 py-1 rounded text-xs font-semibold border ${
+                  cat.featured
+                    ? 'bg-indigo-50 text-[#4F46E5] border-indigo-200'
+                    : 'bg-gray-50 text-gray-600 border-gray-200'
+                }`}
+              >
+                {cat.featured ? 'Featured' : 'Hidden'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDelete(cat.id)}
+                aria-label={`Delete category ${cat.name}`}
+                className="p-1.5 text-gray-400 hover:text-red-600"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <form
+        onSubmit={handleCreate}
+        className="lg:col-span-5 bg-white border border-gray-200 rounded-xl p-5 space-y-3"
+      >
+        <h2 className="font-display text-base font-semibold text-gray-900 flex items-center gap-2">
+          <Plus className="w-4 h-4 text-[#4F46E5]" />
+          <span>New Collection</span>
+        </h2>
+        <input
+          type="text"
+          required
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Category Name"
+          className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+        />
+        <textarea
+          rows={2}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder="Collection description"
+          className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+        />
+        <input
+          type="text"
+          value={coverImage}
+          onChange={(e) => setCoverImage(e.target.value)}
+          placeholder="Cover Image Path"
+          className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+        />
+        <input
+          type="text"
+          value={seoDescription}
+          onChange={(e) => setSeoDescription(e.target.value)}
+          placeholder="SEO Meta Description"
+          className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+        />
+        <label className="flex items-center gap-2 text-sm text-gray-700">
+          <input
+            type="checkbox"
+            checked={featured}
+            onChange={(e) => setFeatured(e.target.checked)}
+            className="accent-[#4F46E5]"
+          />
+          <span>Feature on homepage</span>
+        </label>
+        <button
+          type="submit"
+          className="w-full py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
+        >
+          Create Category
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function AdminOrders({
+  orders,
+  selectedOrder,
+  onSelectOrder,
+  authToken,
+  onChanged,
+  toast,
+}: ModuleProps & {
+  orders: Order[];
+  selectedOrder: Order | null;
+  onSelectOrder: (order: Order | null) => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+
+  const [carrier, setCarrier] = useState(selectedOrder?.trackingCarrier || '');
+  const [trackingNum, setTrackingNum] = useState(selectedOrder?.trackingNumber || '');
+  const [fulfillment, setFulfillment] = useState<FulfillmentStatus>(
+    selectedOrder?.fulfillmentStatus || 'PENDING',
+  );
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>(
+    selectedOrder?.paymentStatus || 'PENDING',
+  );
+  const [refundAmount, setRefundAmount] = useState('');
+
+  useEffect(() => {
+    if (selectedOrder) {
+      setCarrier(selectedOrder.trackingCarrier || '');
+      setTrackingNum(selectedOrder.trackingNumber || '');
+      setFulfillment(selectedOrder.fulfillmentStatus);
+      setPaymentStatus(selectedOrder.paymentStatus);
+      setRefundAmount('');
+    }
+  }, [selectedOrder]);
+
+  const openOrder = (ord: Order) => {
+    onSelectOrder(ord);
+    setCarrier(ord.trackingCarrier || '');
+    setTrackingNum(ord.trackingNumber || '');
+    setFulfillment(ord.fulfillmentStatus);
+    setPaymentStatus(ord.paymentStatus);
+    setRefundAmount('');
+  };
+
+  const handleUpdateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedOrder) return;
+    const payload: Record<string, unknown> = {
+      fulfillmentStatus: fulfillment,
+      trackingCarrier: carrier,
+      trackingNumber: trackingNum,
+      refundAmount: refundAmount ? Number(refundAmount) : undefined,
+    };
+    if (paymentStatus !== selectedOrder.paymentStatus) {
+      payload.paymentStatus = paymentStatus;
+    }
+
+    const res = await fetch(`/api/admin/orders/${selectedOrder.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast(data.error || 'Failed to update order.', 'error');
+      return;
+    }
+    void updateOrderInFirestore(data.order);
+    onSelectOrder(data.order);
+    setRefundAmount('');
+    await onChanged();
+    toast(`Order ${data.order.orderNumber} updated.`);
+  };
+
+  const filtered = orders.filter((o) => {
+    if (statusFilter !== 'ALL' && o.fulfillmentStatus !== statusFilter) return false;
+    if (!search.trim()) return true;
+    const q = search.toLowerCase();
+    return (
+      o.orderNumber.toLowerCase().includes(q) ||
+      o.customerName.toLowerCase().includes(q) ||
+      o.customerEmail.toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search order ID, customer, email..."
+          className="w-full max-w-xs px-3.5 py-2 text-sm bg-white border border-gray-300 rounded-lg"
+        />
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          aria-label="Filter orders by fulfillment status"
+          className="px-3.5 py-2 text-sm bg-white border border-gray-300 rounded-lg"
+        >
+          <option value="ALL">All Statuses</option>
+          <option value="PENDING">Pending</option>
+          <option value="PROCESSING">Processing</option>
+          <option value="SHIPPED">Shipped</option>
+          <option value="DELIVERED">Delivered</option>
+          <option value="CANCELLED">Cancelled</option>
+        </select>
+      </div>
+
+      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs text-gray-500">
+                <th className="p-3 font-medium">Order</th>
+                <th className="p-3 font-medium">Customer</th>
+                <th className="p-3 font-medium">Payment</th>
+                <th className="p-3 font-medium">Fulfillment</th>
+                <th className="p-3 font-medium text-right">Total</th>
+                <th className="p-3 font-medium text-right">Manage</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {filtered.map((ord) => (
+                <tr key={ord.id} className="hover:bg-gray-50">
+                  <td className="p-3">
+                    <div className="font-mono-num font-semibold text-gray-900">
+                      {ord.orderNumber}
+                    </div>
+                    <div className="text-[11px] text-gray-500">
+                      {new Date(ord.createdAt).toLocaleDateString()}
+                    </div>
+                  </td>
+                  <td className="p-3">
+                    <div className="font-medium text-gray-900">{ord.customerName}</div>
+                    <div className="text-xs text-gray-500">{ord.customerEmail}</div>
+                  </td>
+                  <td className="p-3 text-xs">
+                    <span className="font-semibold text-gray-800">{ord.paymentStatus}</span>
+                    <span className="text-gray-400">
+                      {' '}
+                      · {ord.paymentMethod === 'ONLINE' ? 'Online Payment' : 'COD'}
+                    </span>
+                  </td>
+                  <td className="p-3 text-xs font-semibold text-[#4F46E5]">
+                    {ord.fulfillmentStatus}
+                  </td>
+                  <td className="p-3 text-right font-mono-num font-semibold text-gray-900">
+                    {formatCurrency(ord.total)}
+                  </td>
+                  <td className="p-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => openOrder(ord)}
+                      className="text-xs font-semibold text-[#4F46E5] hover:underline"
+                    >
+                      Open
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Order Detail Drawer */}
+      {selectedOrder && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div className="fixed inset-0 bg-black/40" onClick={() => onSelectOrder(null)} />
+          <div className="relative z-10 w-full max-w-lg bg-white h-full overflow-y-auto p-6 shadow-2xl space-y-6">
+            <div className="flex items-center justify-between border-b border-gray-200 pb-4">
+              <div>
+                <h2 className="font-display text-lg font-bold text-gray-900">
+                  Order {selectedOrder.orderNumber}
+                </h2>
+                <p className="text-xs text-gray-500">
+                  {selectedOrder.customerName} · {selectedOrder.customerEmail} ·{' '}
+                  {selectedOrder.paymentMethod === 'ONLINE' ? 'Online Payment' : 'Cash on Delivery'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectOrder(null)}
+                aria-label="Close order drawer"
+                className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-sm space-y-2">
+              <div className="font-semibold text-gray-900">Shipping Address</div>
+              <p className="text-gray-600 text-xs leading-relaxed">
+                {selectedOrder.shippingAddress.fullName} ({selectedOrder.shippingAddress.phone})
+                <br />
+                {selectedOrder.shippingAddress.line1}
+                <br />
+                {selectedOrder.shippingAddress.city}, {selectedOrder.shippingAddress.state}{' '}
+                {selectedOrder.shippingAddress.postalCode}
+              </p>
+            </div>
+
+            <div className="border-t border-gray-200 pt-4 space-y-2">
+              <div className="text-sm font-semibold text-gray-900">Items</div>
+              {selectedOrder.items.map((it) => (
+                <div key={`${it.productId}-${it.sku}`} className="flex justify-between text-xs">
+                  <span className="text-gray-700">
+                    {it.title} {it.variantName ? `(${it.variantName})` : ''} × {it.quantity}
+                  </span>
+                  <span className="font-mono-num">{formatCurrency(it.price * it.quantity)}</span>
+                </div>
+              ))}
+              <div className="flex justify-between text-sm font-bold pt-2 border-t border-gray-100">
+                <span>Total (Refunded: {formatCurrency(selectedOrder.refundedAmount)})</span>
+                <span className="font-mono-num">{formatCurrency(selectedOrder.total)}</span>
+              </div>
+            </div>
+
+            <form onSubmit={handleUpdateOrder} className="border-t border-gray-200 pt-4 space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Fulfillment Status
+                  </label>
+                  <select
+                    aria-label="Fulfillment Status"
+                    value={fulfillment}
+                    onChange={(e) => setFulfillment(e.target.value as FulfillmentStatus)}
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+                  >
+                    <option value="PENDING">PENDING</option>
+                    <option value="PROCESSING">PROCESSING</option>
+                    <option value="SHIPPED">SHIPPED</option>
+                    <option value="DELIVERED">DELIVERED</option>
+                    <option value="CANCELLED">CANCELLED</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Payment Status
+                  </label>
+                  <select
+                    aria-label="Payment Status"
+                    value={paymentStatus}
+                    onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+                  >
+                    <option value="PENDING">PENDING</option>
+                    <option value="PAID">PAID</option>
+                    <option value="PARTIAL_REFUND">PARTIAL_REFUND</option>
+                    <option value="REFUNDED">REFUNDED</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">Carrier</label>
+                  <input
+                    type="text"
+                    value={carrier}
+                    onChange={(e) => setCarrier(e.target.value)}
+                    placeholder="UPS / FedEx"
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 mb-1">
+                    Tracking Number
+                  </label>
+                  <input
+                    type="text"
+                    value={trackingNum}
+                    onChange={(e) => setTrackingNum(e.target.value)}
+                    placeholder="1Z999..."
+                    className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">
+                  Issue Partial / Full Refund ($)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max={Math.max(0, selectedOrder.total - selectedOrder.refundedAmount)}
+                  value={refundAmount}
+                  onChange={(e) => setRefundAmount(e.target.value)}
+                  placeholder="Optional refund amount"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
+              >
+                Save Order Changes
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AdminCustomers({
+  customers,
+  orders,
+}: {
+  customers: CustomerSummary[];
+  orders: Order[];
+}) {
+  const [selectedEmail, setSelectedEmail] = useState<string | null>(null);
+  const drillOrders = selectedEmail
+    ? orders.filter((o) => o.customerEmail.toLowerCase() === selectedEmail.toLowerCase())
+    : [];
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="lg:col-span-7 bg-white border border-gray-200 rounded-xl overflow-hidden">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-gray-200 bg-gray-50 text-left text-xs text-gray-500">
+              <th className="p-3 font-medium">Customer</th>
+              <th className="p-3 font-medium text-right">Orders</th>
+              <th className="p-3 font-medium text-right">Lifetime Spend</th>
+              <th className="p-3 font-medium text-right">Details</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {customers.map((c) => (
+              <tr key={c.email} className="hover:bg-gray-50">
+                <td className="p-3">
+                  <div className="font-semibold text-gray-900">{c.displayName}</div>
+                  <div className="text-xs text-gray-500">{c.email}</div>
+                </td>
+                <td className="p-3 text-right font-mono-num">{c.totalOrders}</td>
+                <td className="p-3 text-right font-mono-num font-semibold text-gray-900">
+                  {formatCurrency(c.lifetimeSpend)}
+                </td>
+                <td className="p-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEmail(c.email)}
+                    className="text-xs font-semibold text-[#4F46E5] hover:underline"
+                  >
+                    History
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="lg:col-span-5 bg-white border border-gray-200 rounded-xl p-5">
+        <h2 className="font-display text-base font-semibold text-gray-900 mb-3">
+          {selectedEmail ? `Orders for ${selectedEmail}` : 'Select a customer'}
+        </h2>
+        {!selectedEmail ? (
+          <p className="text-xs text-gray-500">
+            Click History next to any customer row to inspect their orders.
+          </p>
+        ) : drillOrders.length === 0 ? (
+          <p className="text-xs text-gray-500">No orders placed yet.</p>
+        ) : (
+          <div className="divide-y divide-gray-100">
+            {drillOrders.map((ord) => (
+              <div key={ord.id} className="py-2.5 flex justify-between text-xs">
+                <div>
+                  <span className="font-mono-num font-semibold text-gray-900">
+                    {ord.orderNumber}
+                  </span>
+                  <span className="text-gray-500 ml-2">{ord.fulfillmentStatus}</span>
+                </div>
+                <span className="font-mono-num font-semibold">{formatCurrency(ord.total)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function AdminCoupons({
+  coupons,
+  authToken,
+  onChanged,
+  toast,
+}: ModuleProps & { coupons: Coupon[] }) {
+  const [code, setCode] = useState('');
+  const [type, setType] = useState<'PERCENT' | 'FIXED'>('PERCENT');
+  const [value, setValue] = useState(15);
+  const [minOrderValue, setMinOrderValue] = useState(50);
+  const [usageLimit, setUsageLimit] = useState(100);
+  const [expiresAt, setExpiresAt] = useState('2027-12-31');
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/admin/coupons', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ code, type, value, minOrderValue, usageLimit, expiresAt, active: true }),
+    });
+    if (!res.ok) {
+      toast('Could not create promo code.', 'error');
+      return;
+    }
+    setCode('');
+    await onChanged();
+    toast('Promo code created.');
+  };
+
+  const toggleActive = async (c: Coupon) => {
+    await fetch(`/api/admin/coupons/${c.id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ active: !c.active }),
+    });
+    await onChanged();
+    toast('Promo status updated.');
+  };
+
+  const deleteCoupon = async (id: string) => {
+    await fetch(`/api/admin/coupons/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    await onChanged();
+    toast('Promo code deleted.');
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="lg:col-span-7 bg-white border border-gray-200 rounded-xl divide-y divide-gray-100">
+        {coupons.map((c) => (
+          <div key={c.id} className="p-4 flex items-center justify-between gap-4">
+            <div>
+              <div className="font-mono-num text-sm font-bold text-gray-900">{c.code}</div>
+              <div className="text-xs text-gray-500 mt-0.5">
+                {c.type === 'PERCENT' ? `${c.value}% off` : `${formatCurrency(c.value)} off`} · Min{' '}
+                {formatCurrency(c.minOrderValue)} · Used {c.usedCount}/{c.usageLimit}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void toggleActive(c)}
+                className={`px-2.5 py-1 rounded text-xs font-semibold border ${
+                  c.active
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-gray-50 text-gray-600 border-gray-200'
+                }`}
+              >
+                {c.active ? 'Active' : 'Paused'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void deleteCoupon(c.id)}
+                aria-label={`Delete coupon ${c.code}`}
+                className="p-1.5 text-gray-400 hover:text-red-600"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <form
+        onSubmit={handleCreate}
+        className="lg:col-span-5 bg-white border border-gray-200 rounded-xl p-5 space-y-3"
+      >
+        <h2 className="font-display text-base font-semibold text-gray-900">Create Promo Code</h2>
+        <input
+          type="text"
+          required
+          value={code}
+          onChange={(e) => setCode(e.target.value.toUpperCase())}
+          placeholder="NIGHT20"
+          className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+        />
+        <div className="grid grid-cols-2 gap-2">
+          <select
+            value={type}
+            onChange={(e) => setType(e.target.value as 'PERCENT' | 'FIXED')}
+            className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+          >
+            <option value="PERCENT">Percentage (%)</option>
+            <option value="FIXED">Fixed Amount ($)</option>
+          </select>
+          <input
+            type="number"
+            min="1"
+            value={value}
+            onChange={(e) => setValue(Number(e.target.value))}
+            className="px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[11px] text-gray-500 mb-1">Min Order ($)</label>
+            <input
+              type="number"
+              min="0"
+              value={minOrderValue}
+              onChange={(e) => setMinOrderValue(Number(e.target.value))}
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-gray-500 mb-1">Usage Limit</label>
+            <input
+              type="number"
+              min="1"
+              value={usageLimit}
+              onChange={(e) => setUsageLimit(Number(e.target.value))}
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+            />
+          </div>
+        </div>
+        <div>
+          <label className="block text-[11px] text-gray-500 mb-1">Expiration Date</label>
+          <input
+            type="date"
+            value={expiresAt}
+            onChange={(e) => setExpiresAt(e.target.value)}
+            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+          />
+        </div>
+        <button
+          type="submit"
+          className="w-full py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
+        >
+          Create Code
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function AdminReviews({
+  reviews,
+  authToken,
+  onChanged,
+  toast,
+}: ModuleProps & { reviews: Review[] }) {
+  const updateStatus = async (id: string, status: 'approved' | 'hidden') => {
+    await fetch(`/api/admin/reviews/${id}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ status }),
+    });
+    await onChanged();
+    toast(`Review marked ${status}.`);
+  };
+
+  const removeReview = async (id: string) => {
+    await fetch(`/api/admin/reviews/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    await onChanged();
+    toast('Review deleted.');
+  };
+
+  return (
+    <div className="bg-white border border-gray-200 rounded-xl divide-y divide-gray-100">
+      {reviews.map((rev) => (
+        <div key={rev.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-semibold text-gray-900">{rev.authorName}</span>
+              <span className="font-mono-num text-amber-600">{rev.rating}.0 ★</span>
+              <span className="text-gray-400">·</span>
+              <span className="font-semibold uppercase text-gray-600">{rev.status}</span>
+            </div>
+            <p className="text-sm text-gray-700">{rev.comment}</p>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void updateStatus(rev.id, 'approved')}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Approve</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void updateStatus(rev.id, 'hidden')}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-gray-700 hover:bg-gray-50"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              <span>Hide</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void removeReview(rev.id)}
+              aria-label={`Delete review by ${rev.authorName}`}
+              className="p-1.5 rounded-lg text-gray-400 hover:text-red-600"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function AdminSettings({
+  settings,
+  authToken,
+  onChanged,
+  toast,
+}: ModuleProps & { settings: StoreSettings }) {
+  const [form, setForm] = useState<StoreSettings>(settings);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/admin/settings', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify(form),
+    });
+    if (!res.ok) {
+      toast('Could not save settings.', 'error');
+      return;
+    }
+    await onChanged();
+    toast('Storefront CMS & settings saved.');
+  };
+
+  return (
+    <form
+      onSubmit={handleSave}
+      className="max-w-3xl bg-white border border-gray-200 rounded-xl p-6 space-y-5"
+    >
+      <h2 className="font-display text-lg font-bold text-gray-900">
+        Storefront CMS & Operations
+      </h2>
+
+      <div className="space-y-3">
+        <div>
+          <label className="block text-xs font-medium text-gray-700 mb-1">
+            Announcement Bar Text
+          </label>
+          <input
+            type="text"
+            value={form.announcementText}
+            onChange={(e) => setForm({ ...form, announcementText: e.target.value })}
+            className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-gray-700 mb-1">Hero Headline</label>
+          <input
+            type="text"
+            value={form.heroTitle}
+            onChange={(e) => setForm({ ...form, heroTitle: e.target.value })}
+            className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg"
+          />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-gray-700 mb-1">Hero Subtitle</label>
+          <textarea
+            rows={2}
+            value={form.heroSubtitle}
+            onChange={(e) => setForm({ ...form, heroSubtitle: e.target.value })}
+            className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-gray-700 mb-1">Hero CTA Label</label>
+            <input
+              type="text"
+              value={form.heroCtaText}
+              onChange={(e) => setForm({ ...form, heroCtaText: e.target.value })}
+              className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-700 mb-1">Hero CTA Link</label>
+            <input
+              type="text"
+              value={form.heroCtaLink}
+              onChange={(e) => setForm({ ...form, heroCtaLink: e.target.value })}
+              className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2">
+          <div>
+            <label className="block text-xs font-medium text-gray-700 mb-1">
+              Shipping Rate ($)
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              value={form.shippingRate}
+              onChange={(e) => setForm({ ...form, shippingRate: Number(e.target.value) })}
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-700 mb-1">
+              Free Threshold ($)
+            </label>
+            <input
+              type="number"
+              step="1"
+              value={form.freeShippingThreshold}
+              onChange={(e) =>
+                setForm({ ...form, freeShippingThreshold: Number(e.target.value) })
+              }
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-700 mb-1">Tax Rate</label>
+            <input
+              type="number"
+              step="0.01"
+              value={form.taxRate}
+              onChange={(e) => setForm({ ...form, taxRate: Number(e.target.value) })}
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-700 mb-1">Support Email</label>
+            <input
+              type="email"
+              value={form.contactEmail}
+              onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+            />
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="submit"
+        className="px-6 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
+      >
+        Publish Settings
+      </button>
+    </form>
+  );
+}

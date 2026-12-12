@@ -1,0 +1,202 @@
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Package, Truck } from 'lucide-react';
+import { useStore } from '../context/StoreContext.tsx';
+import { formatCurrency } from '../lib/catalog-utils.ts';
+import type { FulfillmentStatus, Order } from '../lib/types.ts';
+
+interface OrderConfirmationPageProps {
+  orderNumber: string;
+}
+
+const TIMELINE_STEPS: FulfillmentStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED'];
+
+export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProps) {
+  const { lastOrder, authToken, navigate } = useStore();
+  const [lookedUpOrder, setLookedUpOrder] = useState<Order | null>(null);
+
+  const matchedLastOrder =
+    lastOrder && lastOrder.orderNumber.toUpperCase() === orderNumber.toUpperCase()
+      ? lastOrder
+      : null;
+
+  useEffect(() => {
+    const emailParam = matchedLastOrder?.customerEmail;
+    if (!authToken && !emailParam) return;
+    let cancelled = false;
+    const params = new URLSearchParams({ orderNumber });
+    if (emailParam) params.set('email', emailParam);
+    const headers: HeadersInit = {};
+    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+    fetch(`/api/orders/lookup?${params.toString()}`, { headers })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.order) {
+          setLookedUpOrder(data.order as Order);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, matchedLastOrder?.customerEmail, orderNumber]);
+
+  const order = lookedUpOrder ?? matchedLastOrder;
+
+  if (!order) {
+    return (
+      <main className="max-w-2xl mx-auto px-4 sm:px-6 py-20 text-center">
+        <Package className="w-10 h-10 text-gray-400 mx-auto mb-3" />
+        <h1 className="font-display text-2xl font-bold text-gray-900">
+          Order {orderNumber}
+        </h1>
+        <p className="text-sm text-gray-600 mt-2 mb-6">
+          Sign in to your account to view full receipt details and live tracking updates.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate('/account')}
+          className="px-5 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold"
+        >
+          Go to Account
+        </button>
+      </main>
+    );
+  }
+
+  const currentIdx = Math.max(0, TIMELINE_STEPS.indexOf(order.fulfillmentStatus));
+  const paymentMethodLabel =
+    order.paymentMethod === 'ONLINE' ? 'Online Payment' : 'Cash on Delivery';
+
+  return (
+    <main className="max-w-3xl mx-auto px-4 sm:px-6 pt-10 pb-24">
+      <div className="bg-white border border-gray-200 rounded-2xl p-6 sm:p-10 space-y-8">
+        <div className="flex items-start gap-4">
+          <CheckCircle2 className="w-9 h-9 text-emerald-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="text-xs font-mono-num uppercase tracking-wider text-emerald-700 font-semibold">
+              Order {order.orderNumber} Confirmed
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-gray-900 mt-1">
+              Thank you, {order.customerName}
+            </h1>
+            <p className="text-sm text-gray-600 mt-1">
+              Confirmation sent to {order.customerEmail}. Payment status:{' '}
+              <span className="font-semibold text-gray-900">{order.paymentStatus}</span> (
+              {paymentMethodLabel}).
+            </p>
+          </div>
+        </div>
+
+        {/* Status Timeline */}
+        <div className="border-y border-gray-200 py-6">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">
+            Fulfillment Timeline
+          </h2>
+          <div className="grid grid-cols-4 gap-2">
+            {TIMELINE_STEPS.map((step, idx) => {
+              const reached = idx <= currentIdx;
+              return (
+                <div key={step} className="space-y-2">
+                  <div
+                    className={`h-1.5 rounded-full ${
+                      reached ? 'bg-[#4F46E5]' : 'bg-gray-200'
+                    }`}
+                  />
+                  <div
+                    className={`text-xs font-semibold ${
+                      reached ? 'text-gray-900' : 'text-gray-400'
+                    }`}
+                  >
+                    {step}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Receipt Summary */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 text-sm">
+          <div>
+            <h3 className="font-semibold text-gray-900 mb-1.5">Shipping To</h3>
+            <p className="text-gray-600">
+              {order.shippingAddress.fullName}
+              <br />
+              {order.shippingAddress.line1}
+              {order.shippingAddress.line2 ? `, ${order.shippingAddress.line2}` : ''}
+              <br />
+              {order.shippingAddress.city}, {order.shippingAddress.state}{' '}
+              {order.shippingAddress.postalCode}
+              <br />
+              {order.shippingAddress.country}
+            </p>
+          </div>
+          <div>
+            <h3 className="font-semibold text-gray-900 mb-1.5">Delivery Method</h3>
+            <p className="text-gray-600 flex items-center gap-2">
+              <Truck className="w-4 h-4 text-[#4F46E5]" />
+              <span>{order.shippingMethod} Shipping</span>
+            </p>
+          </div>
+        </div>
+
+        <div className="border-t border-gray-200 pt-5 space-y-3">
+          <h3 className="text-sm font-semibold text-gray-900">Items Ordered</h3>
+          {order.items.map((item) => (
+            <div key={`${item.productId}-${item.sku}`} className="flex justify-between text-sm">
+              <span className="text-gray-700">
+                {item.title} {item.variantName ? `(${item.variantName})` : ''} × {item.quantity}
+              </span>
+              <span className="font-mono-num font-medium text-gray-900">
+                {formatCurrency(item.price * item.quantity)}
+              </span>
+            </div>
+          ))}
+          <div className="border-t border-gray-100 pt-3 space-y-1.5 text-sm">
+            <div className="flex justify-between text-gray-600">
+              <span>Subtotal</span>
+              <span className="font-mono-num">{formatCurrency(order.subtotal)}</span>
+            </div>
+            {order.discountAmount > 0 && (
+              <div className="flex justify-between text-emerald-700">
+                <span>Discount</span>
+                <span className="font-mono-num">-{formatCurrency(order.discountAmount)}</span>
+              </div>
+            )}
+            <div className="flex justify-between text-gray-600">
+              <span>Shipping</span>
+              <span className="font-mono-num">
+                {order.shippingAmount === 0 ? 'FREE' : formatCurrency(order.shippingAmount)}
+              </span>
+            </div>
+            <div className="flex justify-between text-gray-600">
+              <span>Tax</span>
+              <span className="font-mono-num">{formatCurrency(order.taxAmount)}</span>
+            </div>
+            <div className="flex justify-between text-base font-bold text-gray-900 pt-2 border-t border-gray-200">
+              <span>Total</span>
+              <span className="font-mono-num">{formatCurrency(order.total)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-3 pt-2">
+          <button
+            type="button"
+            onClick={() => navigate('/shop')}
+            className="px-5 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
+          >
+            Continue Shopping
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/account')}
+            className="px-5 py-2.5 rounded-lg border border-gray-300 text-sm font-semibold text-gray-800 hover:bg-gray-50"
+          >
+            View Order History
+          </button>
+        </div>
+      </div>
+    </main>
+  );
+}
