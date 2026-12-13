@@ -1,4 +1,5 @@
 import { useStore } from '../context/StoreContext.tsx';
+import { ThinglyLogo } from './ThinglyLogo.tsx';
 
 export function Footer() {
   const { route, navigate, categories, settings } = useStore();
@@ -8,7 +9,7 @@ export function Footer() {
     <footer className="bg-white border-t border-gray-200 mt-20 pb-20 md:pb-12">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
         <div>
-          <span className="font-display text-lg font-bold text-gray-900">Thingly</span>
+          <ThinglyLogo className="h-7 w-auto" />
           <p className="mt-3 text-sm text-gray-600 leading-relaxed max-w-xs">
             Curated ambient lighting, kinetic desk sculptures, and tactile objects designed to elevate everyday spaces.
           </p>
@@ -52,10 +53,22 @@ export function Footer() {
             </li>
             <li>
               <a
-                href="/account"
+                href="/about"
                 onClick={(e) => {
                   e.preventDefault();
-                  navigate('/account');
+                  navigate('/about');
+                }}
+                className="hover:text-gray-900 transition-colors"
+              >
+                About Us
+              </a>
+            </li>
+            <li>
+              <a
+                href="/track-order"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('/track-order');
                 }}
                 className="hover:text-gray-900 transition-colors"
               >
@@ -78,17 +91,13 @@ export function Footer() {
         </div>
 
         <div>
-          <h2 className="text-sm font-semibold text-gray-900 mb-3">Store Operations</h2>
+          <h2 className="text-sm font-semibold text-gray-900 mb-3">Store Guarantee</h2>
           <p className="text-sm text-gray-600 mb-3">
-            Complimentary shipping over ${settings.freeShippingThreshold.toFixed(0)} · 30-day studio trial.
+            Complimentary shipping over ৳{settings.freeShippingThreshold.toFixed(0)} · 30-day studio trial.
           </p>
-          <button
-            type="button"
-            onClick={() => navigate('/admin')}
-            className="text-sm font-medium text-[#4F46E5] hover:underline underline-offset-4"
-          >
-            Admin Console
-          </button>
+          <p className="text-xs text-gray-500">
+            Insured packaging and real-time order updates included.
+          </p>
         </div>
       </div>
       <div className="border-t border-gray-100 py-5 px-4 sm:px-6 max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">

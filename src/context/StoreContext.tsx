@@ -10,12 +10,14 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
-  loadFirestoreWishlist,
   logOutFirebase,
   signInWithGoogle,
   syncFirebaseUserProfile,
-  syncWishlistItemToFirestore,
 } from '../lib/firebase.ts';
+import {
+  normalizeStoreSettings,
+  pushRecentlyViewedProduct,
+} from '../lib/catalog-utils.ts';
 import {
   INITIAL_STORE_SETTINGS,
   SEED_CATEGORIES,
@@ -26,6 +28,7 @@ import type {
   CartItem,
   Category,
   Coupon,
+  CustomerSummary,
   Order,
   Product,
   Review,
@@ -33,15 +36,30 @@ import type {
   UserProfile,
 } from '../lib/types.ts';
 
+export interface AdminOverviewData {
+  products: Product[];
+  categories: Category[];
+  orders: Order[];
+  customers: CustomerSummary[];
+  coupons: Coupon[];
+  reviews: Review[];
+  settings: StoreSettings;
+}
+
 interface ToastMessage {
   id: string;
   text: string;
   tone: 'success' | 'error' | 'info';
 }
 
+export type ThemeMode = 'grey' | 'light' | 'dark';
+
 interface StoreContextValue {
   route: string;
   navigate: (to: string) => void;
+  theme: ThemeMode;
+  setTheme: (mode: ThemeMode) => void;
+  cycleTheme: () => void;
   categories: Category[];
   products: Product[];
   reviews: Review[];
@@ -61,11 +79,6 @@ interface StoreContextValue {
   appliedCoupon: Coupon | null;
   setAppliedCoupon: (coupon: Coupon | null) => void;
 
-  wishlist: string[];
-  isWishlistOpen: boolean;
-  setWishlistOpen: (open: boolean) => void;
-  toggleWishlist: (productId: string) => void;
-
   isSearchOpen: boolean;
   setSearchOpen: (open: boolean) => void;
 
@@ -76,7 +89,12 @@ interface StoreContextValue {
   authToken: string | null;
   authProvider: 'local' | 'firebase' | null;
   loginWithEmail: (email: string, password: string) => Promise<UserProfile>;
-  registerWithEmail: (email: string, password: string, displayName: string) => Promise<UserProfile>;
+  registerWithEmail: (
+    email: string,
+    password: string,
+    displayName: string,
+    phone?: string,
+  ) => Promise<UserProfile>;
   loginWithGoogle: () => Promise<UserProfile>;
   logout: () => Promise<void>;
   updateLocalUser: (user: UserProfile) => void;
@@ -84,13 +102,23 @@ interface StoreContextValue {
   lastOrder: Order | null;
   setLastOrder: (order: Order | null) => void;
 
+  adminOverview: AdminOverviewData | null;
+  loadingAdmin: boolean;
+  adminError: string | null;
+  refreshAdminOverview: () => Promise<void>;
+
+  recentlyViewedIds: string[];
+  recordProductView: (productId: string) => void;
+  clearRecentlyViewed: () => void;
+
   toast: (text: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 const CART_STORAGE_KEY = 'thingly_cart_v1';
-const WISHLIST_STORAGE_KEY = 'thingly_wishlist_v1';
+const THEME_STORAGE_KEY = 'thingly_theme_v1';
+const RECENTLY_VIEWED_STORAGE_KEY = 'thingly_recently_viewed_v1';
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
@@ -109,25 +137,40 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return [];
     }
   });
-  const [wishlist, setWishlist] = useState<string[]>(() => {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
-      const raw = localStorage.getItem(WISHLIST_STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as string[]) : [];
+      const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'grey' || saved === 'light' || saved === 'dark') return saved;
     } catch {
-      return [];
+      // Ignore storage errors
     }
+    return 'grey';
   });
 
   const [isCartOpen, setCartOpen] = useState(false);
-  const [isWishlistOpen, setWishlistOpen] = useState(false);
   const [isSearchOpen, setSearchOpen] = useState(false);
   const [isAuthModalOpen, setAuthModalOpen] = useState(false);
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
   const [lastOrder, setLastOrder] = useState<Order | null>(null);
+  const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(RECENTLY_VIEWED_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.filter((id) => typeof id === 'string');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authProvider, setAuthProvider] = useState<'local' | 'firebase' | null>(null);
+  const [adminOverview, setAdminOverview] = useState<AdminOverviewData | null>(null);
+  const [loadingAdmin, setLoadingAdmin] = useState(false);
+  const [adminError, setAdminError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const toast = useCallback((text: string, tone: 'success' | 'error' | 'info' = 'success') => {
@@ -167,7 +210,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setCategories(data.categories);
       setProducts(data.products);
       setReviews(data.reviews);
-      setSettings(data.settings);
+      setSettings(normalizeStoreSettings(data.settings, INITIAL_STORE_SETTINGS));
     } catch (err) {
       setStorefrontError(err instanceof Error ? err.message : 'Storefront connection error.');
     } finally {
@@ -214,10 +257,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           await exchangeFirebaseToken(idToken);
           setUser(profile);
           setAuthProvider('firebase');
-          const fbWish = await loadFirestoreWishlist(fbUser.uid);
-          if (fbWish.length > 0) {
-            setWishlist((prev) => Array.from(new Set([...prev, ...fbWish])));
-          }
         } catch (err) {
           console.error('Firebase profile sync failed:', err);
         }
@@ -225,6 +264,66 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     return unsub;
   }, [exchangeFirebaseToken]);
+
+  const refreshAdminOverview = useCallback(async () => {
+    if (!user || user.role !== 'ADMIN') return;
+    setLoadingAdmin(true);
+    setAdminError(null);
+    try {
+      let token = authToken;
+      if (!token && auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken(true);
+        token = await exchangeFirebaseToken(idToken);
+      }
+      if (!token) {
+        setAdminError('Admin session token is unavailable. Please sign in again.');
+        return;
+      }
+
+      let res = await fetch('/api/admin/overview', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (res.status === 401 && auth.currentUser) {
+        const refreshedIdToken = await auth.currentUser.getIdToken(true);
+        const refreshedToken = await exchangeFirebaseToken(refreshedIdToken);
+        if (refreshedToken) {
+          res = await fetch('/api/admin/overview', {
+            headers: { Authorization: `Bearer ${refreshedToken}` },
+          });
+        }
+      }
+
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Unable to load admin workspace.');
+      }
+
+      const data = (await res.json()) as AdminOverviewData;
+      setAdminOverview(data);
+      await refreshStorefront();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Admin load error.';
+      setAdminError(message);
+      toast(message, 'error');
+    } finally {
+      setLoadingAdmin(false);
+    }
+  }, [authToken, exchangeFirebaseToken, refreshStorefront, toast, user]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme === 'dark' ? 'dark' : 'light';
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [theme]);
+
+  const cycleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'grey' ? 'dark' : prev === 'dark' ? 'light' : 'grey'));
+  }, []);
 
   useEffect(() => {
     try {
@@ -236,11 +335,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(wishlist));
+      localStorage.setItem(RECENTLY_VIEWED_STORAGE_KEY, JSON.stringify(recentlyViewedIds));
     } catch {
       // Ignore storage quota errors
     }
-  }, [wishlist]);
+  }, [recentlyViewedIds]);
+
+  const recordProductView = useCallback((productId: string) => {
+    setRecentlyViewedIds((prev) => pushRecentlyViewedProduct(prev, productId, 12));
+  }, []);
+
+  const clearRecentlyViewed = useCallback(() => {
+    setRecentlyViewedIds([]);
+  }, []);
 
   const addToCart = useCallback(
     (productId: string, variantId?: string, quantity = 1, openDrawer = true) => {
@@ -309,18 +416,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setAppliedCoupon(null);
   }, []);
 
-  const toggleWishlist = useCallback(
-    (productId: string) => {
-      const exists = wishlist.includes(productId);
-      setWishlist((prev) => (exists ? prev.filter((id) => id !== productId) : [...prev, productId]));
-      if (authProvider === 'firebase' && user) {
-        void syncWishlistItemToFirestore(user.uid, productId, !exists);
-      }
-      toast(exists ? 'Removed from saved items.' : 'Saved to wishlist.');
-    },
-    [authProvider, toast, user, wishlist],
-  );
-
   const loginWithEmail = useCallback(
     async (email: string, password: string): Promise<UserProfile> => {
       const res = await fetch('/api/auth/login', {
@@ -341,11 +436,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const registerWithEmail = useCallback(
-    async (email: string, password: string, displayName: string): Promise<UserProfile> => {
+    async (
+      email: string,
+      password: string,
+      displayName: string,
+      phone?: string,
+    ): Promise<UserProfile> => {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, displayName }),
+        body: JSON.stringify({ email, password, displayName, phone }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Registration failed.');
@@ -386,6 +486,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setAuthToken(null);
     setAuthProvider(null);
+    setAdminOverview(null);
+    setAdminError(null);
     toast('Signed out.');
   }, [authProvider, toast]);
 
@@ -397,6 +499,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value: StoreContextValue = {
     route,
     navigate,
+    theme,
+    setTheme,
+    cycleTheme,
     categories,
     products,
     reviews,
@@ -414,10 +519,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     clearCart,
     appliedCoupon,
     setAppliedCoupon,
-    wishlist,
-    isWishlistOpen,
-    setWishlistOpen,
-    toggleWishlist,
     isSearchOpen,
     setSearchOpen,
     isAuthModalOpen,
@@ -432,6 +533,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     updateLocalUser: setUser,
     lastOrder,
     setLastOrder,
+    adminOverview,
+    loadingAdmin,
+    adminError,
+    refreshAdminOverview,
+    recentlyViewedIds,
+    recordProductView,
+    clearRecentlyViewed,
     toast,
   };
 

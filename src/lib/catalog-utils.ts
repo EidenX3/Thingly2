@@ -4,11 +4,17 @@ import type {
   Category,
   CheckoutPayload,
   Coupon,
+  HeroSlide,
+  HomeSectionKey,
   Order,
   Product,
   ProductFilterState,
+  ProductVariant,
+  Review,
+  ReviewMediaItem,
   ShippingMethod,
   StoreSettings,
+  TagRulesSettings,
 } from './types.ts';
 
 export function slugify(input: string): string {
@@ -19,15 +25,62 @@ export function slugify(input: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-const usdFormatter = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
+const bdtNumberFormatter = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
 
 export function formatCurrency(amount: number): string {
-  return usdFormatter.format(amount);
+  const num = Number(amount) || 0;
+  const formatted = bdtNumberFormatter.format(Math.abs(num));
+  return num < 0 ? `-৳${formatted}` : `৳${formatted}`;
+}
+
+export function normalizePhoneNumber(raw: string | undefined | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('8801') && digits.length === 13) {
+    digits = `0${digits.slice(3)}`;
+  }
+  return digits;
+}
+
+export function phoneNumbersMatch(
+  a: string | undefined | null,
+  b: string | undefined | null,
+): boolean {
+  const normA = normalizePhoneNumber(a);
+  const normB = normalizePhoneNumber(b);
+  if (normA.length < 6 || normB.length < 6) return false;
+  return normA === normB;
+}
+
+export const FIXED_CHECKOUT_COUNTRY = 'Bangladesh';
+export const BKASH_SEND_MONEY_NUMBER = '01798086775';
+export const ORDER_TRACKING_OTP = '111';
+
+export function verifyOrderTrackingOtp(otp: string | undefined | null): boolean {
+  return String(otp ?? '').trim() === ORDER_TRACKING_OTP;
+}
+
+export function findOrdersByPhone(
+  orders: Order[],
+  phone: string,
+  extraUserIds: string[] = [],
+  extraEmails: string[] = [],
+): Order[] {
+  const normPhone = normalizePhoneNumber(phone);
+  if (normPhone.length < 6) return [];
+  const uidSet = new Set(extraUserIds);
+  const emailSet = new Set(extraEmails.map((e) => e.trim().toLowerCase()));
+  return orders
+    .filter(
+      (ord) =>
+        phoneNumbersMatch(ord.shippingAddress?.phone, normPhone) ||
+        (ord.userId && uidSet.has(ord.userId)) ||
+        (ord.customerEmail && emailSet.has(ord.customerEmail.trim().toLowerCase())),
+    )
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
 export function calculateProfitMargin(basePrice: number, costPerItem?: number): number {
@@ -85,13 +138,17 @@ export function filterAndSortProducts(
     if (filters.minRating > 0 && product.rating < filters.minRating) return false;
 
     if (filters.tags.length > 0) {
-      const normalizedTags = product.tags.map((t) => t.toLowerCase());
-      const hasAllTags = filters.tags.every((tag) => normalizedTags.includes(tag.toLowerCase()));
+      const normalizedTags = new Set(
+        [...product.tags, ...(product.badge ? [product.badge] : [])].map((t) =>
+          t.trim().toLowerCase(),
+        ),
+      );
+      const hasAllTags = filters.tags.every((tag) => normalizedTags.has(tag.trim().toLowerCase()));
       if (!hasAllTags) return false;
     }
 
     if (query) {
-      const hay = `${product.title} ${product.description} ${product.tags.join(' ')} ${product.sku}`.toLowerCase();
+      const hay = `${product.title} ${product.description} ${product.tags.join(' ')} ${product.badge || ''} ${product.sku}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
 
@@ -241,7 +298,7 @@ export function validateCheckoutInput(payload: CheckoutPayload): Record<string, 
   if (!addr.fullName || addr.fullName.trim().length < 2) {
     errors.fullName = 'Recipient full name is required.';
   }
-  if (!addr.phone || addr.phone.trim().length < 6) {
+  if (!addr.phone || normalizePhoneNumber(addr.phone).length < 6) {
     errors.phone = 'Valid contact phone is required.';
   }
   if (!addr.line1 || addr.line1.trim().length < 4) {
@@ -251,13 +308,23 @@ export function validateCheckoutInput(payload: CheckoutPayload): Record<string, 
     errors.city = 'City is required.';
   }
   if (!addr.state || addr.state.trim().length < 2) {
-    errors.state = 'State or region is required.';
+    errors.state = 'Division or area is required.';
   }
   if (!addr.postalCode || addr.postalCode.trim().length < 3) {
     errors.postalCode = 'Postal code is required.';
   }
-  if (!addr.country || addr.country.trim().length < 2) {
-    errors.country = 'Country is required.';
+  if (!addr.country || addr.country.trim().toLowerCase() !== FIXED_CHECKOUT_COUNTRY.toLowerCase()) {
+    errors.country = `Delivery country is fixed to ${FIXED_CHECKOUT_COUNTRY}.`;
+  }
+  if (payload.paymentMethod === 'ONLINE') {
+    const bkashDigits = normalizePhoneNumber(payload.bkashNumber);
+    if (bkashDigits.length < 7 || bkashDigits.length > 15) {
+      errors.bkashNumber = 'Enter the bKash sender number used for Send Money.';
+    }
+    const trx = (payload.bkashTransactionId || '').trim();
+    if (trx.length < 4 || !/^[A-Za-z0-9_-]{4,40}$/.test(trx)) {
+      errors.bkashTransactionId = 'Enter a valid bKash Transaction ID (TrxID).';
+    }
   }
   if (!payload.items || payload.items.length === 0) {
     errors.items = 'Your bag is empty.';
@@ -394,3 +461,541 @@ export function computeAdminAnalytics(
     topSellingProducts,
   };
 }
+
+const RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const SAFE_VIDEO_DATA_URL_RE = /^data:video\/(mp4|webm|ogg);base64,[A-Za-z0-9+/=]+$/i;
+const SAFE_UPLOADED_IMAGE_PATH_RE = /^\/uploads\/reviews\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
+const SAFE_UPLOADED_VIDEO_PATH_RE = /^\/uploads\/reviews\/[A-Za-z0-9._-]+\.(mp4|webm|mov|ogg)$/i;
+
+export function isSafeReviewImageSource(src: string | undefined | null): boolean {
+  if (!src || typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed || trimmed.length > 2_000_000) return false;
+  if (RASTER_DATA_URL_RE.test(trimmed)) return true;
+  if (SAFE_UPLOADED_IMAGE_PATH_RE.test(trimmed)) return true;
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (trimmed.startsWith('/src/assets/')) return true;
+  return false;
+}
+
+export function isSafeUploadedImageDataUrl(src: string | undefined | null): boolean {
+  if (!src || typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed || trimmed.length > 2_000_000) return false;
+  return RASTER_DATA_URL_RE.test(trimmed);
+}
+
+export function isSafeReviewVideoSource(src: string | undefined | null): boolean {
+  if (!src || typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed || trimmed.length > 12_000_000) return false;
+  if (SAFE_VIDEO_DATA_URL_RE.test(trimmed)) return true;
+  if (SAFE_UPLOADED_VIDEO_PATH_RE.test(trimmed)) return true;
+  if (trimmed.startsWith('/src/assets/') && /\.(mp4|webm|ogg)$/i.test(trimmed)) return true;
+  return false;
+}
+
+export function getReviewMediaItems(review: Review): ReviewMediaItem[] {
+  const items: ReviewMediaItem[] = [];
+  const seenUrls = new Set<string>();
+
+  if (Array.isArray(review.media)) {
+    for (let i = 0; i < review.media.length; i++) {
+      const m = review.media[i];
+      if (!m || typeof m.url !== 'string') continue;
+      const url = m.url.trim();
+      if (seenUrls.has(url)) continue;
+      if (m.type === 'video' && isSafeReviewVideoSource(url)) {
+        seenUrls.add(url);
+        items.push({ id: m.id || `${review.id}-vid-${i}`, type: 'video', url });
+      } else if (m.type === 'image' && isSafeReviewImageSource(url)) {
+        seenUrls.add(url);
+        items.push({ id: m.id || `${review.id}-img-${i}`, type: 'image', url });
+      }
+    }
+  }
+
+  const legacyUrls = [
+    ...(Array.isArray(review.photos) ? review.photos : []),
+    ...(review.photoUrl ? [review.photoUrl] : []),
+  ];
+  for (let i = 0; i < legacyUrls.length; i++) {
+    const url = typeof legacyUrls[i] === 'string' ? legacyUrls[i].trim() : '';
+    if (!url || seenUrls.has(url)) continue;
+    if (isSafeReviewVideoSource(url)) {
+      seenUrls.add(url);
+      items.push({ id: `${review.id}-legacy-vid-${i}`, type: 'video', url });
+    } else if (isSafeReviewImageSource(url)) {
+      seenUrls.add(url);
+      items.push({ id: `${review.id}-legacy-img-${i}`, type: 'image', url });
+    }
+  }
+
+  return items;
+}
+
+export function pushRecentlyViewedProduct(
+  currentIds: string[],
+  productId: string,
+  maxItems = 12,
+): string[] {
+  if (!productId || typeof productId !== 'string') return currentIds;
+  const trimmed = productId.trim();
+  if (!trimmed) return currentIds;
+  const deduped = [trimmed, ...currentIds.filter((id) => id !== trimmed)];
+  return deduped.slice(0, Math.max(1, maxItems));
+}
+
+export function getRecentlyViewedProducts(
+  products: Product[],
+  viewedIds: string[],
+  excludeProductId?: string,
+  maxItems = 6,
+): Product[] {
+  if (!Array.isArray(viewedIds) || viewedIds.length === 0) return [];
+  const activeById = new Map(
+    products.filter((p) => p.status === 'active').map((p) => [p.id, p]),
+  );
+  const result: Product[] = [];
+  const seen = new Set<string>();
+  const limit = Math.max(1, Math.min(12, Math.floor(maxItems || 6)));
+
+  for (const id of viewedIds) {
+    if (id === excludeProductId || seen.has(id)) continue;
+    const prod = activeById.get(id);
+    if (prod) {
+      seen.add(id);
+      result.push(prod);
+      if (result.length >= limit) break;
+    }
+  }
+  return result;
+}
+
+export function clampShowcaseMaxCards(val: number | undefined | null): number {
+  const n = Number(val);
+  if (Number.isNaN(n)) return 6;
+  return Math.max(1, Math.min(10, Math.floor(n)));
+}
+
+export function selectShowcaseReviews(
+  reviews: Review[],
+  maxCards = 10,
+  featuredReviewIds?: string[],
+): Review[] {
+  const limit = clampShowcaseMaxCards(maxCards);
+  const approved = reviews.filter((r) => r.status === 'approved');
+  if (approved.length === 0) return [];
+
+  const byId = new Map(approved.map((r) => [r.id, r]));
+  const chosen: Review[] = [];
+  const pickedIds = new Set<string>();
+
+  if (Array.isArray(featuredReviewIds) && featuredReviewIds.length > 0) {
+    for (const id of featuredReviewIds) {
+      const match = byId.get(id);
+      if (match && !pickedIds.has(match.id)) {
+        pickedIds.add(match.id);
+        chosen.push(match);
+        if (chosen.length >= limit) return chosen;
+      }
+    }
+  }
+
+  for (const r of approved) {
+    if (r.featuredOnHome && !pickedIds.has(r.id)) {
+      pickedIds.add(r.id);
+      chosen.push(r);
+      if (chosen.length >= limit) return chosen;
+    }
+  }
+
+  for (const r of approved) {
+    if (!pickedIds.has(r.id) && getReviewMediaItems(r).length > 0) {
+      pickedIds.add(r.id);
+      chosen.push(r);
+      if (chosen.length >= limit) return chosen;
+    }
+  }
+
+  for (const r of approved) {
+    if (!pickedIds.has(r.id)) {
+      pickedIds.add(r.id);
+      chosen.push(r);
+      if (chosen.length >= limit) return chosen;
+    }
+  }
+
+  return chosen;
+}
+
+export const DEFAULT_HOME_SECTION_ORDER: HomeSectionKey[] = [
+  'hero',
+  'shopByVibe',
+  'trending',
+  'reviewsCarousel',
+  'recentlyViewed',
+  'trustBar',
+];
+
+export function normalizeStoreSettings(raw: Partial<StoreSettings> | null | undefined, fallback: StoreSettings): StoreSettings {
+  const baseHeroSlide: HeroSlide = {
+    id: fallback.heroSection?.slides[0]?.id || 'slide-1',
+    badgeText: fallback.heroSection?.slides[0]?.badgeText || 'Flagship Edition · Now Shipping',
+    title: raw?.heroTitle ?? fallback.heroTitle,
+    subtitle: raw?.heroSubtitle ?? fallback.heroSubtitle,
+    image: raw?.heroImage ?? fallback.heroImage,
+    ctaText: raw?.heroCtaText ?? fallback.heroCtaText,
+    ctaLink: raw?.heroCtaLink ?? fallback.heroCtaLink,
+  };
+
+  const incomingSlides = raw?.heroSection?.slides;
+  const heroSlides: HeroSlide[] =
+    Array.isArray(incomingSlides) && incomingSlides.length > 0
+      ? incomingSlides.map((s, idx) => ({
+          id: String(s.id || `slide-${idx + 1}`),
+          badgeText: String(s.badgeText || 'Live Spotlight'),
+          title: String(s.title || fallback.heroTitle),
+          subtitle: String(s.subtitle || fallback.heroSubtitle),
+          image: String(s.image || fallback.heroImage),
+          ctaText: String(s.ctaText || 'Shop Collection'),
+          ctaLink: String(s.ctaLink || '/shop'),
+        }))
+      : fallback.heroSection?.slides && fallback.heroSection.slides.length > 0
+        ? [baseHeroSlide, ...fallback.heroSection.slides.slice(1)]
+        : [baseHeroSlide];
+
+  const primarySlide = heroSlides[0];
+
+  const rawOrder = Array.isArray(raw?.sectionOrder) ? raw.sectionOrder : [];
+  const validKeys = new Set<HomeSectionKey>(DEFAULT_HOME_SECTION_ORDER);
+  const cleanedOrder: HomeSectionKey[] = [];
+  for (const key of rawOrder) {
+    if (validKeys.has(key) && !cleanedOrder.includes(key)) {
+      cleanedOrder.push(key);
+    }
+  }
+  for (const defKey of DEFAULT_HOME_SECTION_ORDER) {
+    if (!cleanedOrder.includes(defKey)) cleanedOrder.push(defKey);
+  }
+
+  return {
+    announcementEnabled: raw?.announcementEnabled ?? fallback.announcementEnabled ?? true,
+    announcementText: raw?.announcementText ?? fallback.announcementText,
+    heroTitle: primarySlide.title,
+    heroSubtitle: primarySlide.subtitle,
+    heroImage: primarySlide.image,
+    heroCtaText: primarySlide.ctaText,
+    heroCtaLink: primarySlide.ctaLink,
+    heroSection: {
+      enabled: raw?.heroSection?.enabled ?? fallback.heroSection?.enabled ?? true,
+      autoplay: raw?.heroSection?.autoplay ?? fallback.heroSection?.autoplay ?? true,
+      intervalMs: Math.max(2500, Math.min(20000, Number(raw?.heroSection?.intervalMs ?? fallback.heroSection?.intervalMs ?? 5500))),
+      slides: heroSlides,
+    },
+    shopByVibeSection: {
+      enabled: raw?.shopByVibeSection?.enabled ?? fallback.shopByVibeSection?.enabled ?? true,
+      title: raw?.shopByVibeSection?.title ?? fallback.shopByVibeSection?.title ?? 'Shop by Vibe',
+      subtitle:
+        raw?.shopByVibeSection?.subtitle ??
+        fallback.shopByVibeSection?.subtitle ??
+        'Sculptural lighting, desk kinetics, and conversation-starting room accents.',
+      autoplay: raw?.shopByVibeSection?.autoplay ?? fallback.shopByVibeSection?.autoplay ?? true,
+      intervalMs: Math.max(2000, Math.min(15000, Number(raw?.shopByVibeSection?.intervalMs ?? fallback.shopByVibeSection?.intervalMs ?? 3800))),
+    },
+    trendingSection: {
+      enabled: raw?.trendingSection?.enabled ?? fallback.trendingSection?.enabled ?? true,
+      title: raw?.trendingSection?.title ?? fallback.trendingSection?.title ?? 'Trending Now',
+      subtitle:
+        raw?.trendingSection?.subtitle ??
+        fallback.trendingSection?.subtitle ??
+        'Most-loved objects from bedrooms, studios, and workspaces this week.',
+      maxItems: Math.max(3, Math.min(12, Math.floor(Number(raw?.trendingSection?.maxItems ?? fallback.trendingSection?.maxItems ?? 6)))),
+      sortBy:
+        raw?.trendingSection?.sortBy === 'featured' || raw?.trendingSection?.sortBy === 'newest'
+          ? raw.trendingSection.sortBy
+          : fallback.trendingSection?.sortBy ?? 'best-selling',
+    },
+    reviewsSection: {
+      enabled: raw?.reviewsSection?.enabled ?? fallback.reviewsSection?.enabled ?? true,
+      title: raw?.reviewsSection?.title ?? fallback.reviewsSection?.title ?? 'Customer Setups & Reviews',
+      subtitle:
+        raw?.reviewsSection?.subtitle ??
+        fallback.reviewsSection?.subtitle ??
+        'Photos and videos uploaded by verified Thingly buyers.',
+      maxCards: clampShowcaseMaxCards(raw?.reviewsSection?.maxCards ?? fallback.reviewsSection?.maxCards ?? 6),
+      autoplay: raw?.reviewsSection?.autoplay ?? fallback.reviewsSection?.autoplay ?? true,
+      intervalMs: Math.max(2500, Math.min(15000, Number(raw?.reviewsSection?.intervalMs ?? fallback.reviewsSection?.intervalMs ?? 4500))),
+      featuredReviewIds: Array.isArray(raw?.reviewsSection?.featuredReviewIds)
+        ? raw.reviewsSection.featuredReviewIds.slice(0, 10)
+        : fallback.reviewsSection?.featuredReviewIds ?? [],
+    },
+    recentlyViewedSection: {
+      enabled: raw?.recentlyViewedSection?.enabled ?? fallback.recentlyViewedSection?.enabled ?? true,
+      showOnHome: raw?.recentlyViewedSection?.showOnHome ?? fallback.recentlyViewedSection?.showOnHome ?? true,
+      showOnPdp: raw?.recentlyViewedSection?.showOnPdp ?? fallback.recentlyViewedSection?.showOnPdp ?? true,
+      title: raw?.recentlyViewedSection?.title ?? fallback.recentlyViewedSection?.title ?? 'Recently Viewed',
+      subtitle:
+        raw?.recentlyViewedSection?.subtitle ??
+        fallback.recentlyViewedSection?.subtitle ??
+        'Pick up right where you left off across rooms and objects.',
+      maxItems: Math.max(2, Math.min(8, Math.floor(Number(raw?.recentlyViewedSection?.maxItems ?? fallback.recentlyViewedSection?.maxItems ?? 4)))),
+    },
+    trustBarSection: {
+      enabled: raw?.trustBarSection?.enabled ?? fallback.trustBarSection?.enabled ?? true,
+      items:
+        Array.isArray(raw?.trustBarSection?.items) && raw.trustBarSection.items.length > 0
+          ? raw.trustBarSection.items
+          : fallback.trustBarSection?.items ?? [],
+    },
+    sectionOrder: cleanedOrder,
+    tagRules: normalizeTagRules(raw?.tagRules, fallback.tagRules),
+    shippingRate: Math.max(0, Number(raw?.shippingRate ?? fallback.shippingRate)),
+    freeShippingThreshold: Math.max(0, Number(raw?.freeShippingThreshold ?? fallback.freeShippingThreshold)),
+    taxRate: Math.max(0, Number(raw?.taxRate ?? fallback.taxRate)),
+    contactEmail: String(raw?.contactEmail ?? fallback.contactEmail),
+    updatedAt: String(raw?.updatedAt ?? fallback.updatedAt),
+  };
+}
+
+export function hasPurchasedProduct(
+  orders: Order[],
+  userUid: string | undefined,
+  userEmail: string | undefined,
+  productId: string,
+  requireDelivered = false,
+): boolean {
+  if (!productId || (!userUid && !userEmail)) return false;
+  const normalizedEmail = userEmail?.trim().toLowerCase();
+  return orders.some((order) => {
+    if (order.fulfillmentStatus === 'CANCELLED') return false;
+    if (requireDelivered && order.fulfillmentStatus !== 'DELIVERED') return false;
+    const matchesUser =
+      (userUid && order.userId === userUid) ||
+      (normalizedEmail && order.customerEmail.toLowerCase() === normalizedEmail);
+    if (!matchesUser) return false;
+    return order.items.some((item) => item.productId === productId);
+  });
+}
+
+const SAFE_PRODUCT_UPLOAD_PATH_RE =
+  /^\/uploads\/(?:products|reviews)\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
+const SAFE_SVG_TOKEN_RE = /^svg:[a-z0-9-]+$/i;
+
+export function sanitizeUploadStem(input: string): string {
+  const withoutDirs = input.trim().replace(/^.*[\\/]/, '');
+  const withoutExt = withoutDirs.replace(/\.(png|jpe?g|webp|gif)$/i, '');
+  const cleaned = withoutExt
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_.]+|[-_.]+$/g, '')
+    .slice(0, 64);
+  return cleaned || 'product-image';
+}
+
+export function isSafeProductImageSource(src: string | undefined | null): boolean {
+  if (!src || typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed || trimmed.length > 2_000_000) return false;
+  if (RASTER_DATA_URL_RE.test(trimmed)) return true;
+  if (SAFE_PRODUCT_UPLOAD_PATH_RE.test(trimmed)) return true;
+  if (SAFE_SVG_TOKEN_RE.test(trimmed)) return true;
+  if (trimmed.startsWith('/src/assets/') && !trimmed.includes('..')) return true;
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  return false;
+}
+
+export function getMediaDisplayLabel(
+  url: string,
+  imageNames?: Record<string, string>,
+): string {
+  const custom = imageNames?.[url]?.trim();
+  if (custom) return custom;
+  const clean = url.split('?')[0].split('#')[0];
+  if (clean.startsWith('svg:')) {
+    return `${clean.slice(4)} (Studio Graphic)`;
+  }
+  const segment = clean.split('/').pop();
+  return segment || url;
+}
+
+export function resolveVariantImageIndex(
+  product: Pick<Product, 'images'>,
+  variant?: Pick<ProductVariant, 'imageUrl'> | null,
+): number {
+  if (!variant?.imageUrl || !Array.isArray(product.images) || product.images.length === 0) {
+    return 0;
+  }
+  const idx = product.images.indexOf(variant.imageUrl);
+  return idx >= 0 ? idx : 0;
+}
+
+export function getVariantImageSource(
+  product: Pick<Product, 'images'>,
+  variant?: Pick<ProductVariant, 'imageUrl'> | null,
+): string {
+  if (variant?.imageUrl && isSafeProductImageSource(variant.imageUrl)) {
+    return variant.imageUrl;
+  }
+  return product.images[0] || '';
+}
+
+export const DEFAULT_TAG_RULES: TagRulesSettings = {
+  autoBadgesEnabled: true,
+  trendingMinOrders: 180,
+  viralMinOrders: 320,
+  customTagPresets: ['Trending', 'Viral', 'Limited Run', 'Giftable', 'RGB', 'Wireless'],
+};
+
+export function normalizeTagRules(
+  raw?: Partial<TagRulesSettings> | null,
+  fallback?: TagRulesSettings | null,
+): TagRulesSettings {
+  const base = fallback ?? DEFAULT_TAG_RULES;
+  const rawTrending = Number(raw?.trendingMinOrders ?? base.trendingMinOrders ?? 180);
+  const trendingMinOrders = Number.isNaN(rawTrending)
+    ? 180
+    : Math.max(1, Math.floor(rawTrending));
+  const rawViral = Number(raw?.viralMinOrders ?? base.viralMinOrders ?? 320);
+  const viralMinOrders = Number.isNaN(rawViral)
+    ? Math.max(trendingMinOrders, 320)
+    : Math.max(trendingMinOrders, Math.floor(rawViral));
+
+  const incomingPresets = Array.isArray(raw?.customTagPresets)
+    ? raw.customTagPresets
+    : base.customTagPresets;
+  const seen = new Set<string>();
+  const customTagPresets: string[] = [];
+  for (const tag of incomingPresets) {
+    const cleaned = String(tag || '').trim().slice(0, 40);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      customTagPresets.push(cleaned);
+    }
+  }
+
+  return {
+    autoBadgesEnabled: raw?.autoBadgesEnabled ?? base.autoBadgesEnabled ?? true,
+    trendingMinOrders,
+    viralMinOrders,
+    customTagPresets,
+  };
+}
+
+export function resolveProductBadge(
+  product: Pick<Product, 'badge' | 'badgeMode' | 'salesCount'>,
+  settingsOrRules?: StoreSettings | TagRulesSettings | null,
+): string | undefined {
+  const rules =
+    settingsOrRules && 'trendingMinOrders' in settingsOrRules
+      ? settingsOrRules
+      : settingsOrRules && 'tagRules' in settingsOrRules
+        ? normalizeTagRules(settingsOrRules.tagRules)
+        : DEFAULT_TAG_RULES;
+
+  const inferredMode =
+    product.badgeMode ??
+    (product.badge && product.badge !== 'Trending' && product.badge !== 'Viral' ? 'manual' : 'auto');
+
+  if (inferredMode === 'none') {
+    return undefined;
+  }
+  if (inferredMode === 'manual') {
+    const manual = product.badge?.trim();
+    return manual || undefined;
+  }
+
+  // Auto mode driven by order volume
+  const orderCount = Math.max(0, Number(product.salesCount) || 0);
+  if (rules.autoBadgesEnabled) {
+    if (orderCount >= rules.viralMinOrders) return 'Viral';
+    if (orderCount >= rules.trendingMinOrders) return 'Trending';
+  }
+
+  const existing = product.badge?.trim();
+  if (!existing || existing === 'Trending' || existing === 'Viral') {
+    return undefined;
+  }
+  return existing;
+}
+
+export function syncProductBadgesWithTagRules(
+  products: Product[],
+  settingsOrRules?: StoreSettings | TagRulesSettings | null,
+): Product[] {
+  return products.map((product) => {
+    const resolved = resolveProductBadge(product, settingsOrRules);
+    const mode =
+      product.badgeMode ??
+      (product.badge && product.badge !== 'Trending' && product.badge !== 'Viral' ? 'manual' : 'auto');
+    if (resolved === product.badge && mode === product.badgeMode) {
+      return product;
+    }
+    return {
+      ...product,
+      badge: resolved,
+      badgeMode: mode,
+    };
+  });
+}
+
+export function getEffectiveProductTags(
+  product: Pick<Product, 'tags' | 'badge' | 'badgeMode' | 'salesCount'>,
+  settingsOrRules?: StoreSettings | TagRulesSettings | null,
+): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const resolvedBadge = resolveProductBadge(product, settingsOrRules);
+
+  const pushTag = (raw: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    }
+  };
+
+  if (resolvedBadge && resolvedBadge !== 'Low Stock') {
+    pushTag(resolvedBadge);
+  }
+  for (const t of product.tags || []) {
+    pushTag(t);
+  }
+  return result;
+}
+
+export function collectAvailableCatalogTags(
+  products: Product[],
+  settingsOrRules?: StoreSettings | TagRulesSettings | null,
+): string[] {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  const priorityOrder = ['Trending', 'Viral', 'Limited Run', 'Giftable', 'RGB', 'Wireless'];
+
+  const activeProducts = products.filter((p) => p.status === 'active');
+  const rawPool: string[] = [];
+  for (const p of activeProducts) {
+    rawPool.push(...getEffectiveProductTags(p, settingsOrRules));
+  }
+
+  for (const pTag of priorityOrder) {
+    const match = rawPool.find((t) => t.toLowerCase() === pTag.toLowerCase());
+    if (match && !seen.has(match.toLowerCase())) {
+      seen.add(match.toLowerCase());
+      tags.push(match);
+    }
+  }
+  for (const tag of rawPool) {
+    const key = tag.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      tags.push(tag);
+    }
+  }
+  return tags;
+}
+

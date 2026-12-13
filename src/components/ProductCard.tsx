@@ -1,7 +1,11 @@
 import { useState } from 'react';
-import { Heart, ShoppingBag, Star } from 'lucide-react';
+import { ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
-import { computeTotalStock, formatCurrency } from '../lib/catalog-utils.ts';
+import {
+  computeTotalStock,
+  formatCurrency,
+  resolveProductBadge,
+} from '../lib/catalog-utils.ts';
 import type { Product } from '../lib/types.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 
@@ -10,11 +14,10 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ product }: ProductCardProps) {
-  const { categories, navigate, addToCart, wishlist, toggleWishlist } = useStore();
+  const { categories, settings, navigate, addToCart } = useStore();
   const [hovered, setHovered] = useState(false);
 
   const category = categories.find((c) => c.id === product.categoryId);
-  const isWishlisted = wishlist.includes(product.id);
   const hasDiscount = product.compareAtPrice && product.compareAtPrice > product.basePrice;
   const discountPct = hasDiscount
     ? Math.round(((product.compareAtPrice! - product.basePrice) / product.compareAtPrice!) * 100)
@@ -26,7 +29,8 @@ export function ProductCard({ product }: ProductCardProps) {
   const defaultVariant =
     product.variants.find((v) => v.stock > 0) ?? product.variants[0];
 
-  const kickerLabel = product.badge || (hasDiscount ? `Save ${discountPct}%` : null);
+  const resolvedBadge = resolveProductBadge(product, settings);
+  const kickerLabel = resolvedBadge || (hasDiscount ? `Save ${discountPct}%` : null);
 
   return (
     <article
@@ -56,25 +60,18 @@ export function ProductCard({ product }: ProductCardProps) {
         {kickerLabel && (
           <span
             className={`absolute top-3 left-3 px-2.5 py-1 rounded text-[11px] font-semibold tracking-wide pointer-events-none ${
-              kickerLabel === 'Trending' || kickerLabel === 'Viral'
+              kickerLabel === 'Viral'
                 ? 'bg-[#FF6B6B] text-white'
-                : kickerLabel === 'Low Stock'
-                  ? 'bg-[#F59E0B] text-gray-950'
-                  : 'bg-[#111827] text-white'
+                : kickerLabel === 'Trending'
+                  ? 'bg-[#4F46E5] text-white'
+                  : kickerLabel === 'Low Stock'
+                    ? 'bg-[#F59E0B] text-gray-950'
+                    : 'bg-[#111827] text-white'
             }`}
           >
             {kickerLabel}
           </span>
         )}
-
-        <button
-          type="button"
-          onClick={() => toggleWishlist(product.id)}
-          aria-label={isWishlisted ? `Remove ${product.title} from wishlist` : `Save ${product.title} to wishlist`}
-          className="absolute top-3 right-3 w-9 h-9 rounded-full bg-white/90 backdrop-blur border border-gray-200 flex items-center justify-center text-gray-700 hover:text-rose-600 transition-colors"
-        >
-          <Heart className={`w-4 h-4 ${isWishlisted ? 'fill-rose-600 text-rose-600' : ''}`} />
-        </button>
       </div>
 
       <div className="p-4 flex-1 flex flex-col">
@@ -116,8 +113,8 @@ export function ProductCard({ product }: ProductCardProps) {
               : `${totalStock} in stock`}
         </p>
 
-        <div className="mt-auto pt-3 flex items-center justify-between gap-3">
-          <div className="flex items-baseline gap-2 font-mono-num">
+        <div className="mt-auto pt-3 flex items-center justify-between gap-2">
+          <div className="flex items-baseline gap-1.5 font-mono-num min-w-0">
             <span className="text-base font-semibold text-gray-900">
               {formatCurrency(product.basePrice)}
             </span>
@@ -133,9 +130,9 @@ export function ProductCard({ product }: ProductCardProps) {
             disabled={totalStock <= 0}
             onClick={() => addToCart(product.id, defaultVariant?.id, 1, true)}
             aria-label={`Add ${product.title} to bag`}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-medium hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-500 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-medium hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-500 transition-colors whitespace-nowrap shrink-0"
           >
-            <ShoppingBag className="w-3.5 h-3.5" />
+            <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
             <span>{totalStock > 0 ? 'Add' : 'Sold Out'}</span>
           </button>
         </div>

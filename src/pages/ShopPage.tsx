@@ -2,18 +2,21 @@ import { useEffect, useMemo, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
-import { filterAndSortProducts, formatCurrency } from '../lib/catalog-utils.ts';
+import {
+  collectAvailableCatalogTags,
+  filterAndSortProducts,
+  formatCurrency,
+} from '../lib/catalog-utils.ts';
 import type { ProductFilterState, SortOption } from '../lib/types.ts';
 
-const AVAILABLE_TAGS = ['Giftable', 'RGB', 'Wireless'];
-
 export function ShopPage() {
-  const { route, navigate, products, categories, loadingStorefront } = useStore();
+  const { route, navigate, products, categories, settings, loadingStorefront } = useStore();
 
   const urlParams = new URLSearchParams(route.split('?')[1] || '');
   const initialCategory = urlParams.get('category') || 'all';
   const initialQuery = urlParams.get('q') || '';
   const initialSort = (urlParams.get('sort') as SortOption) || 'featured';
+  const initialTag = urlParams.get('tag');
 
   const [filters, setFilters] = useState<ProductFilterState>({
     search: initialQuery,
@@ -21,7 +24,7 @@ export function ShopPage() {
     maxPrice: 250,
     inStockOnly: false,
     minRating: 0,
-    tags: [],
+    tags: initialTag ? [initialTag] : [],
     sort: initialSort,
   });
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
@@ -29,19 +32,27 @@ export function ShopPage() {
 
   useEffect(() => {
     const params = new URLSearchParams(route.split('?')[1] || '');
+    const routeTag = params.get('tag');
     setFilters((prev) => ({
       ...prev,
       categorySlug: params.get('category') || 'all',
       search: params.get('q') || '',
       sort: (params.get('sort') as SortOption) || prev.sort,
+      tags: routeTag ? [routeTag] : [],
     }));
   }, [route]);
+
+  const availableTags = useMemo(
+    () => collectAvailableCatalogTags(products, settings),
+    [products, settings],
+  );
 
   const syncUrlParams = (next: ProductFilterState) => {
     const params = new URLSearchParams();
     if (next.categorySlug && next.categorySlug !== 'all') params.set('category', next.categorySlug);
     if (next.search.trim()) params.set('q', next.search.trim());
     if (next.sort !== 'featured') params.set('sort', next.sort);
+    if (next.tags.length === 1) params.set('tag', next.tags[0]);
     const qs = params.toString();
     navigate(qs ? `/shop?${qs}` : '/shop');
   };
@@ -149,8 +160,8 @@ export function ShopPage() {
       <div>
         <h3 className="text-xs font-semibold text-gray-900 mb-2.5">Tags</h3>
         <div className="flex flex-wrap gap-2">
-          {AVAILABLE_TAGS.map((tag) => {
-            const active = filters.tags.includes(tag);
+          {availableTags.map((tag) => {
+            const active = filters.tags.some((t) => t.toLowerCase() === tag.toLowerCase());
             return (
               <button
                 key={tag}

@@ -4,6 +4,7 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
+  phone?: string;
   role: UserRole;
   createdAt: string;
   updatedAt: string;
@@ -45,6 +46,7 @@ export interface ProductVariant {
   sku: string;
   price: number;
   stock: number;
+  imageUrl?: string;
 }
 
 export interface Product {
@@ -62,14 +64,22 @@ export interface Product {
   sku: string;
   stock: number;
   images: string[];
+  imageNames?: Record<string, string>;
   variants: ProductVariant[];
   status: 'active' | 'draft';
   rating: number;
   reviewCount: number;
   salesCount: number;
   badge?: string;
+  badgeMode?: 'auto' | 'manual' | 'none';
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ReviewMediaItem {
+  id: string;
+  type: 'image' | 'video';
+  url: string;
 }
 
 export interface Review {
@@ -80,6 +90,9 @@ export interface Review {
   rating: number;
   comment: string;
   photoUrl?: string;
+  photos?: string[];
+  media?: ReviewMediaItem[];
+  featuredOnHome?: boolean;
   verifiedPurchase: boolean;
   status: 'pending' | 'approved' | 'hidden';
   createdAt: string;
@@ -123,6 +136,8 @@ export interface Order {
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
   fulfillmentStatus: FulfillmentStatus;
+  bkashNumber?: string;
+  bkashTransactionId?: string;
   trackingCarrier?: string;
   trackingNumber?: string;
   couponCode?: string;
@@ -150,13 +165,88 @@ export interface Coupon {
   createdAt: string;
 }
 
+export interface HeroSlide {
+  id: string;
+  badgeText: string;
+  title: string;
+  subtitle: string;
+  image: string;
+  ctaText: string;
+  ctaLink: string;
+}
+
+export type HomeSectionKey =
+  | 'hero'
+  | 'shopByVibe'
+  | 'trending'
+  | 'reviewsCarousel'
+  | 'recentlyViewed'
+  | 'trustBar';
+
+export interface TrustBarItem {
+  id: string;
+  title: string;
+  description: string;
+}
+
+export interface TagRulesSettings {
+  autoBadgesEnabled: boolean;
+  trendingMinOrders: number;
+  viralMinOrders: number;
+  customTagPresets: string[];
+}
+
 export interface StoreSettings {
+  announcementEnabled?: boolean;
   announcementText: string;
   heroTitle: string;
   heroSubtitle: string;
   heroImage: string;
   heroCtaText: string;
   heroCtaLink: string;
+  heroSection?: {
+    enabled: boolean;
+    autoplay: boolean;
+    intervalMs: number;
+    slides: HeroSlide[];
+  };
+  shopByVibeSection?: {
+    enabled: boolean;
+    title: string;
+    subtitle: string;
+    autoplay: boolean;
+    intervalMs: number;
+  };
+  trendingSection?: {
+    enabled: boolean;
+    title: string;
+    subtitle: string;
+    maxItems: number;
+    sortBy: 'best-selling' | 'featured' | 'newest';
+  };
+  reviewsSection?: {
+    enabled: boolean;
+    title: string;
+    subtitle: string;
+    maxCards: number;
+    autoplay: boolean;
+    intervalMs: number;
+    featuredReviewIds: string[];
+  };
+  recentlyViewedSection?: {
+    enabled: boolean;
+    showOnHome: boolean;
+    showOnPdp: boolean;
+    title: string;
+    subtitle: string;
+    maxItems: number;
+  };
+  trustBarSection?: {
+    enabled: boolean;
+    items: TrustBarItem[];
+  };
+  sectionOrder?: HomeSectionKey[];
+  tagRules?: TagRulesSettings;
   shippingRate: number;
   freeShippingThreshold: number;
   taxRate: number;
@@ -188,6 +278,8 @@ export interface CheckoutPayload {
   shippingAddress: OrderShippingAddress;
   shippingMethod: ShippingMethod;
   paymentMethod: PaymentMethod;
+  bkashNumber?: string;
+  bkashTransactionId?: string;
   couponCode?: string;
   items: CartItem[];
 }

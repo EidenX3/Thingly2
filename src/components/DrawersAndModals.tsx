@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Heart, Minus, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-react';
+import { ArrowRight, Minus, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import {
   calculateCartTotals,
   formatCurrency,
   getEffectiveUnitPrice,
+  getVariantImageSource,
 } from '../lib/catalog-utils.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 
@@ -20,11 +21,6 @@ export function DrawersAndModals() {
     removeFromCart,
     appliedCoupon,
     setAppliedCoupon,
-    wishlist,
-    isWishlistOpen,
-    setWishlistOpen,
-    toggleWishlist,
-    addToCart,
     isSearchOpen,
     setSearchOpen,
     isAuthModalOpen,
@@ -53,14 +49,13 @@ export function DrawersAndModals() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setCartOpen(false);
-        setWishlistOpen(false);
         setSearchOpen(false);
         setAuthModalOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [setAuthModalOpen, setCartOpen, setSearchOpen, setWishlistOpen]);
+  }, [setAuthModalOpen, setCartOpen, setSearchOpen]);
 
   const totals = calculateCartTotals(cart, products, settings, 'STANDARD', appliedCoupon);
   const freeShippingProgress = Math.min(
@@ -200,7 +195,7 @@ export function DrawersAndModals() {
                     <div key={`${item.productId}-${item.variantId || 'base'}`} className="py-4 flex gap-4">
                       <div className="w-20 h-20 rounded-lg bg-gray-100 overflow-hidden shrink-0">
                         <ProductVisual
-                          src={product.images[0]}
+                          src={getVariantImageSource(product, variant)}
                           alt={product.title}
                           className="w-full h-full"
                         />
@@ -326,86 +321,6 @@ export function DrawersAndModals() {
                 </button>
               </div>
             )}
-          </aside>
-        </div>
-      )}
-
-      {/* Slide-Out Wishlist Drawer */}
-      {isWishlistOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end">
-          <div
-            className="fixed inset-0 bg-black/40 backdrop-blur-[1px]"
-            onClick={() => setWishlistOpen(false)}
-          />
-          <aside
-            aria-label="Saved wishlist"
-            className="relative z-10 w-full max-w-md bg-white h-full flex flex-col shadow-2xl border-l border-gray-200"
-          >
-            <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Heart className="w-5 h-5 text-rose-600" />
-                <h2 className="font-display text-lg font-semibold text-gray-900">Saved Items</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setWishlistOpen(false)}
-                aria-label="Close wishlist"
-                className="p-2 rounded-lg text-gray-500 hover:bg-gray-100"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 py-4 divide-y divide-gray-100">
-              {wishlist.length === 0 ? (
-                <div className="py-16 text-center">
-                  <Heart className="w-10 h-10 text-gray-300 mx-auto mb-3" />
-                  <p className="text-sm font-medium text-gray-900">No saved items yet</p>
-                  <p className="text-xs text-gray-500 mt-1">
-                    Tap the heart icon on any product to bookmark it for later.
-                  </p>
-                </div>
-              ) : (
-                wishlist.map((productId) => {
-                  const product = products.find((p) => p.id === productId);
-                  if (!product) return null;
-                  return (
-                    <div key={product.id} className="py-4 flex gap-4">
-                      <div className="w-20 h-20 rounded-lg bg-gray-100 overflow-hidden shrink-0">
-                        <ProductVisual src={product.images[0]} alt={product.title} className="w-full h-full" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <h3 className="text-sm font-semibold text-gray-900 truncate">
-                          {product.title}
-                        </h3>
-                        <p className="text-sm font-mono-num text-gray-700 mt-1">
-                          {formatCurrency(product.basePrice)}
-                        </p>
-                        <div className="mt-3 flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              addToCart(product.id, product.variants[0]?.id, 1, true);
-                              setWishlistOpen(false);
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-[#4F46E5] text-white text-xs font-medium hover:bg-indigo-700"
-                          >
-                            Move to Bag
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => toggleWishlist(product.id)}
-                            className="px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs text-gray-600 hover:bg-gray-50"
-                          >
-                            Remove
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
           </aside>
         </div>
       )}

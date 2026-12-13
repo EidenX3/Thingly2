@@ -6,11 +6,27 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
+  FIXED_CHECKOUT_COUNTRY,
   calculateCartTotals,
   computeTotalStock,
+  findOrdersByPhone,
+  getVariantImageSource,
+  hasPurchasedProduct,
+  isSafeProductImageSource,
+  isSafeReviewImageSource,
+  isSafeReviewVideoSource,
+  isSafeUploadedImageDataUrl,
+  normalizePhoneNumber,
+  normalizeStoreSettings,
+  normalizeTagRules,
+  phoneNumbersMatch,
+  resolveProductBadge,
+  sanitizeUploadStem,
   slugify,
+  syncProductBadgesWithTagRules,
   validateCheckoutInput,
   validateCouponForSubtotal,
+  verifyOrderTrackingOtp,
 } from './src/lib/catalog-utils.ts';
 import {
   INITIAL_STORE_SETTINGS,
@@ -32,7 +48,9 @@ import type {
   PaymentStatus,
   Product,
   Review,
+  ReviewMediaItem,
   StoreSettings,
+  TagRulesSettings,
   UserProfile,
   UserRole,
 } from './src/lib/types.ts';
@@ -122,6 +140,7 @@ function seedUsers() {
       uid: 'user-customer-1',
       email: 'customer@thingly.com',
       displayName: 'Maya Linwood',
+      phone: '01711000148',
       role: 'CUSTOMER',
       passwordHash: hashPassword('Customer123!'),
       createdAt: '2026-10-12T00:00:00.000Z',
@@ -131,6 +150,7 @@ function seedUsers() {
       uid: 'user-customer-2',
       email: 'devon.brooks@example.com',
       displayName: 'Devon Brooks',
+      phone: '01819000188',
       role: 'CUSTOMER',
       passwordHash: hashPassword('Customer123!'),
       createdAt: '2026-11-04T00:00:00.000Z',
@@ -140,6 +160,7 @@ function seedUsers() {
       uid: 'user-customer-3',
       email: 'sora.takahashi@example.com',
       displayName: 'Sora Takahashi',
+      phone: '01912000133',
       role: 'CUSTOMER',
       passwordHash: hashPassword('Customer123!'),
       createdAt: '2026-11-19T00:00:00.000Z',
@@ -154,13 +175,13 @@ function seedUsers() {
       id: 'addr-1',
       label: 'Studio Loft',
       fullName: 'Maya Linwood',
-      phone: '206-555-0148',
-      line1: '1420 Pinewood Terrace',
-      line2: 'Suite 302',
-      city: 'Seattle',
-      state: 'WA',
-      postalCode: '98101',
-      country: 'United States',
+      phone: '01711000148',
+      line1: 'House 14, Road 6, Dhanmondi',
+      line2: 'Apt 3B',
+      city: 'Dhaka',
+      state: 'Dhaka',
+      postalCode: '1205',
+      country: FIXED_CHECKOUT_COUNTRY,
       isDefault: true,
       createdAt: '2026-10-12T00:00:00.000Z',
     },
@@ -173,6 +194,7 @@ function toPublicUser(user: StoredUser): UserProfile {
     uid: user.uid,
     email: user.email,
     displayName: user.displayName,
+    phone: user.phone,
     role: user.role,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
@@ -229,9 +251,320 @@ function recomputeProductRatings(productId: string) {
   product.reviewCount = approved.length;
 }
 
+function applyTagRulesToStore() {
+  store.products = syncProductBadgesWithTagRules(store.products, store.settings);
+}
+
+applyTagRulesToStore();
+
+function parseSafeReviewMedia(
+  rawMedia: unknown[],
+  rawPhotos: unknown[],
+): { error?: string; media: ReviewMediaItem[]; photos: string[] } {
+  const safeMedia: ReviewMediaItem[] = [];
+  const safePhotos: string[] = [];
+
+  if (rawMedia.length > 0) {
+    if (rawMedia.length > 4) {
+      return { error: 'You can attach up to 4 pictures or videos per review.', media: [], photos: [] };
+    }
+    for (let i = 0; i < rawMedia.length; i++) {
+      const entry = rawMedia[i] as { id?: unknown; type?: unknown; url?: unknown };
+      const url = typeof entry?.url === 'string' ? entry.url.trim() : '';
+      const type = entry?.type === 'video' ? 'video' : 'image';
+      if (type === 'video') {
+        if (!isSafeReviewVideoSource(url)) {
+          return { error: 'Uploaded video must be a valid MP4, WebM, or MOV file.', media: [], photos: [] };
+        }
+        safeMedia.push({
+          id: typeof entry?.id === 'string' && entry.id ? entry.id : `vid-${Date.now()}-${i}`,
+          type: 'video',
+          url,
+        });
+      } else {
+        if (!isSafeReviewImageSource(url)) {
+          return {
+            error: 'Uploaded pictures must be valid PNG, JPG, GIF, or WebP images.',
+            media: [],
+            photos: [],
+          };
+        }
+        safeMedia.push({
+          id: typeof entry?.id === 'string' && entry.id ? entry.id : `img-${Date.now()}-${i}`,
+          type: 'image',
+          url,
+        });
+        safePhotos.push(url);
+      }
+    }
+  } else if (rawPhotos.length > 0) {
+    if (rawPhotos.length > 3) {
+      return { error: 'You can attach up to 3 pictures per review.', media: [], photos: [] };
+    }
+    for (let i = 0; i < rawPhotos.length; i++) {
+      const str = typeof rawPhotos[i] === 'string' ? (rawPhotos[i] as string).trim() : '';
+      if (!isSafeUploadedImageDataUrl(str) && !isSafeReviewImageSource(str)) {
+        return {
+          error: 'Uploaded pictures must be valid PNG, JPG, GIF, or WebP images under 2MB.',
+          media: [],
+          photos: [],
+        };
+      }
+      safePhotos.push(str);
+      safeMedia.push({ id: `img-${Date.now()}-${i}`, type: 'image', url: str });
+    }
+  }
+
+  return { media: safeMedia, photos: safePhotos };
+}
+
+function detectSafeMediaExtension(
+  mimeType: string,
+  buffer: Buffer,
+): { ext: string; type: 'image' | 'video'; contentType: string } | null {
+  const mime = mimeType.toLowerCase();
+  if (buffer.length < 4) return null;
+
+  if (mime === 'image/png' && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return { ext: 'png', type: 'image', contentType: 'image/png' };
+  }
+  if ((mime === 'image/jpeg' || mime === 'image/jpg') && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { ext: 'jpg', type: 'image', contentType: 'image/jpeg' };
+  }
+  if (mime === 'image/gif' && buffer.subarray(0, 3).toString('ascii') === 'GIF') {
+    return { ext: 'gif', type: 'image', contentType: 'image/gif' };
+  }
+  if (
+    mime === 'image/webp' &&
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: 'webp', type: 'image', contentType: 'image/webp' };
+  }
+  if (mime === 'video/webm' && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3) {
+    return { ext: 'webm', type: 'video', contentType: 'video/webm' };
+  }
+  if (mime === 'video/ogg' && buffer.subarray(0, 4).toString('ascii') === 'OggS') {
+    return { ext: 'ogg', type: 'video', contentType: 'video/ogg' };
+  }
+  if (
+    (mime === 'video/mp4' || mime === 'video/quicktime') &&
+    buffer.length >= 12 &&
+    buffer.subarray(4, 8).toString('ascii') === 'ftyp'
+  ) {
+    const ext = mime === 'video/quicktime' ? 'mov' : 'mp4';
+    return { ext, type: 'video', contentType: mime === 'video/quicktime' ? 'video/quicktime' : 'video/mp4' };
+  }
+  return null;
+}
+
+const UPLOAD_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.ogg': 'video/ogg',
+};
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '15mb' }));
+
+  const uploadsDir = path.resolve(__dirname, 'uploads', 'reviews');
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  const productUploadsDir = path.resolve(__dirname, 'uploads', 'products');
+  fs.mkdirSync(productUploadsDir, { recursive: true });
+
+  // Serve validated review uploads with nosniff and range support
+  app.get('/uploads/reviews/:filename', (req, res) => {
+    const rawName = path.basename(String(req.params.filename || ''));
+    if (!/^[a-f0-9-]+\.(png|jpe?g|webp|gif|mp4|webm|mov|ogg)$/i.test(rawName)) {
+      res.status(404).end();
+      return;
+    }
+    const resolved = path.resolve(uploadsDir, rawName);
+    if (!resolved.startsWith(uploadsDir + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).end();
+      return;
+    }
+    const ext = path.extname(rawName).toLowerCase();
+    const contentType = UPLOAD_MIME_BY_EXT[ext] || 'application/octet-stream';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(resolved);
+  });
+
+  // Serve validated product uploads with nosniff
+  app.get('/uploads/products/:filename', (req, res) => {
+    const rawName = path.basename(String(req.params.filename || ''));
+    if (!/^[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(rawName)) {
+      res.status(404).end();
+      return;
+    }
+    const resolved = path.resolve(productUploadsDir, rawName);
+    if (!resolved.startsWith(productUploadsDir + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).end();
+      return;
+    }
+    const ext = path.extname(rawName).toLowerCase();
+    const contentType = UPLOAD_MIME_BY_EXT[ext] || 'application/octet-stream';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(resolved);
+  });
+
+  // Upload authenticated product image (admin only, preserves sanitized filename)
+  app.post('/api/admin/uploads/product-media', requireAdmin, (req, res) => {
+    const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+    const match = /^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Invalid image payload.' });
+      return;
+    }
+    const mimeType = (req.body?.mimeType ? String(req.body.mimeType) : match[1]).toLowerCase();
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 4 * 1024 * 1024) {
+      res.status(400).json({ error: 'Product image must be 4MB or smaller.' });
+      return;
+    }
+    const detected = detectSafeMediaExtension(mimeType, buffer);
+    if (!detected || detected.type !== 'image') {
+      res.status(400).json({ error: 'Unsupported file. Upload PNG, JPG, WebP, or GIF.' });
+      return;
+    }
+
+    const stem = sanitizeUploadStem(String(req.body?.fileName || 'product-image'));
+    let filename = `${stem}.${detected.ext}`;
+    let dest = path.resolve(productUploadsDir, filename);
+    if (fs.existsSync(dest)) {
+      filename = `${stem}-${crypto.randomUUID().slice(0, 4)}.${detected.ext}`;
+      dest = path.resolve(productUploadsDir, filename);
+    }
+    if (!dest.startsWith(productUploadsDir + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload destination.' });
+      return;
+    }
+    fs.writeFileSync(dest, buffer);
+    res.status(201).json({ url: `/uploads/products/${filename}`, fileName: filename });
+  });
+
+  // Rename an uploaded product image safely on disk (admin only)
+  app.post('/api/admin/media/rename', requireAdmin, (req, res) => {
+    const currentUrl = typeof req.body?.currentUrl === 'string' ? req.body.currentUrl.trim() : '';
+    const newNameRaw = typeof req.body?.newName === 'string' ? req.body.newName.trim() : '';
+    if (!currentUrl.startsWith('/uploads/products/')) {
+      res.status(400).json({ error: 'Only uploaded product files can be renamed on disk.' });
+      return;
+    }
+    const currentBasename = path.basename(currentUrl.slice('/uploads/products/'.length));
+    if (!/^[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i.test(currentBasename)) {
+      res.status(400).json({ error: 'Invalid media filename.' });
+      return;
+    }
+    const srcResolved = path.resolve(productUploadsDir, currentBasename);
+    if (!srcResolved.startsWith(productUploadsDir + path.sep) || !fs.existsSync(srcResolved)) {
+      res.status(404).json({ error: 'Uploaded image file not found.' });
+      return;
+    }
+    if (!newNameRaw) {
+      res.status(400).json({ error: 'Enter a new filename.' });
+      return;
+    }
+    const ext = path.extname(currentBasename).toLowerCase();
+    const stem = sanitizeUploadStem(newNameRaw);
+    let finalFilename = `${stem}${ext}`;
+    let destResolved = path.resolve(productUploadsDir, finalFilename);
+
+    if (destResolved !== srcResolved && fs.existsSync(destResolved)) {
+      finalFilename = `${stem}-${crypto.randomUUID().slice(0, 4)}${ext}`;
+      destResolved = path.resolve(productUploadsDir, finalFilename);
+    }
+    if (!destResolved.startsWith(productUploadsDir + path.sep)) {
+      res.status(400).json({ error: 'Invalid target filename.' });
+      return;
+    }
+
+    if (destResolved !== srcResolved) {
+      fs.renameSync(srcResolved, destResolved);
+    }
+    const newUrl = `/uploads/products/${finalFilename}`;
+
+    // Keep any saved store.products references synchronized
+    for (const prod of store.products) {
+      let touched = false;
+      if (prod.images.includes(currentUrl)) {
+        prod.images = prod.images.map((u) => (u === currentUrl ? newUrl : u));
+        touched = true;
+      }
+      if (prod.imageNames && prod.imageNames[currentUrl]) {
+        const label = prod.imageNames[currentUrl];
+        delete prod.imageNames[currentUrl];
+        prod.imageNames[newUrl] = label;
+        touched = true;
+      }
+      for (const v of prod.variants) {
+        if (v.imageUrl === currentUrl) {
+          v.imageUrl = newUrl;
+          touched = true;
+        }
+      }
+      if (touched) prod.updatedAt = new Date().toISOString();
+    }
+
+    res.json({ oldUrl: currentUrl, newUrl, fileName: finalFilename });
+  });
+
+  // Upload authenticated image or video review media
+  app.post('/api/uploads/review-media', requireAuth, (req, res) => {
+    const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+    const match = /^data:([a-zA-Z0-9/+.-]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ error: 'Invalid media payload.' });
+      return;
+    }
+    const mimeType = (req.body?.mimeType ? String(req.body.mimeType) : match[1]).toLowerCase();
+    const buffer = Buffer.from(match[2], 'base64');
+
+    const isVideoMime = mimeType.startsWith('video/');
+    const maxBytes = isVideoMime ? 8 * 1024 * 1024 : 3 * 1024 * 1024;
+    if (buffer.length > maxBytes) {
+      res.status(400).json({
+        error: isVideoMime ? 'Video must be 8MB or smaller.' : 'Image must be 3MB or smaller.',
+      });
+      return;
+    }
+
+    const detected = detectSafeMediaExtension(mimeType, buffer);
+    if (!detected) {
+      res.status(400).json({
+        error: 'Unsupported or corrupted file. Upload PNG, JPG, WebP, GIF pictures or MP4/WebM/MOV videos.',
+      });
+      return;
+    }
+
+    const id = crypto.randomUUID();
+    const filename = `${id}.${detected.ext}`;
+    const dest = path.resolve(uploadsDir, filename);
+    if (!dest.startsWith(uploadsDir + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload destination.' });
+      return;
+    }
+    fs.writeFileSync(dest, buffer);
+
+    const media: ReviewMediaItem = {
+      id: `med-${id.slice(0, 8)}`,
+      type: detected.type,
+      url: `/uploads/reviews/${filename}`,
+    };
+    res.status(201).json({ media });
+  });
 
   // Health
   app.get('/api/health', (_req, res) => {
@@ -340,10 +673,28 @@ async function startServer() {
     }
   });
 
+  app.post('/api/auth/check-registration', (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const phone = String(req.body?.phone ?? '').trim();
+
+    const emailRegistered = Boolean(
+      email &&
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) &&
+        Array.from(store.users.values()).some((u) => u.email.toLowerCase() === email),
+    );
+    const phoneRegistered = Boolean(
+      normalizePhoneNumber(phone).length >= 6 &&
+        Array.from(store.users.values()).some((u) => phoneNumbersMatch(u.phone, phone)),
+    );
+
+    res.json({ emailRegistered, phoneRegistered });
+  });
+
   app.post('/api/auth/register', (req, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const password = String(req.body?.password ?? '');
     const displayName = String(req.body?.displayName ?? '').trim();
+    const rawPhone = String(req.body?.phone ?? '').trim().slice(0, 30);
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ error: 'Enter a valid email address.' });
@@ -369,6 +720,7 @@ async function startServer() {
       uid,
       email,
       displayName,
+      phone: normalizePhoneNumber(rawPhone).length >= 6 ? rawPhone : undefined,
       role: 'CUSTOMER',
       passwordHash: hashPassword(password),
       createdAt: now,
@@ -417,13 +769,21 @@ async function startServer() {
     res.json({ coupon, discountAmount: result.discountAmount });
   });
 
-  // Checkout & Order Creation (supports Online Payment + COD)
+  // Checkout & Order Creation (supports Online Payment via bKash Send Money + COD)
   app.post('/api/checkout', optionalAuth, (req: AuthedRequest, res) => {
-    const payload = req.body as CheckoutPayload;
-    if (payload.paymentMethod !== 'ONLINE' && payload.paymentMethod !== 'COD') {
+    const rawPayload = req.body as CheckoutPayload;
+    if (rawPayload.paymentMethod !== 'ONLINE' && rawPayload.paymentMethod !== 'COD') {
       res.status(400).json({ error: 'Select a valid payment method (Online Payment or Cash on Delivery).' });
       return;
     }
+    const payload: CheckoutPayload = {
+      ...rawPayload,
+      shippingMethod: 'STANDARD',
+      shippingAddress: {
+        ...rawPayload.shippingAddress,
+        country: FIXED_CHECKOUT_COUNTRY,
+      },
+    };
     const errors = validateCheckoutInput(payload);
     if (Object.keys(errors).length > 0) {
       res.status(400).json({ error: 'Please correct the highlighted checkout fields.', fieldErrors: errors });
@@ -453,7 +813,7 @@ async function startServer() {
         sku: variant?.sku ?? product.sku,
         price: variant ? variant.price : product.basePrice,
         quantity: cartItem.quantity,
-        image: product.images[0] || '',
+        image: getVariantImageSource(product, variant),
       });
     }
 
@@ -466,7 +826,7 @@ async function startServer() {
       payload.items,
       store.products,
       store.settings,
-      payload.shippingMethod,
+      'STANDARD',
       matchedCoupon,
     );
 
@@ -491,6 +851,7 @@ async function startServer() {
         product.updatedAt = now;
       }
     }
+    applyTagRulesToStore();
     if (matchedCoupon && totals.discountAmount > 0) {
       matchedCoupon.usedCount += 1;
     }
@@ -512,11 +873,19 @@ async function startServer() {
         city: payload.shippingAddress.city.trim(),
         state: payload.shippingAddress.state.trim(),
         postalCode: payload.shippingAddress.postalCode.trim(),
-        country: payload.shippingAddress.country.trim(),
+        country: FIXED_CHECKOUT_COUNTRY,
       },
-      shippingMethod: payload.shippingMethod,
+      shippingMethod: 'STANDARD',
       paymentMethod: payload.paymentMethod,
-      paymentStatus: payload.paymentMethod === 'ONLINE' ? 'PAID' : 'PENDING',
+      paymentStatus: 'PENDING',
+      bkashNumber:
+        payload.paymentMethod === 'ONLINE'
+          ? String(payload.bkashNumber ?? '').trim().slice(0, 30)
+          : undefined,
+      bkashTransactionId:
+        payload.paymentMethod === 'ONLINE'
+          ? String(payload.bkashTransactionId ?? '').trim().slice(0, 40)
+          : undefined,
       fulfillmentStatus: 'PENDING',
       couponCode: matchedCoupon && totals.discountAmount > 0 ? matchedCoupon.code : undefined,
       subtotal: totals.subtotal,
@@ -532,6 +901,34 @@ async function startServer() {
 
     store.orders.unshift(createdOrder);
     res.status(201).json({ order: createdOrder });
+  });
+
+  // Track Orders via Phone Number + OTP (111)
+  app.post('/api/orders/track', (req, res) => {
+    const phone = String(req.body?.phone ?? '').trim();
+    const otp = String(req.body?.otp ?? '').trim();
+
+    if (normalizePhoneNumber(phone).length < 6) {
+      res.status(400).json({ error: 'Enter a valid phone number used on your order.' });
+      return;
+    }
+    if (!verifyOrderTrackingOtp(otp)) {
+      res.status(401).json({ error: 'Invalid OTP. Enter 111 to verify and track your orders.' });
+      return;
+    }
+
+    const matchedUsers = Array.from(store.users.values()).filter((u) =>
+      phoneNumbersMatch(u.phone, phone),
+    );
+    const matchedUids = matchedUsers.map((u) => u.uid);
+    const matchedEmails = matchedUsers.map((u) => u.email);
+    const orders = findOrdersByPhone(store.orders, phone, matchedUids, matchedEmails);
+
+    if (orders.length === 0) {
+      res.status(404).json({ error: 'No orders found for this phone number.' });
+      return;
+    }
+    res.json({ orders });
   });
 
   // Order lookup
@@ -603,60 +1000,137 @@ async function startServer() {
     res.json({ addresses: next });
   });
 
-  app.put('/api/account/profile', requireAuth, (req: AuthedRequest, res) => {
+  app.put('/api/account/profile', requireAuth, (req, res) => {
+    const authedReq = req as AuthedRequest;
     const displayName = String(req.body?.displayName ?? '').trim();
     if (displayName.length < 2 || displayName.length > 80) {
       res.status(400).json({ error: 'Display name must be 2 to 80 characters.' });
       return;
     }
-    req.authUser!.displayName = displayName;
-    req.authUser!.updatedAt = new Date().toISOString();
-    res.json({ user: toPublicUser(req.authUser!) });
+    if (req.body?.phone !== undefined) {
+      const rawPhone = String(req.body.phone ?? '').trim().slice(0, 30);
+      authedReq.authUser!.phone = normalizePhoneNumber(rawPhone).length >= 6 ? rawPhone : undefined;
+    }
+    authedReq.authUser!.displayName = displayName;
+    authedReq.authUser!.updatedAt = new Date().toISOString();
+    res.json({ user: toPublicUser(authedReq.authUser!) });
   });
 
-  // Reviews submission
-  app.post('/api/reviews', optionalAuth, (req: AuthedRequest, res) => {
+  // Reviews submission (verified purchasers only, direct picture or video uploads)
+  app.post('/api/reviews', requireAuth, (req: AuthedRequest, res) => {
     const productId = String(req.body?.productId ?? '');
     const authorName = String(req.body?.authorName ?? req.authUser?.displayName ?? '').trim();
     const rating = Number(req.body?.rating ?? 0);
     const comment = String(req.body?.comment ?? '').trim();
-    const photoUrl = req.body?.photoUrl ? String(req.body.photoUrl).trim() : undefined;
+    const rawMedia = Array.isArray(req.body?.media) ? (req.body.media as unknown[]) : [];
+    const rawPhotos = Array.isArray(req.body?.photos)
+      ? (req.body.photos as unknown[])
+      : req.body?.photoData
+        ? [req.body.photoData]
+        : [];
 
     const product = store.products.find((p) => p.id === productId);
     if (!product) {
       res.status(404).json({ error: 'Product not found.' });
       return;
     }
-    if (!authorName || comment.length < 4 || rating < 1 || rating > 5) {
+
+    const eligibleBuyer = hasPurchasedProduct(
+      store.orders,
+      req.authUser!.uid,
+      req.authUser!.email,
+      productId,
+    );
+    if (!eligibleBuyer) {
+      res.status(403).json({
+        error: 'Only customers who purchased this product can write a review.',
+      });
+      return;
+    }
+
+    if (!authorName || comment.length < 4 || Number.isNaN(rating) || rating < 1 || rating > 5) {
       res.status(400).json({ error: 'Provide your name, a 1-5 rating, and review details.' });
       return;
     }
-    if (photoUrl && !/^https?:\/\//i.test(photoUrl) && !photoUrl.startsWith('/src/assets/')) {
-      res.status(400).json({ error: 'Photo URL must be a valid HTTP/HTTPS link.' });
-      return;
+
+    const safeMedia: ReviewMediaItem[] = [];
+    const safePhotos: string[] = [];
+
+    if (rawMedia.length > 0) {
+      if (rawMedia.length > 4) {
+        res.status(400).json({ error: 'You can attach up to 4 pictures or videos per review.' });
+        return;
+      }
+      for (let i = 0; i < rawMedia.length; i++) {
+        const entry = rawMedia[i] as { id?: unknown; type?: unknown; url?: unknown };
+        const url = typeof entry?.url === 'string' ? entry.url.trim() : '';
+        const type = entry?.type === 'video' ? 'video' : 'image';
+        if (type === 'video') {
+          if (!isSafeReviewVideoSource(url)) {
+            res.status(400).json({ error: 'Uploaded video must be a valid MP4, WebM, or MOV file.' });
+            return;
+          }
+          safeMedia.push({
+            id: typeof entry?.id === 'string' && entry.id ? entry.id : `vid-${Date.now()}-${i}`,
+            type: 'video',
+            url,
+          });
+        } else {
+          if (!isSafeReviewImageSource(url)) {
+            res.status(400).json({
+              error: 'Uploaded pictures must be valid PNG, JPG, GIF, or WebP images.',
+            });
+            return;
+          }
+          safeMedia.push({
+            id: typeof entry?.id === 'string' && entry.id ? entry.id : `img-${Date.now()}-${i}`,
+            type: 'image',
+            url,
+          });
+          safePhotos.push(url);
+        }
+      }
+    } else if (rawPhotos.length > 0) {
+      if (rawPhotos.length > 3) {
+        res.status(400).json({ error: 'You can attach up to 3 pictures per review.' });
+        return;
+      }
+      for (let i = 0; i < rawPhotos.length; i++) {
+        const str = typeof rawPhotos[i] === 'string' ? (rawPhotos[i] as string).trim() : '';
+        if (!isSafeUploadedImageDataUrl(str) && !isSafeReviewImageSource(str)) {
+          res.status(400).json({
+            error: 'Uploaded pictures must be valid PNG, JPG, GIF, or WebP images under 2MB.',
+          });
+          return;
+        }
+        safePhotos.push(str);
+        safeMedia.push({ id: `img-${Date.now()}-${i}`, type: 'image', url: str });
+      }
     }
 
-    const userOrders = req.authUser
-      ? store.orders.filter(
-          (o) =>
-            o.userId === req.authUser!.uid &&
-            o.items.some((item) => item.productId === productId),
-        )
-      : [];
-
+    const reviewId = `rev-${crypto.randomUUID().slice(0, 8)}`;
     const review: Review = {
-      id: `rev-${crypto.randomUUID().slice(0, 8)}`,
+      id: reviewId,
       productId,
-      userId: req.authUser?.uid ?? 'guest',
+      userId: req.authUser!.uid,
       authorName: authorName.slice(0, 80),
-      rating,
+      rating: Math.round(rating),
       comment: comment.slice(0, 1500),
-      photoUrl,
-      verifiedPurchase: userOrders.length > 0,
-      status: 'approved', // Immediately visible in storefront and manageable in Admin Review Moderation
+      photoUrl: safePhotos[0],
+      photos: safePhotos.length > 0 ? safePhotos : undefined,
+      media: safeMedia.length > 0 ? safeMedia : undefined,
+      featuredOnHome: safeMedia.length > 0,
+      verifiedPurchase: true,
+      status: 'approved',
       createdAt: new Date().toISOString(),
     };
     store.reviews.unshift(review);
+    if (safeMedia.length > 0 && store.settings.reviewsSection) {
+      store.settings.reviewsSection.featuredReviewIds = [
+        reviewId,
+        ...store.settings.reviewsSection.featuredReviewIds.filter((id) => id !== reviewId),
+      ].slice(0, 10);
+    }
     recomputeProductRatings(productId);
     res.status(201).json({ review });
   });
@@ -713,15 +1187,39 @@ async function startServer() {
     }
     const now = new Date().toISOString();
     const id = `prod-${crypto.randomUUID().slice(0, 8)}`;
+    const safeImages = Array.isArray(body.images)
+      ? body.images.map((u) => String(u || '').trim()).filter((u) => isSafeProductImageSource(u))
+      : [];
+    const safeImageNames: Record<string, string> = {};
+    if (body.imageNames && typeof body.imageNames === 'object') {
+      for (const [k, v] of Object.entries(body.imageNames)) {
+        if (typeof v === 'string' && v.trim() && isSafeProductImageSource(k)) {
+          safeImageNames[k] = v.trim().slice(0, 100);
+        }
+      }
+    }
     const variants = Array.isArray(body.variants)
       ? body.variants.map((v) => ({
           ...v,
           price: Math.max(0, Number(v.price ?? body.basePrice)),
           stock: Math.max(0, Math.floor(Number(v.stock ?? 0))),
+          imageUrl:
+            typeof v.imageUrl === 'string' && isSafeProductImageSource(v.imageUrl.trim())
+              ? v.imageUrl.trim()
+              : undefined,
         }))
       : [];
     const totalStock = computeTotalStock(Math.max(0, Math.floor(Number(body.stock ?? 0))), variants);
-    const product: Product = {
+    const badgeMode: Product['badgeMode'] =
+      body.badgeMode === 'manual' || body.badgeMode === 'none' || body.badgeMode === 'auto'
+        ? body.badgeMode
+        : body.badge
+          ? 'manual'
+          : 'auto';
+    const cleanTags = Array.isArray(body.tags)
+      ? body.tags.map((t) => String(t || '').trim().slice(0, 40)).filter(Boolean)
+      : [];
+    const draftProduct: Product = {
       id,
       title: String(body.title).trim(),
       slug: body.slug ? slugify(body.slug) : slugify(body.title),
@@ -729,24 +1227,27 @@ async function startServer() {
       specs: Array.isArray(body.specs) ? body.specs : [],
       dimensions: String(body.dimensions || 'Standard Studio Size'),
       categoryId: String(body.categoryId),
-      tags: Array.isArray(body.tags) ? body.tags : [],
+      tags: cleanTags,
       basePrice: Number(body.basePrice),
       compareAtPrice: body.compareAtPrice ? Number(body.compareAtPrice) : undefined,
       costPerItem: Number(body.costPerItem ?? 0),
       sku: String(body.sku).trim(),
       stock: totalStock,
-      images: Array.isArray(body.images) && body.images.length > 0 ? body.images : ['svg:moon-lamp'],
+      images: safeImages.length > 0 ? safeImages : ['svg:moon-lamp'],
+      imageNames: Object.keys(safeImageNames).length > 0 ? safeImageNames : undefined,
       variants,
       status: body.status === 'draft' ? 'draft' : 'active',
       rating: 5.0,
       reviewCount: 0,
       salesCount: 0,
-      badge: body.badge || undefined,
+      badge: body.badge ? String(body.badge).trim().slice(0, 40) : undefined,
+      badgeMode,
       createdAt: now,
       updatedAt: now,
     };
-    store.products.unshift(product);
-    res.status(201).json({ product });
+    draftProduct.badge = resolveProductBadge(draftProduct, store.settings);
+    store.products.unshift(draftProduct);
+    res.status(201).json({ product: draftProduct });
   });
 
   app.put('/api/admin/products/:id', requireAdmin, (req, res) => {
@@ -757,24 +1258,60 @@ async function startServer() {
     }
     const current = store.products[idx];
     const body = req.body as Partial<Product>;
+    const safeImages = Array.isArray(body.images)
+      ? body.images.map((u) => String(u || '').trim()).filter((u) => isSafeProductImageSource(u))
+      : current.images;
+    const safeImageNames: Record<string, string> = {};
+    const rawNames = body.imageNames !== undefined ? body.imageNames : current.imageNames;
+    if (rawNames && typeof rawNames === 'object') {
+      for (const [k, v] of Object.entries(rawNames)) {
+        if (typeof v === 'string' && v.trim() && isSafeProductImageSource(k)) {
+          safeImageNames[k] = v.trim().slice(0, 100);
+        }
+      }
+    }
     const nextVariants = Array.isArray(body.variants)
       ? body.variants.map((v) => ({
           ...v,
           price: Math.max(0, Number(v.price ?? current.basePrice)),
           stock: Math.max(0, Math.floor(Number(v.stock ?? 0))),
+          imageUrl:
+            typeof v.imageUrl === 'string' && isSafeProductImageSource(v.imageUrl.trim())
+              ? v.imageUrl.trim()
+              : undefined,
         }))
       : current.variants;
     const rawStock = body.stock !== undefined ? Math.max(0, Math.floor(Number(body.stock))) : current.stock;
     const nextStock = computeTotalStock(rawStock, nextVariants);
+    const nextTags = Array.isArray(body.tags)
+      ? body.tags.map((t) => String(t || '').trim().slice(0, 40)).filter(Boolean)
+      : current.tags;
+    const nextBadgeMode: Product['badgeMode'] =
+      body.badgeMode === 'manual' || body.badgeMode === 'none' || body.badgeMode === 'auto'
+        ? body.badgeMode
+        : current.badgeMode;
+    const nextBadgeRaw =
+      body.badge !== undefined
+        ? body.badge
+          ? String(body.badge).trim().slice(0, 40)
+          : undefined
+        : current.badge;
+
     const updated: Product = {
       ...current,
       ...body,
       id: current.id,
       slug: body.slug ? slugify(body.slug) : current.slug,
+      tags: nextTags,
+      images: safeImages.length > 0 ? safeImages : current.images,
+      imageNames: Object.keys(safeImageNames).length > 0 ? safeImageNames : undefined,
       variants: nextVariants,
       stock: nextStock,
+      badge: nextBadgeRaw,
+      badgeMode: nextBadgeMode,
       updatedAt: new Date().toISOString(),
     };
+    updated.badge = resolveProductBadge(updated, store.settings);
     store.products[idx] = updated;
     res.json({ product: updated });
   });
@@ -824,13 +1361,52 @@ async function startServer() {
       res.status(400).json({ error: 'Select at least one product.' });
       return;
     }
+    const now = new Date().toISOString();
     if (action === 'delete') {
       store.products = store.products.filter((p) => !ids.includes(p.id));
     } else if (action === 'active' || action === 'draft') {
-      const now = new Date().toISOString();
       store.products = store.products.map((p) =>
         ids.includes(p.id) ? { ...p, status: action, updatedAt: now } : p,
       );
+    } else if (
+      action === 'badge-auto' ||
+      action === 'badge-trending' ||
+      action === 'badge-viral' ||
+      action === 'badge-limited' ||
+      action === 'badge-none'
+    ) {
+      store.products = store.products.map((p) => {
+        if (!ids.includes(p.id)) return p;
+        if (action === 'badge-auto') {
+          const next: Product = { ...p, badgeMode: 'auto', updatedAt: now };
+          return { ...next, badge: resolveProductBadge(next, store.settings) };
+        }
+        if (action === 'badge-none') {
+          return { ...p, badgeMode: 'none', badge: undefined, updatedAt: now };
+        }
+        const badgeLabel =
+          action === 'badge-trending'
+            ? 'Trending'
+            : action === 'badge-viral'
+              ? 'Viral'
+              : 'Limited Run';
+        return { ...p, badgeMode: 'manual', badge: badgeLabel, updatedAt: now };
+      });
+    } else if (action === 'add-tag' || action === 'remove-tag') {
+      const tag = String(req.body?.tag ?? '').trim().slice(0, 40);
+      if (!tag) {
+        res.status(400).json({ error: 'Provide a tag name.' });
+        return;
+      }
+      store.products = store.products.map((p) => {
+        if (!ids.includes(p.id)) return p;
+        const lower = tag.toLowerCase();
+        if (action === 'add-tag') {
+          const exists = p.tags.some((t) => t.toLowerCase() === lower);
+          return exists ? p : { ...p, tags: [...p.tags, tag], updatedAt: now };
+        }
+        return { ...p, tags: p.tags.filter((t) => t.toLowerCase() !== lower), updatedAt: now };
+      });
     } else {
       res.status(400).json({ error: 'Unsupported bulk action.' });
       return;
@@ -957,6 +1533,7 @@ async function startServer() {
       if (fulfillmentStatus === 'DELIVERED' && order.paymentMethod === 'COD' && order.paymentStatus === 'PENDING') {
         order.paymentStatus = 'PAID';
       }
+      applyTagRulesToStore();
     }
 
     if (paymentStatus && ['PAID', 'PENDING', 'REFUNDED', 'PARTIAL_REFUND'].includes(paymentStatus)) {
@@ -1020,7 +1597,65 @@ async function startServer() {
     res.json({ deleted: true });
   });
 
-  // Admin Reviews Moderation
+  // Admin Create Review
+  app.post('/api/admin/reviews', requireAdmin, (req: AuthedRequest, res) => {
+    const productId = String(req.body?.productId ?? '').trim();
+    const authorName = String(req.body?.authorName ?? '').trim();
+    const rating = Number(req.body?.rating ?? 0);
+    const comment = String(req.body?.comment ?? '').trim();
+    const statusRaw = String(req.body?.status ?? 'approved');
+    const status: Review['status'] =
+      statusRaw === 'pending' || statusRaw === 'hidden' ? statusRaw : 'approved';
+    const verifiedPurchase = req.body?.verifiedPurchase !== false;
+    const featuredOnHome = Boolean(req.body?.featuredOnHome);
+    const rawMedia = Array.isArray(req.body?.media) ? (req.body.media as unknown[]) : [];
+    const rawPhotos = Array.isArray(req.body?.photos) ? (req.body.photos as unknown[]) : [];
+
+    const product = store.products.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Select a valid product for this review.' });
+      return;
+    }
+    if (authorName.length < 2 || comment.length < 4 || Number.isNaN(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Provide reviewer name, 1-5 star rating, and comment (min 4 characters).' });
+      return;
+    }
+
+    const parsedMedia = parseSafeReviewMedia(rawMedia, rawPhotos);
+    if (parsedMedia.error) {
+      res.status(400).json({ error: parsedMedia.error });
+      return;
+    }
+
+    const reviewId = `rev-${crypto.randomUUID().slice(0, 8)}`;
+    const review: Review = {
+      id: reviewId,
+      productId,
+      userId: req.authUser?.uid || `admin-${reviewId}`,
+      authorName: authorName.slice(0, 80),
+      rating: Math.round(rating),
+      comment: comment.slice(0, 1500),
+      photoUrl: parsedMedia.photos[0],
+      photos: parsedMedia.photos.length > 0 ? parsedMedia.photos : undefined,
+      media: parsedMedia.media.length > 0 ? parsedMedia.media : undefined,
+      featuredOnHome: featuredOnHome && status === 'approved',
+      verifiedPurchase,
+      status,
+      createdAt: new Date().toISOString(),
+    };
+
+    store.reviews.unshift(review);
+    if (review.featuredOnHome && store.settings.reviewsSection) {
+      store.settings.reviewsSection.featuredReviewIds = [
+        reviewId,
+        ...store.settings.reviewsSection.featuredReviewIds.filter((id) => id !== reviewId),
+      ].slice(0, 10);
+    }
+    recomputeProductRatings(productId);
+    res.status(201).json({ review, settings: store.settings });
+  });
+
+  // Admin Reviews Moderation & Showcase Toggle
   app.put('/api/admin/reviews/:id', requireAdmin, (req, res) => {
     const review = store.reviews.find((r) => r.id === req.params.id);
     if (!review) {
@@ -1031,27 +1666,64 @@ async function startServer() {
       review.status = req.body.status;
       recomputeProductRatings(review.productId);
     }
-    res.json({ review });
+    if (typeof req.body?.featuredOnHome === 'boolean') {
+      review.featuredOnHome = req.body.featuredOnHome;
+      if (store.settings.reviewsSection) {
+        const currentIds = store.settings.reviewsSection.featuredReviewIds || [];
+        if (req.body.featuredOnHome) {
+          store.settings.reviewsSection.featuredReviewIds = [
+            review.id,
+            ...currentIds.filter((id) => id !== review.id),
+          ].slice(0, 10);
+        } else {
+          store.settings.reviewsSection.featuredReviewIds = currentIds.filter((id) => id !== review.id);
+        }
+      }
+    }
+    res.json({ review, settings: store.settings });
   });
 
   app.delete('/api/admin/reviews/:id', requireAdmin, (req, res) => {
     const target = store.reviews.find((r) => r.id === req.params.id);
     store.reviews = store.reviews.filter((r) => r.id !== req.params.id);
+    if (store.settings.reviewsSection) {
+      store.settings.reviewsSection.featuredReviewIds =
+        store.settings.reviewsSection.featuredReviewIds.filter((id) => id !== req.params.id);
+    }
     if (target) recomputeProductRatings(target.productId);
     res.json({ deleted: true });
+  });
+
+  // Admin Tag & Auto-Trending Rules
+  app.put('/api/admin/tag-rules', requireAdmin, (req, res) => {
+    const body = req.body as Partial<TagRulesSettings>;
+    const normalizedRules = normalizeTagRules(body, store.settings.tagRules);
+    store.settings = {
+      ...store.settings,
+      tagRules: normalizedRules,
+      updatedAt: new Date().toISOString(),
+    };
+    applyTagRulesToStore();
+    res.json({ settings: store.settings, products: store.products });
   });
 
   // Admin Settings
   app.put('/api/admin/settings', requireAdmin, (req, res) => {
     const body = req.body as Partial<StoreSettings>;
-    store.settings = {
-      ...store.settings,
-      ...body,
-      shippingRate: Number(body.shippingRate ?? store.settings.shippingRate),
-      freeShippingThreshold: Number(body.freeShippingThreshold ?? store.settings.freeShippingThreshold),
-      taxRate: Number(body.taxRate ?? store.settings.taxRate),
-      updatedAt: new Date().toISOString(),
-    };
+    const normalized = normalizeStoreSettings(
+      {
+        ...body,
+        updatedAt: new Date().toISOString(),
+      },
+      store.settings,
+    );
+    // Keep featuredOnHome flags aligned with featuredReviewIds
+    const featuredSet = new Set(normalized.reviewsSection?.featuredReviewIds || []);
+    for (const r of store.reviews) {
+      r.featuredOnHome = featuredSet.has(r.id);
+    }
+    store.settings = normalized;
+    applyTagRulesToStore();
     res.json({ settings: store.settings });
   });
 

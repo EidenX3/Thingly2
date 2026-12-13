@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Check, EyeOff, Plus, Trash2, X } from 'lucide-react';
-import { formatCurrency, slugify } from '../../lib/catalog-utils.ts';
+import { Check, EyeOff, ImagePlus, Plus, Trash2, X } from 'lucide-react';
+import { formatCurrency, getReviewMediaItems, slugify } from '../../lib/catalog-utils.ts';
+import { readReviewMediaFiles } from '../../lib/image-upload.ts';
 import { updateOrderInFirestore } from '../../lib/firebase.ts';
+import { AdminSectionCms } from './AdminSectionCms.tsx';
 import type {
   Category,
   Coupon,
@@ -9,7 +11,9 @@ import type {
   FulfillmentStatus,
   Order,
   PaymentStatus,
+  Product,
   Review,
+  ReviewMediaItem,
   StoreSettings,
 } from '../../lib/types.ts';
 
@@ -383,8 +387,14 @@ export function AdminOrders({
                 {selectedOrder.shippingAddress.line1}
                 <br />
                 {selectedOrder.shippingAddress.city}, {selectedOrder.shippingAddress.state}{' '}
-                {selectedOrder.shippingAddress.postalCode}
+                {selectedOrder.shippingAddress.postalCode}, {selectedOrder.shippingAddress.country}
               </p>
+              {selectedOrder.paymentMethod === 'ONLINE' && (
+                <div className="mt-2 p-2.5 rounded-lg bg-pink-50 border border-pink-200 text-xs text-pink-950 font-mono-num">
+                  <div>bKash Sender: {selectedOrder.bkashNumber || '—'}</div>
+                  <div>TrxID: {selectedOrder.bkashTransactionId || '—'}</div>
+                </div>
+              )}
             </div>
 
             <div className="border-t border-gray-200 pt-4 space-y-2">
@@ -465,7 +475,7 @@ export function AdminOrders({
               </div>
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">
-                  Issue Partial / Full Refund ($)
+                  Issue Partial / Full Refund (৳)
                 </label>
                 <input
                   type="number"
@@ -683,7 +693,7 @@ export function AdminCoupons({
             className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
           >
             <option value="PERCENT">Percentage (%)</option>
-            <option value="FIXED">Fixed Amount ($)</option>
+            <option value="FIXED">Fixed Amount (৳)</option>
           </select>
           <input
             type="number"
@@ -695,7 +705,7 @@ export function AdminCoupons({
         </div>
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] text-gray-500 mb-1">Min Order ($)</label>
+            <label className="block text-[11px] text-gray-500 mb-1">Min Order (৳)</label>
             <input
               type="number"
               min="0"
@@ -737,21 +747,115 @@ export function AdminCoupons({
 
 export function AdminReviews({
   reviews,
+  products,
   authToken,
   onChanged,
   toast,
-}: ModuleProps & { reviews: Review[] }) {
-  const updateStatus = async (id: string, status: 'approved' | 'hidden') => {
+}: ModuleProps & { reviews: Review[]; products: Product[] }) {
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [productId, setProductId] = useState(products[0]?.id || '');
+  const [authorName, setAuthorName] = useState('');
+  const [rating, setRating] = useState(5);
+  const [status, setStatus] = useState<'approved' | 'pending' | 'hidden'>('approved');
+  const [comment, setComment] = useState('');
+  const [verifiedPurchase, setVerifiedPurchase] = useState(true);
+  const [featuredOnHome, setFeaturedOnHome] = useState(true);
+  const [media, setMedia] = useState<ReviewMediaItem[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!productId && products.length > 0) {
+      setProductId(products[0].id);
+    }
+  }, [productId, products]);
+
+  const productMap = new Map(products.map((p) => [p.id, p]));
+
+  const handleMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setUploadingMedia(true);
+    try {
+      const remainingSlots = Math.max(0, 4 - media.length);
+      if (remainingSlots === 0) {
+        toast('Maximum 4 photos or videos per review.', 'error');
+        return;
+      }
+      const uploaded = await readReviewMediaFiles(files, remainingSlots, authToken);
+      if (uploaded.length === 0) {
+        toast('Select valid PNG, JPG, WebP pictures or MP4/WebM videos.', 'error');
+        return;
+      }
+      setMedia((prev) => [...prev, ...uploaded].slice(0, 4));
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not process media.', 'error');
+    } finally {
+      setUploadingMedia(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleCreateReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!productId) {
+      toast('Select a product for this review.', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/admin/reviews', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          productId,
+          authorName,
+          rating,
+          status,
+          comment,
+          verifiedPurchase,
+          featuredOnHome,
+          media,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast(data.error || 'Could not publish review.', 'error');
+        return;
+      }
+      setAuthorName('');
+      setRating(5);
+      setStatus('approved');
+      setComment('');
+      setVerifiedPurchase(true);
+      setFeaturedOnHome(true);
+      setMedia([]);
+      setComposerOpen(false);
+      await onChanged();
+      toast('Review added and published.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const updateReview = async (
+    id: string,
+    payload: { status?: 'approved' | 'hidden'; featuredOnHome?: boolean },
+    msg: string,
+  ) => {
     await fetch(`/api/admin/reviews/${id}`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${authToken}`,
       },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify(payload),
     });
     await onChanged();
-    toast(`Review marked ${status}.`);
+    toast(msg);
   };
 
   const removeReview = async (id: string) => {
@@ -764,195 +868,338 @@ export function AdminReviews({
   };
 
   return (
-    <div className="bg-white border border-gray-200 rounded-xl divide-y divide-gray-100">
-      {reviews.map((rev) => (
-        <div key={rev.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="font-semibold text-gray-900">{rev.authorName}</span>
-              <span className="font-mono-num text-amber-600">{rev.rating}.0 ★</span>
-              <span className="text-gray-400">·</span>
-              <span className="font-semibold uppercase text-gray-600">{rev.status}</span>
-            </div>
-            <p className="text-sm text-gray-700">{rev.comment}</p>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-lg font-bold text-gray-900">
+            Customer & Curated Reviews ({reviews.length})
+          </h2>
+          <p className="text-xs text-gray-500">
+            Add reviews directly, moderate submissions, or pin setups to the homepage carousel.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setComposerOpen((prev) => !prev)}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
+        >
+          {composerOpen ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+          <span>{composerOpen ? 'Close Form' : 'Add Review'}</span>
+        </button>
+      </div>
+
+      {composerOpen && (
+        <form
+          onSubmit={handleCreateReview}
+          className="bg-white border border-gray-200 rounded-xl p-5 space-y-4 shadow-xs"
+        >
+          <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+            <h3 className="font-display text-base font-bold text-gray-900">Add New Review</h3>
+            <span className="text-xs text-gray-500">Syncs automatically to product rating</span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void updateStatus(rev.id, 'approved')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>Approve</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void updateStatus(rev.id, 'hidden')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-gray-700 hover:bg-gray-50"
-            >
-              <EyeOff className="w-3.5 h-3.5" />
-              <span>Hide</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void removeReview(rev.id)}
-              aria-label={`Delete review by ${rev.authorName}`}
-              className="p-1.5 rounded-lg text-gray-400 hover:text-red-600"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-gray-700 mb-1">Product *</label>
+              <select
+                required
+                value={productId}
+                onChange={(e) => setProductId(e.target.value)}
+                aria-label="Review product"
+                className="w-full min-w-0 px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-gray-700 mb-1">
+                Reviewer Name *
+              </label>
+              <input
+                type="text"
+                required
+                value={authorName}
+                onChange={(e) => setAuthorName(e.target.value)}
+                placeholder="e.g. Jordan Patel"
+                aria-label="Admin reviewer name"
+                className="w-full min-w-0 px-3 py-2 text-sm border border-gray-300 rounded-lg"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Rating *</label>
+                <select
+                  value={rating}
+                  onChange={(e) => setRating(Number(e.target.value))}
+                  aria-label="Admin review rating"
+                  className="w-full min-w-0 px-2.5 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+                >
+                  <option value={5}>5 ★</option>
+                  <option value={4}>4 ★</option>
+                  <option value={3}>3 ★</option>
+                  <option value={2}>2 ★</option>
+                  <option value={1}>1 ★</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Status</label>
+                <select
+                  value={status}
+                  onChange={(e) =>
+                    setStatus(e.target.value as 'approved' | 'pending' | 'hidden')
+                  }
+                  aria-label="Admin review status"
+                  className="w-full min-w-0 px-2.5 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+                >
+                  <option value="approved">Approved</option>
+                  <option value="pending">Pending</option>
+                  <option value="hidden">Hidden</option>
+                </select>
+              </div>
+            </div>
           </div>
-        </div>
-      ))}
+
+          <div>
+            <label className="block text-xs font-medium text-gray-700 mb-1">
+              Review Comment *
+            </label>
+            <textarea
+              required
+              rows={3}
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+              placeholder="Write detailed feedback on build quality, lighting tone, or desk setup..."
+              aria-label="Admin review comment"
+              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-gray-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={verifiedPurchase}
+                  onChange={(e) => setVerifiedPurchase(e.target.checked)}
+                  className="accent-[#4F46E5]"
+                />
+                <span>Verified Buyer badge</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-gray-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={featuredOnHome}
+                  onChange={(e) => setFeaturedOnHome(e.target.checked)}
+                  className="accent-[#4F46E5]"
+                />
+                <span>Pin to Homepage Carousel</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-dashed border-gray-300 bg-gray-50 hover:bg-gray-100 text-xs font-medium text-gray-700 cursor-pointer">
+                <ImagePlus className="w-3.5 h-3.5 text-[#4F46E5]" />
+                <span>
+                  {uploadingMedia ? 'Uploading...' : `Upload Photo/Video (${media.length}/4)`}
+                </span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                  multiple
+                  disabled={uploadingMedia || media.length >= 4}
+                  onChange={(e) => void handleMediaUpload(e)}
+                  className="sr-only"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setComposerOpen(false)}
+                className="px-3.5 py-2 rounded-lg border border-gray-300 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting || uploadingMedia}
+                className="px-4 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {submitting ? 'Publishing...' : 'Publish Review'}
+              </button>
+            </div>
+          </div>
+
+          {media.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {media.map((item, idx) => (
+                <div key={item.id || `admin-rev-med-${idx}`} className="relative w-20 h-16">
+                  {item.type === 'video' ? (
+                    <video
+                      src={item.url}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className="w-20 h-16 rounded-lg object-cover border border-gray-200 bg-black"
+                    />
+                  ) : (
+                    <img
+                      src={item.url}
+                      alt={`Admin review media ${idx + 1}`}
+                      className="w-20 h-16 rounded-lg object-cover border border-gray-200"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Remove media ${idx + 1}`}
+                    onClick={() => setMedia((prev) => prev.filter((_, i) => i !== idx))}
+                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-gray-900 text-white flex items-center justify-center shadow"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </form>
+      )}
+
+      <div className="bg-white border border-gray-200 rounded-xl divide-y divide-gray-100">
+        {reviews.map((rev) => {
+          const mediaItems = getReviewMediaItems(rev);
+          const prod = productMap.get(rev.productId);
+          return (
+            <div
+              key={rev.id}
+              className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+            >
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-gray-900">{rev.authorName}</span>
+                  <span className="font-mono-num text-amber-600">{rev.rating}.0 ★</span>
+                  {prod && (
+                    <>
+                      <span className="text-gray-400">·</span>
+                      <span className="font-medium text-gray-700">{prod.title}</span>
+                    </>
+                  )}
+                  <span className="text-gray-400">·</span>
+                  <span className="font-semibold uppercase text-gray-600">{rev.status}</span>
+                  {rev.featuredOnHome && (
+                    <>
+                      <span className="text-gray-400">·</span>
+                      <span className="text-indigo-700 font-semibold">Homepage Carousel</span>
+                    </>
+                  )}
+                </div>
+                <p className="text-sm text-gray-700">{rev.comment}</p>
+                {mediaItems.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1.5">
+                    {mediaItems.map((m, i) =>
+                      m.type === 'video' ? (
+                        <video
+                          key={m.id || `${rev.id}-vid-${i}`}
+                          src={m.url}
+                          controls
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="w-24 h-16 rounded-lg object-cover border border-gray-200 bg-black"
+                        />
+                      ) : (
+                        <img
+                          key={m.id || `${rev.id}-img-${i}`}
+                          src={m.url}
+                          alt={`Review photo by ${rev.authorName}`}
+                          referrerPolicy="no-referrer"
+                          className="w-14 h-14 rounded-lg object-cover border border-gray-200"
+                        />
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {rev.status === 'approved' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void updateReview(
+                        rev.id,
+                        { featuredOnHome: !rev.featuredOnHome },
+                        rev.featuredOnHome
+                          ? 'Removed from homepage reviews carousel.'
+                          : 'Added to homepage reviews carousel.',
+                      )
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
+                      rev.featuredOnHome
+                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                        : 'border-gray-200 text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    <span>{rev.featuredOnHome ? 'Remove Carousel' : 'Add Carousel'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void updateReview(rev.id, { status: 'approved' }, 'Review marked approved.')
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Approve</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void updateReview(rev.id, { status: 'hidden' }, 'Review marked hidden.')
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-medium text-gray-700 hover:bg-gray-50"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>Hide</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void removeReview(rev.id)}
+                  aria-label={`Delete review by ${rev.authorName}`}
+                  className="p-1.5 rounded-lg text-gray-400 hover:text-red-600"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
 export function AdminSettings({
   settings,
+  reviews,
+  products,
   authToken,
   onChanged,
   toast,
-}: ModuleProps & { settings: StoreSettings }) {
-  const [form, setForm] = useState<StoreSettings>(settings);
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await fetch('/api/admin/settings', {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
-      body: JSON.stringify(form),
-    });
-    if (!res.ok) {
-      toast('Could not save settings.', 'error');
-      return;
-    }
-    await onChanged();
-    toast('Storefront CMS & settings saved.');
-  };
-
+}: ModuleProps & { settings: StoreSettings; reviews: Review[]; products: Product[] }) {
   return (
-    <form
-      onSubmit={handleSave}
-      className="max-w-3xl bg-white border border-gray-200 rounded-xl p-6 space-y-5"
-    >
-      <h2 className="font-display text-lg font-bold text-gray-900">
-        Storefront CMS & Operations
-      </h2>
-
-      <div className="space-y-3">
-        <div>
-          <label className="block text-xs font-medium text-gray-700 mb-1">
-            Announcement Bar Text
-          </label>
-          <input
-            type="text"
-            value={form.announcementText}
-            onChange={(e) => setForm({ ...form, announcementText: e.target.value })}
-            className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-gray-700 mb-1">Hero Headline</label>
-          <input
-            type="text"
-            value={form.heroTitle}
-            onChange={(e) => setForm({ ...form, heroTitle: e.target.value })}
-            className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-medium text-gray-700 mb-1">Hero Subtitle</label>
-          <textarea
-            rows={2}
-            value={form.heroSubtitle}
-            onChange={(e) => setForm({ ...form, heroSubtitle: e.target.value })}
-            className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg"
-          />
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">Hero CTA Label</label>
-            <input
-              type="text"
-              value={form.heroCtaText}
-              onChange={(e) => setForm({ ...form, heroCtaText: e.target.value })}
-              className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">Hero CTA Link</label>
-            <input
-              type="text"
-              value={form.heroCtaLink}
-              onChange={(e) => setForm({ ...form, heroCtaLink: e.target.value })}
-              className="w-full px-3.5 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2">
-          <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">
-              Shipping Rate ($)
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              value={form.shippingRate}
-              onChange={(e) => setForm({ ...form, shippingRate: Number(e.target.value) })}
-              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">
-              Free Threshold ($)
-            </label>
-            <input
-              type="number"
-              step="1"
-              value={form.freeShippingThreshold}
-              onChange={(e) =>
-                setForm({ ...form, freeShippingThreshold: Number(e.target.value) })
-              }
-              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">Tax Rate</label>
-            <input
-              type="number"
-              step="0.01"
-              value={form.taxRate}
-              onChange={(e) => setForm({ ...form, taxRate: Number(e.target.value) })}
-              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-gray-700 mb-1">Support Email</label>
-            <input
-              type="email"
-              value={form.contactEmail}
-              onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
-              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
-            />
-          </div>
-        </div>
-      </div>
-
-      <button
-        type="submit"
-        className="px-6 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
-      >
-        Publish Settings
-      </button>
-    </form>
+    <AdminSectionCms
+      settings={settings}
+      reviews={reviews}
+      products={products}
+      authToken={authToken}
+      onChanged={onChanged}
+      toast={toast}
+    />
   );
 }

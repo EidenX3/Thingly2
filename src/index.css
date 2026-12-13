@@ -1,18 +1,63 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+  :root,
+  html[data-theme='grey'] {
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+    --bg-canvas: #E4E7EC;
+    --bg-surface: #F3F4F6;
+    --bg-surface-translucent: rgba(243, 244, 246, 0.94);
+    --bg-subtle: #EAECEF;
+    --bg-muted: #DCE0E7;
+    --border-subtle: #CFD4DD;
+    --border-strong: #BFC6D2;
+    --text-primary: #111827;
+    --text-body: #374151;
+    --text-secondary: #4B5563;
+    --text-muted: #6B7280;
+    --input-bg: #F9FAFB;
+  }
+
+  html[data-theme='light'] {
+    --bg-canvas: #FAFAFA;
+    --bg-surface: #FFFFFF;
+    --bg-surface-translucent: rgba(255, 255, 255, 0.95);
+    --bg-subtle: #F9FAFB;
+    --bg-muted: #F3F4F6;
+    --border-subtle: #E5E7EB;
+    --border-strong: #D1D5DB;
+    --text-primary: #111827;
+    --text-body: #374151;
+    --text-secondary: #4B5563;
+    --text-muted: #6B7280;
+    --input-bg: #FFFFFF;
+  }
+
+  html[data-theme='dark'] {
+    --bg-canvas: #0B0F17;
+    --bg-surface: #151B26;
+    --bg-surface-translucent: rgba(21, 27, 38, 0.94);
+    --bg-subtle: #1C2433;
+    --bg-muted: #242E40;
+    --border-subtle: #2B3547;
+    --border-strong: #374357;
+    --text-primary: #F3F4F6;
+    --text-body: #E5E7EB;
+    --text-secondary: #9CA3AF;
+    --text-muted: #9CA3AF;
+    --input-bg: #111827;
   }
 
   html {
     font-family: var(--font-sans);
-    background-color: #FAFAFA;
-    color: #111827;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    transition: background-color 150ms ease, color 150ms ease;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -25,6 +70,165 @@
   }
 }
 
+/* Global Theme Surface & Contrast Mappings */
+html[data-theme] .bg-\[\#FAFAFA\] {
+  background-color: var(--bg-canvas);
+}
+
+html[data-theme] .bg-white {
+  background-color: var(--bg-surface);
+}
+
+html[data-theme] .bg-white\/95,
+html[data-theme] .bg-white\/90 {
+  background-color: var(--bg-surface-translucent);
+}
+
+html[data-theme] .bg-gray-50,
+html[data-theme] .bg-gray-50\/70 {
+  background-color: var(--bg-subtle);
+}
+
+html[data-theme] .bg-gray-100 {
+  background-color: var(--bg-muted);
+}
+
+html[data-theme] .border-gray-200,
+html[data-theme] .border-gray-200\/80,
+html[data-theme] .border-gray-200\/90,
+html[data-theme] .border-gray-100 {
+  border-color: var(--border-subtle);
+}
+
+html[data-theme] .border-gray-300 {
+  border-color: var(--border-strong);
+}
+
+html[data-theme] .divide-gray-100 > :not(:last-child),
+html[data-theme] .divide-gray-200 > :not(:last-child) {
+  border-color: var(--border-subtle);
+}
+
+html[data-theme] input:not([type='checkbox']):not([type='radio']):not([type='range']),
+html[data-theme] select,
+html[data-theme] textarea {
+  background-color: var(--input-bg);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+/* Dark theme readable ink & interactive overrides */
+html[data-theme='dark'] .text-\[\#111827\],
+html[data-theme='dark'] .text-gray-900 {
+  color: #F3F4F6;
+}
+
+html[data-theme='dark'] .text-gray-800 {
+  color: #E5E7EB;
+}
+
+html[data-theme='dark'] .text-gray-700 {
+  color: #D1D5DB;
+}
+
+html[data-theme='dark'] .text-gray-600,
+html[data-theme='dark'] .text-gray-500 {
+  color: #9CA3AF;
+}
+
+html[data-theme='dark'] .text-gray-400 {
+  color: #6B7280;
+}
+
+html[data-theme='dark'] .hover\:bg-gray-50:hover,
+html[data-theme='dark'] .hover\:bg-gray-100:hover {
+  background-color: #242E40;
+}
+
+html[data-theme='dark'] .hover\:text-gray-900:hover,
+html[data-theme='dark'] .hover\:text-\[\#111827\]:hover {
+  color: #FFFFFF;
+}
+
+html[data-theme='dark'] .bg-gray-900 {
+  background-color: #2B3548;
+  color: #F9FAFB;
+}
+
+html[data-theme='dark'] .bg-gray-900.border-gray-900 {
+  border-color: #4F46E5;
+  background-color: #4F46E5;
+}
+
+html[data-theme='dark'] .hover\:bg-gray-800:hover {
+  background-color: #36435A;
+}
+
+html[data-theme='dark'] button.bg-\[\#111827\] {
+  background-color: #2B3548;
+  border: 1px solid #3F4E69;
+  color: #F9FAFB;
+}
+
+html[data-theme='dark'] .bg-indigo-50,
+html[data-theme='dark'] .bg-indigo-50\/40,
+html[data-theme='dark'] .bg-indigo-50\/50 {
+  background-color: rgba(79, 70, 229, 0.2);
+}
+
+html[data-theme='dark'] .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.16);
+}
+
+html[data-theme='dark'] .border-amber-200 {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+html[data-theme='dark'] .text-amber-900,
+html[data-theme='dark'] .text-amber-700 {
+  color: #FCD34D;
+}
+
+html[data-theme='dark'] .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.16);
+}
+
+html[data-theme='dark'] .border-emerald-200 {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+html[data-theme='dark'] .text-emerald-700 {
+  color: #6EE7B7;
+}
+
+html[data-theme='dark'] .bg-red-50,
+html[data-theme='dark'] .hover\:bg-red-50:hover {
+  background-color: rgba(239, 68, 68, 0.16);
+}
+
+html[data-theme='dark'] .border-red-200 {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+html[data-theme='dark'] .text-red-700,
+html[data-theme='dark'] .text-red-600 {
+  color: #FCA5A5;
+}
+
+html[data-theme='dark'] .text-\[\#4F46E5\] {
+  color: #818CF8;
+}
+
+html[data-theme='dark'] .bg-\[\#4F46E5\] {
+  background-color: #4F46E5;
+  color: #FFFFFF;
+}
+
+html[data-theme='dark'] input:disabled {
+  background-color: #1A2230;
+  color: #9CA3AF;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -33,10 +237,32 @@
   text-wrap: balance;
 }
 
+@keyframes thingly-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.thingly-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: thingly-marquee 28s linear infinite;
+}
+
+.thingly-marquee-wrapper:hover .thingly-marquee-track {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .thingly-marquee-track {
+    animation: none !important;
   }
 }

@@ -12,10 +12,10 @@ import {
   ShieldAlert,
   ShoppingCart,
   Tag,
-  User,
   Users,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
+import { ThinglyLogo } from '../components/ThinglyLogo.tsx';
 import { AdminOverview } from '../components/admin/AdminOverview.tsx';
 import { AdminProducts } from '../components/admin/AdminProducts.tsx';
 import {
@@ -26,15 +26,7 @@ import {
   AdminReviews,
   AdminSettings,
 } from '../components/admin/AdminModules.tsx';
-import type {
-  Category,
-  Coupon,
-  CustomerSummary,
-  Order,
-  Product,
-  Review,
-  StoreSettings,
-} from '../lib/types.ts';
+import type { Order } from '../lib/types.ts';
 
 type AdminSection =
   | 'overview'
@@ -54,21 +46,23 @@ export function AdminPage() {
     authToken,
     setAuthModalOpen,
     logout,
-    refreshStorefront,
+    adminOverview,
+    loadingAdmin,
+    adminError,
+    refreshAdminOverview,
     toast,
   } = useStore();
 
   const [collapsed, setCollapsed] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
-  const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [customers, setCustomers] = useState<CustomerSummary[]>([]);
-  const [coupons, setCoupons] = useState<Coupon[]>([]);
-  const [reviews, setReviews] = useState<Review[]>([]);
-  const [settings, setSettings] = useState<StoreSettings | null>(null);
+  const products = adminOverview?.products ?? [];
+  const categories = adminOverview?.categories ?? [];
+  const orders = adminOverview?.orders ?? [];
+  const customers = adminOverview?.customers ?? [];
+  const coupons = adminOverview?.coupons ?? [];
+  const reviews = adminOverview?.reviews ?? [];
+  const settings = adminOverview?.settings ?? null;
 
   const sectionFromRoute = (): AdminSection => {
     const clean = route.split('?')[0].replace(/^\/admin\/?/, '');
@@ -89,32 +83,14 @@ export function AdminPage() {
   const activeSection = sectionFromRoute();
 
   const loadAdminData = useCallback(async () => {
-    if (!authToken || user?.role !== 'ADMIN') return;
-    setLoading(true);
-    try {
-      const res = await fetch('/api/admin/overview', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (!res.ok) throw new Error('Unable to load admin workspace.');
-      const data = await res.json();
-      setProducts(data.products);
-      setCategories(data.categories);
-      setOrders(data.orders);
-      setCustomers(data.customers);
-      setCoupons(data.coupons);
-      setReviews(data.reviews);
-      setSettings(data.settings);
-      await refreshStorefront();
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Admin load error.', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [authToken, refreshStorefront, toast, user?.role]);
+    await refreshAdminOverview();
+  }, [refreshAdminOverview]);
 
   useEffect(() => {
-    void loadAdminData();
-  }, [loadAdminData]);
+    if (user?.role === 'ADMIN') {
+      void refreshAdminOverview();
+    }
+  }, [refreshAdminOverview, user?.role, authToken]);
 
   const handleLogout = async () => {
     await logout();
@@ -137,22 +113,13 @@ export function AdminPage() {
           </p>
           <div className="flex flex-col sm:flex-row gap-3 pt-2 justify-center">
             {user ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => navigate('/account?tab=profile')}
-                  className="px-5 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
-                >
-                  Customer Profile
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  className="px-5 py-2.5 rounded-lg border border-red-200 text-sm font-medium text-red-600 hover:bg-red-50"
-                >
-                  Log Out
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="px-5 py-2.5 rounded-lg border border-red-200 text-sm font-medium text-red-600 hover:bg-red-50"
+              >
+                Log Out
+              </button>
             ) : (
               <button
                 type="button"
@@ -198,9 +165,10 @@ export function AdminPage() {
       >
         <div className="h-16 px-4 border-b border-gray-200 flex items-center justify-between">
           {!collapsed && (
-            <span className="font-display text-lg font-bold text-gray-900 truncate">
-              Thingly Admin
-            </span>
+            <div className="flex items-center gap-2 min-w-0">
+              <ThinglyLogo className="h-6 w-auto" />
+              <span className="text-xs font-semibold text-gray-500 whitespace-nowrap">Admin</span>
+            </div>
           )}
           <button
             type="button"
@@ -242,15 +210,6 @@ export function AdminPage() {
         <div className="p-2.5 border-t border-gray-200 space-y-1">
           <button
             type="button"
-            onClick={() => navigate('/account?tab=profile')}
-            title="Customer Profile"
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-gray-700 hover:bg-gray-100"
-          >
-            <User className="w-4 h-4 shrink-0" />
-            {!collapsed && <span>Customer Profile</span>}
-          </button>
-          <button
-            type="button"
             onClick={() => navigate('/')}
             title="Back to Storefront"
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-gray-700 hover:bg-gray-100"
@@ -282,13 +241,6 @@ export function AdminPage() {
             <span className="hidden sm:inline text-xs font-medium text-gray-600">{user.email}</span>
             <button
               type="button"
-              onClick={() => navigate('/account?tab=profile')}
-              className="px-3 py-1.5 rounded-lg border border-gray-200 text-xs font-semibold text-gray-700 hover:bg-gray-50"
-            >
-              Profile
-            </button>
-            <button
-              type="button"
               onClick={() => void handleLogout()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 text-xs font-semibold text-red-600 hover:bg-red-50"
             >
@@ -299,11 +251,31 @@ export function AdminPage() {
         </header>
 
         <main className="p-6 max-w-7xl w-full mx-auto">
-          {loading && products.length === 0 ? (
+          {loadingAdmin && !adminOverview ? (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {Array.from({ length: 3 }).map((_, i) => (
                 <div key={i} className="h-32 bg-white border border-gray-200 rounded-xl animate-pulse" />
               ))}
+            </div>
+          ) : !adminOverview && adminError ? (
+            <div className="bg-white border border-gray-200 rounded-xl p-8 text-center space-y-4">
+              <p className="text-sm font-semibold text-gray-900">{adminError}</p>
+              <div className="flex items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void loadAdminData()}
+                  className="px-4 py-2 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
+                >
+                  Retry Loading
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="px-4 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                >
+                  Sign In Again
+                </button>
+              </div>
             </div>
           ) : (
             <>
@@ -323,6 +295,7 @@ export function AdminPage() {
                 <AdminProducts
                   products={products}
                   categories={categories}
+                  settings={settings}
                   authToken={authToken}
                   onChanged={loadAdminData}
                   toast={toast}
@@ -360,6 +333,7 @@ export function AdminPage() {
               {activeSection === 'reviews' && (
                 <AdminReviews
                   reviews={reviews}
+                  products={products}
                   authToken={authToken}
                   onChanged={loadAdminData}
                   toast={toast}
@@ -368,6 +342,8 @@ export function AdminPage() {
               {activeSection === 'settings' && settings && (
                 <AdminSettings
                   settings={settings}
+                  reviews={reviews}
+                  products={products}
                   authToken={authToken}
                   onChanged={loadAdminData}
                   toast={toast}

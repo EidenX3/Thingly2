@@ -2,17 +2,29 @@ import { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
-  Heart,
+  ImagePlus,
   Minus,
   Plus,
   ShoppingBag,
   Star,
+  X,
   ZoomIn,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
 import { ProductVisual } from '../components/ProductVisual.tsx';
-import { formatCurrency } from '../lib/catalog-utils.ts';
+import { RecentlyViewedSection } from '../components/RecentlyViewedSection.tsx';
+import {
+  formatCurrency,
+  getEffectiveProductTags,
+  getReviewMediaItems,
+  hasPurchasedProduct,
+  resolveProductBadge,
+  resolveVariantImageIndex,
+} from '../lib/catalog-utils.ts';
+import { readReviewMediaFiles } from '../lib/image-upload.ts';
+import { loadUserOrdersFromFirestore } from '../lib/firebase.ts';
+import type { Order, ProductVariant, ReviewMediaItem } from '../lib/types.ts';
 
 interface ProductDetailPageProps {
   slug: string;
@@ -23,13 +35,15 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
     products,
     categories,
     reviews,
+    settings,
     navigate,
     addToCart,
-    wishlist,
-    toggleWishlist,
     user,
     authToken,
+    authProvider,
+    setAuthModalOpen,
     refreshStorefront,
+    recordProductView,
     toast,
   } = useStore();
 
@@ -40,22 +54,83 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
     product?.variants[0]?.id,
   );
   const [quantity, setQuantity] = useState(1);
-  const [openAccordion, setOpenAccordion] = useState<'desc' | 'specs' | 'shipping' | 'reviews'>('desc');
+  const [openAccordion, setOpenAccordion] = useState<
+    'desc' | 'specs' | 'shipping' | 'reviews' | null
+  >('desc');
 
-  // Review form state
+  // Review form state & buyer verification
+  const [userOrders, setUserOrders] = useState<Order[]>([]);
+  const [checkingPurchase, setCheckingPurchase] = useState(false);
   const [reviewAuthor, setReviewAuthor] = useState(user?.displayName || '');
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
-  const [reviewPhotoUrl, setReviewPhotoUrl] = useState('');
+  const [reviewMedia, setReviewMedia] = useState<ReviewMediaItem[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
 
   useEffect(() => {
-    if (product) {
-      setSelectedVariantId(product.variants[0]?.id);
-      setSelectedImageIdx(0);
-      setQuantity(1);
+    if (user?.displayName) {
+      setReviewAuthor((prev) => prev || user.displayName);
     }
-  }, [product?.id]);
+  }, [user?.displayName]);
+
+  useEffect(() => {
+    let active = true;
+    if (!user) {
+      setUserOrders([]);
+      setCheckingPurchase(false);
+      return;
+    }
+    const fetchOrders = async () => {
+      setCheckingPurchase(true);
+      const merged = new Map<string, Order>();
+      if (authProvider === 'firebase') {
+        try {
+          const fbOrders = await loadUserOrdersFromFirestore(user.uid);
+          for (const ord of fbOrders) {
+            merged.set(ord.orderNumber || ord.id, ord);
+          }
+        } catch {
+          // Non-fatal fallback to backend API
+        }
+      }
+      if (authToken) {
+        try {
+          const res = await fetch('/api/account/orders', {
+            headers: { Authorization: `Bearer ${authToken}` },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            for (const ord of (data.orders || []) as Order[]) {
+              merged.set(ord.orderNumber || ord.id, ord);
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+      if (active) {
+        setUserOrders(Array.from(merged.values()));
+        setCheckingPurchase(false);
+      }
+    };
+    void fetchOrders();
+    return () => {
+      active = false;
+    };
+  }, [authProvider, authToken, user]);
+
+  useEffect(() => {
+    if (product) {
+      const initialVariant = product.variants[0];
+      setSelectedVariantId(initialVariant?.id);
+      setSelectedImageIdx(resolveVariantImageIndex(product, initialVariant));
+      setZoomed(false);
+      setQuantity(1);
+      setOpenAccordion('desc');
+      recordProductView(product.id);
+    }
+  }, [product?.id, recordProductView]);
 
   if (!product) {
     return (
@@ -78,7 +153,12 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
   const activePrice = selectedVariant ? selectedVariant.price : product.basePrice;
   const activeSku = selectedVariant ? selectedVariant.sku : product.sku;
   const activeStock = selectedVariant ? selectedVariant.stock : product.stock;
-  const isWishlisted = wishlist.includes(product.id);
+
+  const handleSelectVariant = (variant: ProductVariant) => {
+    setSelectedVariantId(variant.id);
+    setSelectedImageIdx(resolveVariantImageIndex(product, variant));
+    setZoomed(false);
+  };
 
   useEffect(() => {
     if (activeStock > 0 && quantity > activeStock) {
@@ -93,8 +173,40 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
     .filter((p) => p.id !== product.id && p.status === 'active')
     .slice(0, 3);
 
+  const canReview = user
+    ? hasPurchasedProduct(userOrders, user.uid, user.email, product.id)
+    : false;
+
+  const handleMediaFilesChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setUploadingMedia(true);
+    try {
+      const remainingSlots = Math.max(0, 4 - reviewMedia.length);
+      if (remainingSlots === 0) {
+        toast('Maximum 4 photos or videos per review.', 'error');
+        return;
+      }
+      const encoded = await readReviewMediaFiles(files, remainingSlots, authToken);
+      if (encoded.length === 0) {
+        toast('Please choose valid PNG, JPG, WebP pictures or MP4/WebM videos.', 'error');
+        return;
+      }
+      setReviewMedia((prev) => [...prev, ...encoded].slice(0, 4));
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not process selected media.', 'error');
+    } finally {
+      setUploadingMedia(false);
+      e.target.value = '';
+    }
+  };
+
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user || !canReview) {
+      toast('Only customers who have purchased this product can submit a review.', 'error');
+      return;
+    }
     setSubmittingReview(true);
     try {
       const headers: HeadersInit = { 'Content-Type': 'application/json' };
@@ -104,10 +216,10 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
         headers,
         body: JSON.stringify({
           productId: product.id,
-          authorName: reviewAuthor || user?.displayName || 'Verified Guest',
+          authorName: reviewAuthor || user.displayName || 'Verified Buyer',
           rating: reviewRating,
           comment: reviewComment,
-          photoUrl: reviewPhotoUrl.trim() || undefined,
+          media: reviewMedia,
         }),
       });
       const data = await res.json();
@@ -116,7 +228,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
         return;
       }
       setReviewComment('');
-      setReviewPhotoUrl('');
+      setReviewMedia([]);
       await refreshStorefront();
       toast('Review published.');
     } catch {
@@ -164,7 +276,13 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
             onClick={() => setZoomed((z) => !z)}
           >
             <ProductVisual
-              src={product.images[selectedImageIdx] || product.images[0]}
+              src={
+                selectedVariant?.imageUrl &&
+                !product.images.includes(selectedVariant.imageUrl) &&
+                selectedImageIdx === 0
+                  ? selectedVariant.imageUrl
+                  : product.images[selectedImageIdx] || product.images[0]
+              }
               alt={product.title}
               sku={activeSku}
               dimensions={product.dimensions}
@@ -233,6 +351,43 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
               {product.title}
             </h1>
 
+            {(() => {
+              const pdpBadge = resolveProductBadge(product, settings);
+              const pdpTags = getEffectiveProductTags(product, settings);
+              if (!pdpBadge && pdpTags.length === 0) return null;
+              return (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {pdpBadge && (
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                        pdpBadge === 'Viral'
+                          ? 'bg-[#FF6B6B] text-white'
+                          : pdpBadge === 'Trending'
+                            ? 'bg-[#4F46E5] text-white'
+                            : pdpBadge === 'Low Stock'
+                              ? 'bg-[#F59E0B] text-gray-950'
+                              : 'bg-gray-900 text-white'
+                      }`}
+                    >
+                      {pdpBadge}
+                    </span>
+                  )}
+                  {pdpTags
+                    .filter((t) => !pdpBadge || t.toLowerCase() !== pdpBadge.toLowerCase())
+                    .map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => navigate(`/shop?tag=${encodeURIComponent(tag)}`)}
+                        className="px-2 py-0.5 rounded border border-gray-200 bg-gray-50 text-[11px] font-medium text-gray-700 hover:border-gray-400"
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                </div>
+              );
+            })()}
+
             <div className="mt-4 flex items-baseline gap-3 font-mono-num">
               <span className="text-2xl font-bold text-gray-900">
                 {formatCurrency(activePrice)}
@@ -273,7 +428,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                     <button
                       key={variant.id}
                       type="button"
-                      onClick={() => setSelectedVariantId(variant.id)}
+                      onClick={() => handleSelectVariant(variant)}
                       className={`px-3.5 py-2.5 rounded-lg border text-left transition-colors ${
                         selected
                           ? 'border-[#4F46E5] bg-indigo-50/50 text-gray-900'
@@ -307,22 +462,22 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
 
           {/* Quantity & Actions */}
           <div className="space-y-3 pt-2">
-            <div className="flex items-center gap-3">
-              <div className="inline-flex items-center border border-gray-300 rounded-lg bg-white">
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <div className="inline-flex items-center border border-gray-300 rounded-lg bg-white shrink-0">
                 <button
                   type="button"
                   onClick={() => setQuantity((q) => Math.max(1, q - 1))}
                   aria-label="Decrease quantity"
-                  className="p-3 text-gray-600 hover:text-gray-900"
+                  className="p-2.5 sm:p-3 text-gray-600 hover:text-gray-900"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
-                <span className="px-4 text-sm font-mono-num font-semibold">{quantity}</span>
+                <span className="px-3 sm:px-4 text-sm font-mono-num font-semibold">{quantity}</span>
                 <button
                   type="button"
                   onClick={() => setQuantity((q) => Math.min(Math.max(1, activeStock), q + 1))}
                   aria-label="Increase quantity"
-                  className="p-3 text-gray-600 hover:text-gray-900"
+                  className="p-2.5 sm:p-3 text-gray-600 hover:text-gray-900"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -332,19 +487,10 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                 type="button"
                 disabled={activeStock <= 0}
                 onClick={() => addToCart(product.id, selectedVariant?.id, quantity, true)}
-                className="flex-1 py-3 px-5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-500 transition-colors flex items-center justify-center gap-2"
+                className="flex-1 min-w-0 py-3 px-4 sm:px-5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-500 transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
               >
-                <ShoppingBag className="w-4 h-4" />
+                <ShoppingBag className="w-4 h-4 shrink-0" />
                 <span>{activeStock > 0 ? 'Add to Bag' : 'Out of Stock'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => toggleWishlist(product.id)}
-                aria-label={isWishlisted ? 'Remove from wishlist' : 'Add to wishlist'}
-                className="p-3 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50"
-              >
-                <Heart className={`w-5 h-5 ${isWishlisted ? 'fill-rose-600 text-rose-600' : ''}`} />
               </button>
             </div>
 
@@ -390,7 +536,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                 title: 'Shipping & Returns Policy',
                 body: (
                   <p className="text-sm text-gray-600 leading-relaxed">
-                    Dispatched within 24 hours in protective foam packaging. Free standard shipping on orders over $75, backed by our 30-day studio trial and free return label.
+                    Dispatched within 24 hours in protective foam packaging. Free standard shipping on orders over ৳{settings.freeShippingThreshold}, backed by our 30-day studio trial and free return label.
                   </p>
                 ),
               },
@@ -400,88 +546,177 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                 body: (
                   <div className="space-y-5">
                     {productReviews.length === 0 ? (
-                      <p className="text-sm text-gray-500">Be the first to review this object.</p>
+                      <p className="text-sm text-gray-500">No verified reviews for this object yet.</p>
                     ) : (
                       <div className="space-y-4">
-                        {productReviews.map((rev) => (
-                          <div key={rev.id} className="pb-4 border-b border-gray-100 last:border-0">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-gray-900">
-                                {rev.authorName}
-                                {rev.verifiedPurchase && (
-                                  <span className="ml-2 text-emerald-700 font-normal">
-                                    · Verified Buyer
-                                  </span>
-                                )}
-                              </span>
-                              <span className="font-mono-num text-amber-600 font-semibold">
-                                {rev.rating}.0 ★
-                              </span>
+                        {productReviews.map((rev) => {
+                          const reviewMediaList = getReviewMediaItems(rev);
+
+                          return (
+                            <div key={rev.id} className="pb-4 border-b border-gray-100 last:border-0">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-semibold text-gray-900">
+                                  {rev.authorName}
+                                  {rev.verifiedPurchase && (
+                                    <span className="ml-2 text-emerald-700 font-normal">
+                                      · Verified Buyer
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="font-mono-num text-amber-600 font-semibold">
+                                  {rev.rating}.0 ★
+                                </span>
+                              </div>
+                              <p className="mt-1.5 text-sm text-gray-600">{rev.comment}</p>
+                              {reviewMediaList.length > 0 && (
+                                <div className="mt-2.5 flex flex-wrap gap-2">
+                                  {reviewMediaList.map((med, idx) =>
+                                    med.type === 'video' ? (
+                                      <video
+                                        key={med.id || `${rev.id}-vid-${idx}`}
+                                        src={med.url}
+                                        controls
+                                        muted
+                                        playsInline
+                                        preload="metadata"
+                                        className="w-32 h-24 rounded-lg object-cover border border-gray-200 bg-black"
+                                      />
+                                    ) : (
+                                      <img
+                                        key={med.id || `${rev.id}-img-${idx}`}
+                                        src={med.url}
+                                        alt={`Customer setup photo ${idx + 1} by ${rev.authorName}`}
+                                        referrerPolicy="no-referrer"
+                                        className="w-20 h-20 rounded-lg object-cover border border-gray-200"
+                                      />
+                                    ),
+                                  )}
+                                </div>
+                              )}
                             </div>
-                            <p className="mt-1.5 text-sm text-gray-600">{rev.comment}</p>
-                            {rev.photoUrl && /^https?:\/\//i.test(rev.photoUrl) && (
-                              <img
-                                src={rev.photoUrl}
-                                alt={`Customer setup photo by ${rev.authorName}`}
-                                referrerPolicy="no-referrer"
-                                className="mt-2.5 w-20 h-20 rounded-lg object-cover border border-gray-200"
-                              />
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
 
-                    <form onSubmit={handleReviewSubmit} className="pt-3 border-t border-gray-100 space-y-3">
-                      <h3 className="text-xs font-semibold text-gray-900">Write a Review</h3>
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          required
-                          value={reviewAuthor}
-                          onChange={(e) => setReviewAuthor(e.target.value)}
-                          placeholder="Your name"
-                          aria-label="Reviewer name"
-                          className="px-3 py-2 text-xs border border-gray-300 rounded-lg"
-                        />
-                        <select
-                          value={reviewRating}
-                          onChange={(e) => setReviewRating(Number(e.target.value))}
-                          aria-label="Rating"
-                          className="px-3 py-2 text-xs border border-gray-300 rounded-lg bg-white"
-                        >
-                          <option value={5}>5 Stars — Exceptional</option>
-                          <option value={4}>4 Stars — Very Good</option>
-                          <option value={3}>3 Stars — Good</option>
-                          <option value={2}>2 Stars — Fair</option>
-                          <option value={1}>1 Star — Poor</option>
-                        </select>
-                      </div>
-                      <textarea
-                        required
-                        rows={2}
-                        value={reviewComment}
-                        onChange={(e) => setReviewComment(e.target.value)}
-                        placeholder="Share how you styled it in your room..."
-                        aria-label="Review comment"
-                        className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg"
-                      />
-                      <input
-                        type="url"
-                        value={reviewPhotoUrl}
-                        onChange={(e) => setReviewPhotoUrl(e.target.value)}
-                        placeholder="Optional photo URL (https://...)"
-                        aria-label="Optional review photo URL"
-                        className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg"
-                      />
-                      <button
-                        type="submit"
-                        disabled={submittingReview}
-                        className="px-4 py-2 rounded-lg bg-gray-900 text-white text-xs font-semibold hover:bg-gray-800 disabled:opacity-50"
-                      >
-                        {submittingReview ? 'Submitting...' : 'Submit Review'}
-                      </button>
-                    </form>
+                    <div className="pt-3 border-t border-gray-100">
+                      {!user ? (
+                        <div className="rounded-lg bg-gray-50 border border-gray-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <p className="text-xs text-gray-600">
+                            Only verified buyers can write a review. Sign in to check your purchase history.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setAuthModalOpen(true)}
+                            className="shrink-0 px-3.5 py-1.5 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-indigo-700"
+                          >
+                            Sign In
+                          </button>
+                        </div>
+                      ) : checkingPurchase ? (
+                        <p className="text-xs text-gray-500">Checking your purchase history...</p>
+                      ) : !canReview ? (
+                        <div className="rounded-lg bg-gray-50 border border-gray-200 p-3.5 text-xs text-gray-600">
+                          Only customers who have purchased this product can write a review. Once delivered, you can also review it from your Order History.
+                        </div>
+                      ) : (
+                        <form onSubmit={handleReviewSubmit} className="space-y-3">
+                          <h3 className="text-xs font-semibold text-gray-900">
+                            Write a Verified Buyer Review
+                          </h3>
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              required
+                              value={reviewAuthor}
+                              onChange={(e) => setReviewAuthor(e.target.value)}
+                              placeholder="Your name"
+                              aria-label="Reviewer name"
+                              className="px-3 py-2 text-xs border border-gray-300 rounded-lg"
+                            />
+                            <select
+                              value={reviewRating}
+                              onChange={(e) => setReviewRating(Number(e.target.value))}
+                              aria-label="Rating"
+                              className="px-3 py-2 text-xs border border-gray-300 rounded-lg bg-white"
+                            >
+                              <option value={5}>5 Stars — Exceptional</option>
+                              <option value={4}>4 Stars — Very Good</option>
+                              <option value={3}>3 Stars — Good</option>
+                              <option value={2}>2 Stars — Fair</option>
+                              <option value={1}>1 Star — Poor</option>
+                            </select>
+                          </div>
+                          <textarea
+                            required
+                            rows={2}
+                            value={reviewComment}
+                            onChange={(e) => setReviewComment(e.target.value)}
+                            placeholder="Share how you styled it in your room..."
+                            aria-label="Review comment"
+                            className="w-full px-3 py-2 text-xs border border-gray-300 rounded-lg"
+                          />
+                          <div className="space-y-2">
+                            <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-gray-300 bg-gray-50 hover:bg-gray-100 text-xs font-medium text-gray-700 cursor-pointer">
+                              <ImagePlus className="w-4 h-4 text-[#4F46E5]" />
+                              <span>
+                                {uploadingMedia
+                                  ? 'Processing media...'
+                                  : `Upload Photos or Videos (${reviewMedia.length}/4)`}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                                multiple
+                                disabled={uploadingMedia || reviewMedia.length >= 4}
+                                onChange={(e) => void handleMediaFilesChange(e)}
+                                className="sr-only"
+                              />
+                            </label>
+                            {reviewMedia.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {reviewMedia.map((item, idx) => (
+                                  <div key={item.id || `pdp-upload-${idx}`} className="relative w-20 h-16">
+                                    {item.type === 'video' ? (
+                                      <video
+                                        src={item.url}
+                                        muted
+                                        playsInline
+                                        preload="metadata"
+                                        className="w-20 h-16 rounded-lg object-cover border border-gray-200 bg-black"
+                                      />
+                                    ) : (
+                                      <img
+                                        src={item.url}
+                                        alt={`Selected review photo ${idx + 1}`}
+                                        className="w-20 h-16 rounded-lg object-cover border border-gray-200"
+                                      />
+                                    )}
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove upload ${idx + 1}`}
+                                      onClick={() =>
+                                        setReviewMedia((prev) => prev.filter((_, i) => i !== idx))
+                                      }
+                                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-gray-900 text-white flex items-center justify-center shadow"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={submittingReview || uploadingMedia}
+                            className="px-4 py-2 rounded-lg bg-gray-900 text-white text-xs font-semibold hover:bg-gray-800 disabled:opacity-50"
+                          >
+                            {submittingReview ? 'Submitting...' : 'Submit Review'}
+                          </button>
+                        </form>
+                      )}
+                    </div>
                   </div>
                 ),
               },
@@ -492,7 +727,9 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                   <button
                     type="button"
                     aria-expanded={isOpen}
-                    onClick={() => setOpenAccordion(section.key)}
+                    onClick={() =>
+                      setOpenAccordion((prev) => (prev === section.key ? null : section.key))
+                    }
                     className="w-full flex items-center justify-between text-left text-sm font-semibold text-gray-900 py-1"
                   >
                     <span>{section.title}</span>
@@ -521,6 +758,8 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
           ))}
         </div>
       </section>
+
+      <RecentlyViewedSection context="pdp" excludeProductId={product.id} />
     </main>
   );
 }

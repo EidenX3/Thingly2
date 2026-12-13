@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Package, Truck } from 'lucide-react';
+import { CheckCircle2, Clock, Package, Truck } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatCurrency } from '../lib/catalog-utils.ts';
 import type { FulfillmentStatus, Order } from '../lib/types.ts';
@@ -50,22 +50,31 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           Order {orderNumber}
         </h1>
         <p className="text-sm text-gray-600 mt-2 mb-6">
-          Sign in to your account to view full receipt details and live tracking updates.
+          Track this order with your phone number and OTP, or sign in to view your full order history.
         </p>
-        <button
-          type="button"
-          onClick={() => navigate('/account')}
-          className="px-5 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold"
-        >
-          Go to Account
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => navigate('/track-order')}
+            className="px-5 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold"
+          >
+            Track with Phone & OTP
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/account')}
+            className="px-5 py-2.5 rounded-lg border border-gray-300 text-sm font-semibold text-gray-800"
+          >
+            Go to Account
+          </button>
+        </div>
       </main>
     );
   }
 
   const currentIdx = Math.max(0, TIMELINE_STEPS.indexOf(order.fulfillmentStatus));
   const paymentMethodLabel =
-    order.paymentMethod === 'ONLINE' ? 'Online Payment' : 'Cash on Delivery';
+    order.paymentMethod === 'ONLINE' ? 'Online Payment (bKash)' : 'Cash on Delivery';
 
   return (
     <main className="max-w-3xl mx-auto px-4 sm:px-6 pt-10 pb-24">
@@ -74,18 +83,37 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           <CheckCircle2 className="w-9 h-9 text-emerald-600 shrink-0 mt-0.5" />
           <div>
             <p className="text-xs font-mono-num uppercase tracking-wider text-emerald-700 font-semibold">
-              Order {order.orderNumber} Confirmed
+              Order {order.orderNumber} Received
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-bold text-gray-900 mt-1">
               Thank you, {order.customerName}
             </h1>
             <p className="text-sm text-gray-600 mt-1">
-              Confirmation sent to {order.customerEmail}. Payment status:{' '}
+              Details sent to {order.customerEmail}. Payment status:{' '}
               <span className="font-semibold text-gray-900">{order.paymentStatus}</span> (
               {paymentMethodLabel}).
             </p>
           </div>
         </div>
+
+        {order.paymentMethod === 'ONLINE' && order.paymentStatus === 'PENDING' && (
+          <div
+            role="status"
+            className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-3"
+          >
+            <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-semibold text-sm">
+                Order Verification Notice: It may take up to 1 hour to confirm your order.
+              </p>
+              <p className="text-amber-900">
+                We have received your bKash Send Money submission
+                {order.bkashNumber ? ` from ${order.bkashNumber}` : ''}
+                {order.bkashTransactionId ? ` (TrxID: ${order.bkashTransactionId})` : ''}.
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Status Timeline */}
         <div className="border-y border-gray-200 py-6">
@@ -120,7 +148,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           <div>
             <h3 className="font-semibold text-gray-900 mb-1.5">Shipping To</h3>
             <p className="text-gray-600">
-              {order.shippingAddress.fullName}
+              {order.shippingAddress.fullName} ({order.shippingAddress.phone})
               <br />
               {order.shippingAddress.line1}
               {order.shippingAddress.line2 ? `, ${order.shippingAddress.line2}` : ''}
@@ -131,12 +159,19 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
               {order.shippingAddress.country}
             </p>
           </div>
-          <div>
-            <h3 className="font-semibold text-gray-900 mb-1.5">Delivery Method</h3>
+          <div className="space-y-2">
+            <h3 className="font-semibold text-gray-900 mb-1.5">Delivery & Payment</h3>
             <p className="text-gray-600 flex items-center gap-2">
               <Truck className="w-4 h-4 text-[#4F46E5]" />
-              <span>{order.shippingMethod} Shipping</span>
+              <span>Standard Shipping</span>
             </p>
+            {order.paymentMethod === 'ONLINE' && (order.bkashNumber || order.bkashTransactionId) && (
+              <p className="text-xs text-gray-600 font-mono-num">
+                bKash Number: {order.bkashNumber || '—'}
+                <br />
+                TrxID: {order.bkashTransactionId || '—'}
+              </p>
+            )}
           </div>
         </div>
 
@@ -190,10 +225,10 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           </button>
           <button
             type="button"
-            onClick={() => navigate('/account')}
+            onClick={() => navigate('/track-order')}
             className="px-5 py-2.5 rounded-lg border border-gray-300 text-sm font-semibold text-gray-800 hover:bg-gray-50"
           >
-            View Order History
+            Track Order (Phone & OTP)
           </button>
         </div>
       </div>
