@@ -1,6 +1,6 @@
 # Thingly deployment and database operations on Hostinger
 
-This guide is for the Express + React application in this repository. It uses Hostinger MySQL as the only business database, Firebase Authentication for identity, and Cloudinary for media. It does not use Firestore or write uploaded media to the app filesystem.
+This guide is for the Express + React application in this repository. It uses Hostinger MySQL as the only business database, Firebase Authentication for identity, and a writable Hostinger filesystem directory for product and review media. Uploaded files are served by Express at `/uploads/...`; the database stores URLs and storage keys only.
 
 ## Before you deploy
 
@@ -8,7 +8,7 @@ You need:
 
 - A Hostinger Web App plan that lets you select Node.js 22.x and run an Express app. Hostinger currently lists Node.js 22.x for Web Apps; available plans and controls can change, so confirm that your hPanel account shows Node.js 22.x before pointing the production domain at the app.
 - The GitHub repository and branch you intend to deploy. The project root is the repository root (not a nested folder).
-- A Firebase project, a Cloudinary account, and access to the DNS for `thingly.store`.
+- A Firebase project, a writable persistent Hostinger folder for media, and access to the DNS for `thingly.store`.
 - A maintenance window if this database already contains live data. The normalization migration changes table names and removes the previous app's password hashes and JSON media fields after copying their supported data.
 
 The current app supports these separate routes/pages: home, shop, product details, about, checkout, order confirmation, order tracking, customer account, and the admin dashboard with its management modules. Admin access is entered at `/admin`; it is protected by database role and permission rows.
@@ -40,14 +40,15 @@ Firebase stores the authentication identity and credentials. User profile, accou
 
 The same format works locally in a private `.env` file. `.env.example` is documentation only and is not a place for real credentials. Hostinger documents the prefixed names and `127.0.0.1:3306` connection pattern in its [MySQL connection guide](https://www.hostinger.com/support/connecting-a-hostinger-mysql-database-to-a-node-js-application/).
 
-## 3. Configure Cloudinary media storage
+## 3. Configure Hostinger filesystem media storage
 
-1. Create/select a Cloudinary product environment and copy the cloud name, API key, and API secret from its dashboard.
-2. Add `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` to Hostinger environment variables. The API secret is server-only.
-3. The admin product and review upload endpoints send validated image/video bytes to Cloudinary and save only HTTPS URLs and media metadata to MySQL. No writable `uploads/` folder is needed.
-4. Back up/download important media through Cloudinary or maintain an independent asset archive; a MySQL dump contains media references, not the actual files.
+1. In Hostinger File Manager or SSH, create a writable directory for uploads **outside the directory replaced by Git deployments**. Keep it in the same hosting account and ensure the Node.js app's user can create, read, and delete files there.
+2. Find that directory's full absolute server path from File Manager/SSH or Hostinger support. Do not guess it from the domain name: Hostinger account paths include an account-specific home directory.
+3. Set `MEDIA_STORAGE_DIR` to that absolute path in the Node.js app's environment variables. The server rejects a relative path or a production path inside the deployed project directory.
+4. Admin product/category/CMS image uploads and customer/admin review media upload to that directory. The Express app exposes the files through same-origin `/uploads/products/...` and `/uploads/reviews/...` URLs. MySQL stores the URL and storage key, not file bytes.
+5. Include this directory in your independent backup routine. MySQL backups do **not** contain uploaded files. Test restoring the media directory and database together.
 
-The upload implementation follows Cloudinary's [Node upload API](https://cloudinary.com/documentation/node_image_and_video_upload). Keep the Cloudinary secret out of frontend build variables.
+If your Hostinger plan or Node.js app sandbox does not let the app write to a stable directory outside its deployment folder, do not point `MEDIA_STORAGE_DIR` inside the app bundle as a workaround. Ask Hostinger for the persistent writable path available to your app or use an object-storage provider.
 
 ## 4. Set production environment variables
 
@@ -67,9 +68,7 @@ Copy every variable name from [`.env.example`](.env.example) into the Hostinger 
 | `FIREBASE_PROJECT_ID` | Firebase Admin service account project ID |
 | `FIREBASE_CLIENT_EMAIL` | Firebase Admin service account email |
 | `FIREBASE_PRIVATE_KEY` | Private key, with newline characters preserved or represented as `\\n` per `.env.example` |
-| `CLOUDINARY_CLOUD_NAME` | Cloudinary environment name |
-| `CLOUDINARY_API_KEY` | Server-only Cloudinary API key |
-| `CLOUDINARY_API_SECRET` | Server-only Cloudinary API secret |
+| `MEDIA_STORAGE_DIR` | Absolute writable persistent folder outside the deploy directory; see section 3 |
 | `ORDER_TRACKING_OTP` | Set a long random value before production; see the OTP limitation below |
 | `ADMIN_NAME` | Optional display name used only by the admin CLI |
 
@@ -94,7 +93,7 @@ Vite variables are embedded in the browser bundle at build time. If you change a
    `npm run start` runs the compiled ESM server at `dist-server/server.mjs`. The Express server serves the Vite build and `/api` endpoints from the same origin.
 5. Add all environment values before the first deployment (especially Firebase client keys, database URL, and server credentials), then deploy. Check build logs and runtime logs in hPanel.
 6. Make sure both DNS names resolve to the Hostinger site, enable SSL, and use the canonical domain configured in `APP_URL` and Firebase authorized domains.
-7. Open `https://thingly.store/api/health`. A ready response includes database readiness/latency and whether Firebase/Cloudinary configuration is present. A healthy HTTP process without `database.ready: true` is not ready for orders.
+7. Open `https://thingly.store/api/health`. The response reports database latency/readiness, Firebase Admin configuration, and whether the Hostinger media directory is configured. A healthy HTTP process without `database.ok: true` is not ready for orders.
 
 Hostinger's current Node app workflow supports Git import, build settings, runtime logs, and environment variables; follow its [deployment walkthrough](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/) if hPanel labels differ.
 
@@ -110,7 +109,7 @@ Before the first production migration:
 4. Deploy the code, then run `npm run prisma:migrate:deploy` once from the deployed app's SSH/terminal or an equivalent release command environment that has the same environment variables and Node 22. Do not run `prisma db push`, `prisma migrate dev`, or `prisma migrate reset` against production.
 5. Confirm migrations completed, check `/api/health`, and inspect products, variants, images, orders, payments, coupon redemptions, and review media before reopening checkout.
 
-The migration preserves old static assets under `/src/assets/images/` by mapping them to the copied `/products/` files. It cannot recover media that existed only in the former local `uploads/` directory or in inline base64; re-upload those originals through Admin to Cloudinary after deployment. Legacy native-app password hashes are removed. Customers must use Firebase email/password accounts; a verified Firebase account using the same email can be linked to its existing MySQL profile on first authenticated request.
+The migration preserves old static assets under `/src/assets/images/` by mapping them to the copied `/products/` files. It cannot recover media that existed only in the former local `uploads/` directory or in inline base64; re-upload those originals through Admin after deployment. Existing Cloudinary URLs continue to display if their assets remain available, but new uploads use Hostinger filesystem storage. Legacy native-app password hashes are removed. Customers must use Firebase email/password accounts; a verified Firebase account using the same email can be linked to its existing MySQL profile on first authenticated request.
 
 Starter reviews (`rev-1` through `rev-6`) are marked pending, unverified, and not featured by the migration because they are prototype testimonials. Old category covers pointing at local uploads switch to a bundled fallback image; reselect/upload the real cover in Admin. Product media display labels are copied when present.
 

@@ -9,9 +9,11 @@ import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { FirebaseConfigurationError, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
 import {
-  deleteCloudinaryMediaAsset,
+  deleteStoredMediaAsset,
   getMediaStorageProvider,
-  isCloudinaryConfigured,
+  getMediaStorageDirectory,
+  getStorageKeyFromUrl,
+  isMediaStorageConfigured,
   uploadMediaAsset,
 } from './server/media-storage.ts';
 import { checkDatabaseHealth, DatabaseUnavailableError, getPrisma } from './server/prisma.ts';
@@ -243,7 +245,7 @@ export function createApp() {
           ...(dbHealth.ok ? {} : { error: dbHealth.error }),
         },
         storageProvider: getMediaStorageProvider(),
-        cloudinaryConfigured: isCloudinaryConfigured(),
+        mediaStorageConfigured: isMediaStorageConfigured(),
         firebaseAdminConfigured: isFirebaseAdminConfigured(),
       });
     }),
@@ -395,7 +397,7 @@ export function createApp() {
     }),
   );
 
-  // Verified Buyer Reviews & Cloudinary Media Upload
+  // Verified buyer reviews and Hostinger filesystem uploads.
   app.post(
     '/api/reviews',
     requireAuth,
@@ -479,12 +481,9 @@ export function createApp() {
       if (!targetUrl) throw new AppError(400, 'Image URL is required.');
       const media = await getRepo().getProductMediaByUrl(targetUrl);
       let assetDeleted = false;
-      if (media.publicId && media.referenceCount === 1) {
-        assetDeleted = await deleteCloudinaryMediaAsset(
-          media.publicId,
-          media.mediaType === 'VIDEO' ? 'video' : 'image',
-        );
-        if (!assetDeleted) throw new AppError(502, 'Cloudinary could not remove this media asset.');
+      if (media.storageKey && media.referenceCount === 1) {
+        assetDeleted = await deleteStoredMediaAsset(media.storageKey);
+        if (!assetDeleted) throw new AppError(500, 'Hostinger could not remove this media file.');
       }
       await getRepo().deleteProductMediaById(media.id, req.authUser!.uid);
       res.json({ ok: true, unlinked: true, assetDeleted });
@@ -767,6 +766,17 @@ function attachFrontendRoutes(app: express.Express) {
       res.status(500).send('Production build missing dist/index.html. Run npm run build.');
     }
   };
+
+  // Uploads are stored outside the deploy bundle and served by Express.
+  app.use('/uploads', express.static(getMediaStorageDirectory(), {
+    dotfiles: 'deny',
+    fallthrough: true,
+    index: false,
+    maxAge: IS_PRODUCTION ? '1d' : 0,
+    setHeaders(res) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    },
+  }));
 
   if (IS_PRODUCTION) {
     app.use(express.static(distDir, { index: false }));

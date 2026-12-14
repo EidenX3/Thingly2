@@ -2,7 +2,7 @@
 import "dotenv/config";
 import crypto3 from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
+import path2 from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
@@ -52,6 +52,8 @@ async function verifyFirebaseIdToken(token) {
 
 // server/media-storage.ts
 import crypto from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 // src/lib/catalog-utils.ts
 function slugify(input) {
@@ -220,12 +222,15 @@ function validateCheckoutInput(payload) {
 var RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 var SAFE_VIDEO_DATA_URL_RE = /^data:video\/(mp4|webm|ogg);base64,[A-Za-z0-9+/=]+$/i;
 var SAFE_PUBLIC_IMAGE_PATH_RE = /^\/products\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
+var SAFE_LOCAL_UPLOAD_IMAGE_RE = /^\/uploads\/(?:products|reviews)\/[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(png|jpe?g|webp|gif)$/i;
+var SAFE_LOCAL_UPLOAD_VIDEO_RE = /^\/uploads\/reviews\/[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(mp4|webm|mov|ogg)$/i;
 function isSafeReviewImageSource(src) {
   if (!src || typeof src !== "string") return false;
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 2e6) return false;
   if (RASTER_DATA_URL_RE.test(trimmed)) return true;
   if (SAFE_PUBLIC_IMAGE_PATH_RE.test(trimmed)) return true;
+  if (SAFE_LOCAL_UPLOAD_IMAGE_RE.test(trimmed)) return true;
   if (/^https:\/\//i.test(trimmed)) return true;
   return false;
 }
@@ -234,6 +239,7 @@ function isSafeReviewVideoSource(src) {
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 12e6) return false;
   if (SAFE_VIDEO_DATA_URL_RE.test(trimmed)) return true;
+  if (SAFE_LOCAL_UPLOAD_VIDEO_RE.test(trimmed)) return true;
   if (/^https:\/\//i.test(trimmed) && /\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed)) {
     return true;
   }
@@ -356,6 +362,7 @@ function isSafeProductImageSource(src) {
   if (!trimmed || trimmed.length > 2e6) return false;
   if (RASTER_DATA_URL_RE.test(trimmed)) return true;
   if (SAFE_PUBLIC_PRODUCT_PATH_RE.test(trimmed)) return true;
+  if (SAFE_LOCAL_UPLOAD_IMAGE_RE.test(trimmed)) return true;
   if (SAFE_SVG_TOKEN_RE.test(trimmed)) return true;
   if (/^https:\/\//i.test(trimmed)) return true;
   return false;
@@ -435,42 +442,47 @@ var ALLOWED_VIDEO_MIMES = /* @__PURE__ */ new Map([
 ]);
 var MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 var MAX_VIDEO_BYTES = 8 * 1024 * 1024;
+var STORAGE_FOLDER_PATTERN = /^(products|reviews)\/[a-z0-9][a-z0-9._-]{0,159}\.(png|jpg|webp|gif|mp4|webm|ogg|mov)$/i;
+function isWithinDirectory(parent, candidate) {
+  const relative = path.relative(parent, candidate);
+  return relative === "" || !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative);
+}
+function getMediaStorageDirectory() {
+  const configured = process.env.MEDIA_STORAGE_DIR?.trim();
+  if (process.env.NODE_ENV === "production" && !configured) {
+    throw new Error("Set MEDIA_STORAGE_DIR to a writable Hostinger folder outside the deploy directory.");
+  }
+  if (configured && !path.isAbsolute(configured)) {
+    throw new Error("MEDIA_STORAGE_DIR must be an absolute filesystem path.");
+  }
+  const root = path.resolve(configured || path.join(process.cwd(), "storage", "media"));
+  if (process.env.NODE_ENV === "production" && isWithinDirectory(process.cwd(), root)) {
+    throw new Error("MEDIA_STORAGE_DIR must be outside the deploy directory so redeploys do not replace uploads.");
+  }
+  return root;
+}
+function isMediaStorageConfigured() {
+  if (process.env.NODE_ENV !== "production") return true;
+  const configured = process.env.MEDIA_STORAGE_DIR?.trim();
+  return Boolean(configured && path.isAbsolute(configured) && !isWithinDirectory(process.cwd(), path.resolve(configured)));
+}
 function getMediaStorageProvider() {
-  return "cloudinary";
+  return "hostinger-filesystem";
 }
-function isCloudinaryConfigured() {
-  return Boolean(
-    process.env.CLOUDINARY_CLOUD_NAME?.trim() && process.env.CLOUDINARY_API_KEY?.trim() && process.env.CLOUDINARY_API_SECRET?.trim()
-  );
+function getStorageKeyFromUrl(rawUrl) {
+  if (!rawUrl.startsWith("/uploads/")) return void 0;
+  const key = rawUrl.slice("/uploads/".length);
+  if (!STORAGE_FOLDER_PATTERN.test(key) || key.includes("..") || key.includes("\\")) return void 0;
+  return key;
 }
-function getCloudinaryPublicIdFromUrl(rawUrl) {
-  try {
-    const url = new URL(rawUrl);
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
-    if (url.protocol !== "https:" || url.hostname !== "res.cloudinary.com" || !cloudName || url.pathname.split("/")[1] !== cloudName) return void 0;
-    const parts = url.pathname.split("/");
-    const uploadAt = parts.indexOf("upload");
-    if (uploadAt < 0 || uploadAt + 1 >= parts.length) return void 0;
-    let publicPath = parts.slice(uploadAt + 1).join("/");
-    publicPath = publicPath.replace(/^v\d+\//, "");
-    publicPath = publicPath.replace(/\.[a-z0-9]+$/i, "");
-    return publicPath && !publicPath.includes("..") ? decodeURIComponent(publicPath) : void 0;
-  } catch {
-    return void 0;
+function getFilePath(storageKey) {
+  if (!STORAGE_FOLDER_PATTERN.test(storageKey) || storageKey.includes("..") || storageKey.includes("\\")) {
+    throw new Error("Invalid media storage key.");
   }
-}
-function getCloudinaryConfig() {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
-  const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
-  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
-  if (!cloudName || !apiKey || !apiSecret) {
-    throw new Error("Cloudinary media storage is not configured.");
-  }
-  return { cloudName, apiKey, apiSecret };
-}
-function cloudinarySignature(params, apiSecret) {
-  const canonical = Object.entries(params).filter(([key, value]) => key !== "file" && key !== "api_key" && key !== "resource_type" && value !== "").sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("&");
-  return crypto.createHash("sha1").update(`${canonical}${apiSecret}`).digest("hex");
+  const root = getMediaStorageDirectory();
+  const filePath = path.resolve(root, storageKey);
+  if (!isWithinDirectory(root, filePath) || filePath === root) throw new Error("Invalid media storage path.");
+  return filePath;
 }
 function validateMagicBytes(buffer, kind) {
   if (buffer.length < 12) return false;
@@ -506,51 +518,29 @@ function parseValidatedMediaDataUrl(dataUrl, allowedKind) {
   return { buffer, mimeType, ext: imageExt ?? videoExt, mediaType };
 }
 async function uploadMediaAsset(options) {
-  const config = getCloudinaryConfig();
   const parsed = parseValidatedMediaDataUrl(options.dataUrl, options.allowedKind);
   const stem = sanitizeUploadStem(options.desiredName || `${options.folder}-${Date.now()}`);
-  const publicId = `thingly/${options.folder}/${stem}-${crypto.randomBytes(6).toString("hex")}`;
-  const timestamp = String(Math.floor(Date.now() / 1e3));
-  const resourceType = parsed.mediaType === "video" ? "video" : "image";
-  const signatureParams = { folder: `thingly/${options.folder}`, public_id: publicId, timestamp };
-  const form = new FormData();
-  form.set("file", options.dataUrl);
-  form.set("api_key", config.apiKey);
-  form.set("folder", signatureParams.folder);
-  form.set("public_id", publicId);
-  form.set("timestamp", timestamp);
-  form.set("signature", cloudinarySignature(signatureParams, config.apiSecret));
-  const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/${resourceType}/upload`,
-    { method: "POST", body: form }
-  );
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.secure_url || !result.public_id || !result.secure_url.startsWith("https://")) {
-    throw new Error(result.error?.message || "Cloudinary could not store this media file.");
-  }
+  const fileName = `${stem}-${crypto.randomBytes(8).toString("hex")}.${parsed.ext}`;
+  const storageKey = `${options.folder}/${fileName}`;
+  const filePath = getFilePath(storageKey);
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, parsed.buffer, { flag: "wx", mode: 420 });
   return {
-    url: result.secure_url,
-    fileName: `${stem}.${result.format || parsed.ext}`,
+    url: `/uploads/${storageKey}`,
+    fileName,
     mediaType: parsed.mediaType,
-    publicId: result.public_id
+    storageKey
   };
 }
-async function deleteCloudinaryMediaAsset(publicId, mediaType) {
-  const config = getCloudinaryConfig();
-  const timestamp = String(Math.floor(Date.now() / 1e3));
-  const signatureParams = { public_id: publicId, timestamp };
-  const form = new FormData();
-  form.set("public_id", publicId);
-  form.set("timestamp", timestamp);
-  form.set("api_key", config.apiKey);
-  form.set("signature", cloudinarySignature(signatureParams, config.apiSecret));
-  const resourceType = mediaType === "video" ? "video" : "image";
-  const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/${resourceType}/destroy`,
-    { method: "POST", body: form }
-  );
-  const result = await response.json().catch(() => ({}));
-  return response.ok && (result.result === "ok" || result.result === "not found");
+async function deleteStoredMediaAsset(storageKey) {
+  const filePath = getFilePath(storageKey);
+  try {
+    await rm(filePath);
+    return true;
+  } catch (err) {
+    if (err.code === "ENOENT") return true;
+    return false;
+  }
 }
 
 // server/prisma.ts
@@ -967,7 +957,7 @@ var PRODUCT_RELATIONS = {
   productTags: { include: { tag: true } }
 };
 function isPersistableProductMediaUrl(url) {
-  return /^https:\/\//i.test(url) || /^\/products\/[a-z0-9._/-]+$/i.test(url) && !url.includes("..") || /^svg:[a-z0-9-]+$/i.test(url);
+  return /^https:\/\//i.test(url) || /^\/products\/[a-z0-9._/-]+$/i.test(url) && !url.includes("..") || /^\/uploads\/(products|reviews)\/[a-z0-9][a-z0-9._-]{0,159}\.(png|jpe?g|webp|gif|mp4|webm|ogg|mov)$/i.test(url) || /^svg:[a-z0-9-]+$/i.test(url);
 }
 function createOrderNumber() {
   const num = crypto2.randomInt(1e5, 999999);
@@ -1041,17 +1031,17 @@ var StoreRepository = class {
       const displayName = String(
         imageNames[url] || url.split("/").pop() || "Product image " + (index + 1)
       ).slice(0, 120);
-      const publicId = getCloudinaryPublicIdFromUrl(url) ?? null;
+      const storageKey = getStorageKeyFromUrl(url) ?? null;
       const row = existing ? await tx.productMedia.update({
         where: { id: existing.id },
-        data: { displayName, sortOrder: index, publicId }
+        data: { displayName, sortOrder: index, storageKey }
       }) : await tx.productMedia.create({
         data: {
           productId,
           url,
           displayName,
           mediaType: "IMAGE",
-          publicId,
+          storageKey,
           sortOrder: index
         }
       });
@@ -1749,7 +1739,7 @@ var StoreRepository = class {
             create: sanitizedMedia.map((item, sortOrder) => ({
               type: item.type === "video" ? "VIDEO" : "IMAGE",
               url: item.url,
-              publicId: getCloudinaryPublicIdFromUrl(item.url) ?? null,
+              storageKey: getStorageKeyFromUrl(item.url) ?? null,
               sortOrder
             }))
           },
@@ -2122,7 +2112,7 @@ var StoreRepository = class {
       const media = await tx.productMedia.findMany({ where: { url: cleanUrl } });
       if (media.length === 0) throw new AppError(404, "Product media not found.");
       if (nextUrl !== cleanUrl) {
-        await tx.productMedia.updateMany({ where: { url: cleanUrl }, data: { url: nextUrl, publicId: getCloudinaryPublicIdFromUrl(nextUrl) ?? null } });
+        await tx.productMedia.updateMany({ where: { url: cleanUrl }, data: { url: nextUrl, storageKey: getStorageKeyFromUrl(nextUrl) ?? null } });
         await tx.category.updateMany({ where: { image: cleanUrl }, data: { image: nextUrl } });
       }
       await tx.productMedia.updateMany({ where: { url: nextUrl }, data: { displayName: cleanName } });
@@ -2140,13 +2130,13 @@ var StoreRepository = class {
     const media = await this.prisma.productMedia.findFirst({ where: { url } });
     if (!media) throw new AppError(404, "Product media not found.");
     const [productRefs, reviewRefs, categoryRefs] = await Promise.all([
-      media.publicId ? this.prisma.productMedia.count({ where: { publicId: media.publicId } }) : this.prisma.productMedia.count({ where: { url } }),
-      media.publicId ? this.prisma.reviewMedia.count({ where: { publicId: media.publicId } }) : this.prisma.reviewMedia.count({ where: { url } }),
+      media.storageKey ? this.prisma.productMedia.count({ where: { storageKey: media.storageKey } }) : this.prisma.productMedia.count({ where: { url } }),
+      media.storageKey ? this.prisma.reviewMedia.count({ where: { storageKey: media.storageKey } }) : this.prisma.reviewMedia.count({ where: { url } }),
       this.prisma.category.count({ where: { image: url } })
     ]);
     return {
       id: media.id,
-      publicId: media.publicId,
+      storageKey: getStorageKeyFromUrl(media.url) ? media.storageKey : null,
       mediaType: media.mediaType,
       referenceCount: productRefs + reviewRefs + categoryRefs
     };
@@ -2470,7 +2460,7 @@ var StoreRepository = class {
             create: sanitizedMedia.map((item, sortOrder) => ({
               type: item.type === "video" ? "VIDEO" : "IMAGE",
               url: item.url,
-              publicId: getCloudinaryPublicIdFromUrl(item.url) ?? null,
+              storageKey: getStorageKeyFromUrl(item.url) ?? null,
               sortOrder
             }))
           }
@@ -2728,7 +2718,7 @@ function validateParams(schema) {
 
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
+var __dirname = path2.dirname(__filename);
 var port = Number(process.env.PORT) || 3e3;
 var IS_PRODUCTION = process.env.NODE_ENV === "production";
 function getRepo() {
@@ -2919,7 +2909,7 @@ function createApp() {
           ...dbHealth.ok ? {} : { error: dbHealth.error }
         },
         storageProvider: getMediaStorageProvider(),
-        cloudinaryConfigured: isCloudinaryConfigured(),
+        mediaStorageConfigured: isMediaStorageConfigured(),
         firebaseAdminConfigured: isFirebaseAdminConfigured()
       });
     })
@@ -3129,12 +3119,9 @@ function createApp() {
       if (!targetUrl) throw new AppError(400, "Image URL is required.");
       const media = await getRepo().getProductMediaByUrl(targetUrl);
       let assetDeleted = false;
-      if (media.publicId && media.referenceCount === 1) {
-        assetDeleted = await deleteCloudinaryMediaAsset(
-          media.publicId,
-          media.mediaType === "VIDEO" ? "video" : "image"
-        );
-        if (!assetDeleted) throw new AppError(502, "Cloudinary could not remove this media asset.");
+      if (media.storageKey && media.referenceCount === 1) {
+        assetDeleted = await deleteStoredMediaAsset(media.storageKey);
+        if (!assetDeleted) throw new AppError(500, "Hostinger could not remove this media file.");
       }
       await getRepo().deleteProductMediaById(media.id, req.authUser.uid);
       res.json({ ok: true, unlinked: true, assetDeleted });
@@ -3372,15 +3359,24 @@ function createApp() {
   return app2;
 }
 function attachFrontendRoutes(app2) {
-  const distDir = fs.existsSync(path.resolve(__dirname, "dist")) ? path.resolve(__dirname, "dist") : path.resolve(__dirname, "..", "dist");
+  const distDir = fs.existsSync(path2.resolve(__dirname, "dist")) ? path2.resolve(__dirname, "dist") : path2.resolve(__dirname, "..", "dist");
   const serveBuiltDist = (res) => {
-    const indexFile = path.join(distDir, "index.html");
+    const indexFile = path2.join(distDir, "index.html");
     if (fs.existsSync(indexFile)) {
       res.sendFile(indexFile);
     } else {
       res.status(500).send("Production build missing dist/index.html. Run npm run build.");
     }
   };
+  app2.use("/uploads", express.static(getMediaStorageDirectory(), {
+    dotfiles: "deny",
+    fallthrough: true,
+    index: false,
+    maxAge: IS_PRODUCTION ? "1d" : 0,
+    setHeaders(res) {
+      res.setHeader("X-Content-Type-Options", "nosniff");
+    }
+  }));
   if (IS_PRODUCTION) {
     app2.use(express.static(distDir, { index: false }));
     app2.get("*", (_req, res) => serveBuiltDist(res));

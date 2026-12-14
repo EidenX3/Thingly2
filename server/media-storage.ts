@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { sanitizeUploadStem } from '../src/lib/catalog-utils.ts';
 
 const ALLOWED_IMAGE_MIMES = new Map<string, string>([
@@ -16,59 +18,55 @@ const ALLOWED_VIDEO_MIMES = new Map<string, string>([
 ]);
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 8 * 1024 * 1024;
+const STORAGE_FOLDER_PATTERN = /^(products|reviews)\/[a-z0-9][a-z0-9._-]{0,159}\.(png|jpg|webp|gif|mp4|webm|ogg|mov)$/i;
 
-export type MediaStorageProvider = 'cloudinary';
+export type MediaStorageProvider = 'hostinger-filesystem';
+
+function isWithinDirectory(parent: string, candidate: string): boolean {
+  const relative = path.relative(parent, candidate);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+export function getMediaStorageDirectory(): string {
+  const configured = process.env.MEDIA_STORAGE_DIR?.trim();
+  if (process.env.NODE_ENV === 'production' && !configured) {
+    throw new Error('Set MEDIA_STORAGE_DIR to a writable Hostinger folder outside the deploy directory.');
+  }
+  if (configured && !path.isAbsolute(configured)) {
+    throw new Error('MEDIA_STORAGE_DIR must be an absolute filesystem path.');
+  }
+  const root = path.resolve(configured || path.join(process.cwd(), 'storage', 'media'));
+  if (process.env.NODE_ENV === 'production' && isWithinDirectory(process.cwd(), root)) {
+    throw new Error('MEDIA_STORAGE_DIR must be outside the deploy directory so redeploys do not replace uploads.');
+  }
+  return root;
+}
+
+export function isMediaStorageConfigured(): boolean {
+  if (process.env.NODE_ENV !== 'production') return true;
+  const configured = process.env.MEDIA_STORAGE_DIR?.trim();
+  return Boolean(configured && path.isAbsolute(configured) && !isWithinDirectory(process.cwd(), path.resolve(configured)));
+}
+
 export function getMediaStorageProvider(): MediaStorageProvider {
-  return 'cloudinary';
+  return 'hostinger-filesystem';
 }
 
-export function isCloudinaryConfigured(): boolean {
-  return Boolean(
-    process.env.CLOUDINARY_CLOUD_NAME?.trim() &&
-      process.env.CLOUDINARY_API_KEY?.trim() &&
-      process.env.CLOUDINARY_API_SECRET?.trim(),
-  );
+export function getStorageKeyFromUrl(rawUrl: string): string | undefined {
+  if (!rawUrl.startsWith('/uploads/')) return undefined;
+  const key = rawUrl.slice('/uploads/'.length);
+  if (!STORAGE_FOLDER_PATTERN.test(key) || key.includes('..') || key.includes('\\')) return undefined;
+  return key;
 }
 
-export function getCloudinaryPublicIdFromUrl(rawUrl: string): string | undefined {
-  try {
-    const url = new URL(rawUrl);
-    const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
-    if (
-      url.protocol !== 'https:' ||
-      url.hostname !== 'res.cloudinary.com' ||
-      !cloudName ||
-      url.pathname.split('/')[1] !== cloudName
-    ) return undefined;
-    const parts = url.pathname.split('/');
-    const uploadAt = parts.indexOf('upload');
-    if (uploadAt < 0 || uploadAt + 1 >= parts.length) return undefined;
-    let publicPath = parts.slice(uploadAt + 1).join('/');
-    publicPath = publicPath.replace(/^v\d+\//, '');
-    publicPath = publicPath.replace(/\.[a-z0-9]+$/i, '');
-    return publicPath && !publicPath.includes('..') ? decodeURIComponent(publicPath) : undefined;
-  } catch {
-    return undefined;
+function getFilePath(storageKey: string): string {
+  if (!STORAGE_FOLDER_PATTERN.test(storageKey) || storageKey.includes('..') || storageKey.includes('\\')) {
+    throw new Error('Invalid media storage key.');
   }
-}
-
-function getCloudinaryConfig() {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
-  const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
-  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
-  if (!cloudName || !apiKey || !apiSecret) {
-    throw new Error('Cloudinary media storage is not configured.');
-  }
-  return { cloudName, apiKey, apiSecret };
-}
-
-function cloudinarySignature(params: Record<string, string>, apiSecret: string): string {
-  const canonical = Object.entries(params)
-    .filter(([key, value]) => key !== 'file' && key !== 'api_key' && key !== 'resource_type' && value !== '')
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, value]) => `${key}=${value}`)
-    .join('&');
-  return crypto.createHash('sha1').update(`${canonical}${apiSecret}`).digest('hex');
+  const root = getMediaStorageDirectory();
+  const filePath = path.resolve(root, storageKey);
+  if (!isWithinDirectory(root, filePath) || filePath === root) throw new Error('Invalid media storage path.');
+  return filePath;
 }
 
 function validateMagicBytes(buffer: Buffer, kind: 'image' | 'video'): boolean {
@@ -77,9 +75,7 @@ function validateMagicBytes(buffer: Buffer, kind: 'image' | 'video'): boolean {
     const png = buffer[0] === 0x89 && buffer.subarray(1, 4).toString('ascii') === 'PNG';
     const jpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
     const gif = ['GIF87a', 'GIF89a'].includes(buffer.subarray(0, 6).toString('ascii'));
-    const webp =
-      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+    const webp = buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
     return png || jpeg || gif || webp;
   }
   const ftyp = buffer.subarray(4, 8).toString('ascii') === 'ftyp';
@@ -116,60 +112,29 @@ export async function uploadMediaAsset(options: {
   folder: 'products' | 'reviews';
   desiredName?: string;
   allowedKind: 'image' | 'image-or-video';
-}): Promise<{ url: string; fileName: string; mediaType: 'image' | 'video'; publicId: string }> {
-  const config = getCloudinaryConfig();
+}): Promise<{ url: string; fileName: string; mediaType: 'image' | 'video'; storageKey: string }> {
   const parsed = parseValidatedMediaDataUrl(options.dataUrl, options.allowedKind);
   const stem = sanitizeUploadStem(options.desiredName || `${options.folder}-${Date.now()}`);
-  const publicId = `thingly/${options.folder}/${stem}-${crypto.randomBytes(6).toString('hex')}`;
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const resourceType = parsed.mediaType === 'video' ? 'video' : 'image';
-  const signatureParams = { folder: `thingly/${options.folder}`, public_id: publicId, timestamp };
-  const form = new FormData();
-  form.set('file', options.dataUrl);
-  form.set('api_key', config.apiKey);
-  form.set('folder', signatureParams.folder);
-  form.set('public_id', publicId);
-  form.set('timestamp', timestamp);
-  form.set('signature', cloudinarySignature(signatureParams, config.apiSecret));
-
-  const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/${resourceType}/upload`,
-    { method: 'POST', body: form },
-  );
-  const result = (await response.json().catch(() => ({}))) as {
-    secure_url?: string;
-    public_id?: string;
-    format?: string;
-    error?: { message?: string };
-  };
-  if (!response.ok || !result.secure_url || !result.public_id || !result.secure_url.startsWith('https://')) {
-    throw new Error(result.error?.message || 'Cloudinary could not store this media file.');
-  }
+  const fileName = `${stem}-${crypto.randomBytes(8).toString('hex')}.${parsed.ext}`;
+  const storageKey = `${options.folder}/${fileName}`;
+  const filePath = getFilePath(storageKey);
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, parsed.buffer, { flag: 'wx', mode: 0o644 });
   return {
-    url: result.secure_url,
-    fileName: `${stem}.${result.format || parsed.ext}`,
+    url: `/uploads/${storageKey}`,
+    fileName,
     mediaType: parsed.mediaType,
-    publicId: result.public_id,
+    storageKey,
   };
 }
 
-export async function deleteCloudinaryMediaAsset(
-  publicId: string,
-  mediaType: 'image' | 'video',
-): Promise<boolean> {
-  const config = getCloudinaryConfig();
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const signatureParams = { public_id: publicId, timestamp };
-  const form = new FormData();
-  form.set('public_id', publicId);
-  form.set('timestamp', timestamp);
-  form.set('api_key', config.apiKey);
-  form.set('signature', cloudinarySignature(signatureParams, config.apiSecret));
-  const resourceType = mediaType === 'video' ? 'video' : 'image';
-  const response = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/${resourceType}/destroy`,
-    { method: 'POST', body: form },
-  );
-  const result = (await response.json().catch(() => ({}))) as { result?: string };
-  return response.ok && (result.result === 'ok' || result.result === 'not found');
+export async function deleteStoredMediaAsset(storageKey: string): Promise<boolean> {
+  const filePath = getFilePath(storageKey);
+  try {
+    await rm(filePath);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    return false;
+  }
 }

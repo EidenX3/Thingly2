@@ -475,6 +475,8 @@ export function computeAdminAnalytics(
 const RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 const SAFE_VIDEO_DATA_URL_RE = /^data:video\/(mp4|webm|ogg);base64,[A-Za-z0-9+/=]+$/i;
 const SAFE_PUBLIC_IMAGE_PATH_RE = /^\/products\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
+const SAFE_LOCAL_UPLOAD_IMAGE_RE = /^\/uploads\/(?:products|reviews)\/[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(png|jpe?g|webp|gif)$/i;
+const SAFE_LOCAL_UPLOAD_VIDEO_RE = /^\/uploads\/reviews\/[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(mp4|webm|mov|ogg)$/i;
 
 export function isSafeReviewImageSource(src: string | undefined | null): boolean {
   if (!src || typeof src !== 'string') return false;
@@ -482,6 +484,7 @@ export function isSafeReviewImageSource(src: string | undefined | null): boolean
   if (!trimmed || trimmed.length > 2_000_000) return false;
   if (RASTER_DATA_URL_RE.test(trimmed)) return true;
   if (SAFE_PUBLIC_IMAGE_PATH_RE.test(trimmed)) return true;
+  if (SAFE_LOCAL_UPLOAD_IMAGE_RE.test(trimmed)) return true;
   if (/^https:\/\//i.test(trimmed)) return true;
   return false;
 }
@@ -498,6 +501,7 @@ export function isSafeReviewVideoSource(src: string | undefined | null): boolean
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 12_000_000) return false;
   if (SAFE_VIDEO_DATA_URL_RE.test(trimmed)) return true;
+  if (SAFE_LOCAL_UPLOAD_VIDEO_RE.test(trimmed)) return true;
   if (/^https:\/\//i.test(trimmed) && /\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed)) {
     return true;
   }
@@ -808,6 +812,7 @@ export function isSafeProductImageSource(src: string | undefined | null): boolea
   if (!trimmed || trimmed.length > 2_000_000) return false;
   if (RASTER_DATA_URL_RE.test(trimmed)) return true;
   if (SAFE_PUBLIC_PRODUCT_PATH_RE.test(trimmed)) return true;
+  if (SAFE_LOCAL_UPLOAD_IMAGE_RE.test(trimmed)) return true;
   if (SAFE_SVG_TOKEN_RE.test(trimmed)) return true;
   if (/^https:\/\//i.test(trimmed)) return true;
   return false;

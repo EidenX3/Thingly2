@@ -212,7 +212,7 @@ model ProductMedia {
   url         String    @db.VarChar(512)
   displayName String    @db.VarChar(120)
   mediaType   MediaType @default(IMAGE)
-  publicId    String?   @db.VarChar(512)
+  storageKey  String?   @map("publicId") @db.VarChar(512)
   sortOrder   Int       @default(0)
   createdAt   DateTime  @default(now())
 
@@ -220,7 +220,7 @@ model ProductMedia {
   variants ProductVariant[]
 
   @@index([productId, sortOrder])
-  @@index([publicId])
+  @@index([storageKey], map: "product_media_publicId_idx")
   @@map("product_media")
 }
 
@@ -415,14 +415,14 @@ model ReviewMedia {
   reviewId  String    @db.VarChar(191)
   type      MediaType
   url       String    @db.VarChar(512)
-  publicId  String?   @db.VarChar(512)
+  storageKey String?  @map("publicId") @db.VarChar(512)
   sortOrder Int       @default(0)
   createdAt DateTime  @default(now())
 
   review Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
 
   @@index([reviewId, sortOrder])
-  @@index([publicId])
+  @@index([storageKey], map: "review_media_publicId_idx")
   @@map("review_media")
 }
 

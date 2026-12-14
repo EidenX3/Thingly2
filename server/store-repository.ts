@@ -51,7 +51,7 @@ import {
   roundMoney,
   type ProductWithRelations,
 } from './mappers.ts';
-import { getCloudinaryPublicIdFromUrl } from './media-storage.ts';
+import { getStorageKeyFromUrl } from './media-storage.ts';
 
 export class AppError extends Error {
   readonly statusCode: number;
@@ -79,6 +79,7 @@ function isPersistableProductMediaUrl(url: string): boolean {
   return (
     /^https:\/\//i.test(url) ||
     /^\/products\/[a-z0-9._/-]+$/i.test(url) && !url.includes('..') ||
+    /^\/uploads\/(products|reviews)\/[a-z0-9][a-z0-9._-]{0,159}\.(png|jpe?g|webp|gif|mp4|webm|ogg|mov)$/i.test(url) ||
     /^svg:[a-z0-9-]+$/i.test(url)
   );
 }
@@ -178,11 +179,11 @@ export class StoreRepository {
       const displayName = String(
         imageNames[url] || url.split('/').pop() || 'Product image ' + (index + 1),
       ).slice(0, 120);
-      const publicId = getCloudinaryPublicIdFromUrl(url) ?? null;
+      const storageKey = getStorageKeyFromUrl(url) ?? null;
       const row = existing
         ? await tx.productMedia.update({
             where: { id: existing.id },
-            data: { displayName, sortOrder: index, publicId },
+            data: { displayName, sortOrder: index, storageKey },
           })
         : await tx.productMedia.create({
             data: {
@@ -190,7 +191,7 @@ export class StoreRepository {
               url,
               displayName,
               mediaType: 'IMAGE',
-              publicId,
+              storageKey,
               sortOrder: index,
             },
           });
@@ -1047,7 +1048,7 @@ export class StoreRepository {
             create: sanitizedMedia.map((item, sortOrder) => ({
               type: item.type === 'video' ? 'VIDEO' : 'IMAGE',
               url: item.url,
-              publicId: getCloudinaryPublicIdFromUrl(item.url) ?? null,
+              storageKey: getStorageKeyFromUrl(item.url) ?? null,
               sortOrder,
             })),
           },
@@ -1541,7 +1542,7 @@ export class StoreRepository {
       const media = await tx.productMedia.findMany({ where: { url: cleanUrl } });
       if (media.length === 0) throw new AppError(404, 'Product media not found.');
       if (nextUrl !== cleanUrl) {
-        await tx.productMedia.updateMany({ where: { url: cleanUrl }, data: { url: nextUrl, publicId: getCloudinaryPublicIdFromUrl(nextUrl) ?? null } });
+        await tx.productMedia.updateMany({ where: { url: cleanUrl }, data: { url: nextUrl, storageKey: getStorageKeyFromUrl(nextUrl) ?? null } });
         await tx.category.updateMany({ where: { image: cleanUrl }, data: { image: nextUrl } });
       }
       await tx.productMedia.updateMany({ where: { url: nextUrl }, data: { displayName: cleanName } });
@@ -1557,21 +1558,21 @@ export class StoreRepository {
     };
   }
 
-  async getProductMediaByUrl(url: string): Promise<{ id: string; publicId: string | null; mediaType: 'IMAGE' | 'VIDEO'; referenceCount: number }> {
+  async getProductMediaByUrl(url: string): Promise<{ id: string; storageKey: string | null; mediaType: 'IMAGE' | 'VIDEO'; referenceCount: number }> {
     const media = await this.prisma.productMedia.findFirst({ where: { url } });
     if (!media) throw new AppError(404, 'Product media not found.');
     const [productRefs, reviewRefs, categoryRefs] = await Promise.all([
-      media.publicId
-        ? this.prisma.productMedia.count({ where: { publicId: media.publicId } })
+      media.storageKey
+        ? this.prisma.productMedia.count({ where: { storageKey: media.storageKey } })
         : this.prisma.productMedia.count({ where: { url } }),
-      media.publicId
-        ? this.prisma.reviewMedia.count({ where: { publicId: media.publicId } })
+      media.storageKey
+        ? this.prisma.reviewMedia.count({ where: { storageKey: media.storageKey } })
         : this.prisma.reviewMedia.count({ where: { url } }),
       this.prisma.category.count({ where: { image: url } }),
     ]);
     return {
       id: media.id,
-      publicId: media.publicId,
+      storageKey: getStorageKeyFromUrl(media.url) ? media.storageKey : null,
       mediaType: media.mediaType,
       referenceCount: productRefs + reviewRefs + categoryRefs,
     };
@@ -2029,7 +2030,7 @@ export class StoreRepository {
             create: sanitizedMedia.map((item, sortOrder) => ({
               type: item.type === 'video' ? 'VIDEO' : 'IMAGE',
               url: item.url,
-              publicId: getCloudinaryPublicIdFromUrl(item.url) ?? null,
+              storageKey: getStorageKeyFromUrl(item.url) ?? null,
               sortOrder,
             })),
           },

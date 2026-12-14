@@ -512,12 +512,14 @@ test('isSafeUploadedImageDataUrl and isSafeReviewImageSource allow safe raster i
 
   assert.equal(isSafeReviewImageSource(validJpeg), true);
   assert.equal(isSafeReviewImageSource('/products/test.jpg'), true);
-  assert.equal(isSafeReviewImageSource('/uploads/reviews/clip.jpg'), false);
+  assert.equal(isSafeReviewImageSource('/uploads/reviews/clip.jpg'), true);
+  assert.equal(isSafeReviewImageSource('/uploads/reviews/../private.jpg'), false);
   assert.equal(isSafeReviewImageSource(unsafeSvg), false);
   assert.equal(isSafeReviewImageSource(unsafeJs), false);
 
   assert.equal(isSafeReviewVideoSource('data:video/mp4;base64,AAAAIGZ0eXBpc29t'), true);
-  assert.equal(isSafeReviewVideoSource('/uploads/reviews/setup-demo.webm'), false);
+  assert.equal(isSafeReviewVideoSource('/uploads/reviews/setup-demo.webm'), true);
+  assert.equal(isSafeReviewVideoSource('/uploads/products/setup-demo.webm'), false);
   assert.equal(isSafeReviewVideoSource('data:text/html;base64,PHNjcmlwdD4='), false);
   assert.equal(isSafeReviewVideoSource('javascript:alert(1)'), false);
 });
@@ -602,7 +604,8 @@ test('sanitizeUploadStem and isSafeProductImageSource sanitize filenames and gua
 
   assert.equal(isSafeProductImageSource('https://cdn.example.com/lamp.png'), true);
   assert.equal(isSafeProductImageSource('/products/galaxy-warm.webp'), true);
-  assert.equal(isSafeProductImageSource('/uploads/products/galaxy-warm.webp'), false);
+  assert.equal(isSafeProductImageSource('/uploads/products/galaxy-warm.webp'), true);
+  assert.equal(isSafeProductImageSource('/uploads/products/../private.webp'), false);
   assert.equal(isSafeProductImageSource('svg:starry-blueprint'), true);
   assert.equal(isSafeProductImageSource('javascript:alert(1)'), false);
   assert.equal(isSafeProductImageSource('data:image/svg+xml;base64,PHN2Zz4='), false);
