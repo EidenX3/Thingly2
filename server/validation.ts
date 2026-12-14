@@ -1,0 +1,161 @@
+import type { NextFunction, Request, Response } from 'express';
+import { z } from 'zod';
+import { isValidBangladeshPhoneNumber } from '../src/lib/catalog-utils.ts';
+
+const id = z.string().trim().min(1).max(191).regex(/^[A-Za-z0-9_-]+$/, 'Invalid identifier.');
+const phone = z.string().trim().min(6).max(32).refine(isValidBangladeshPhoneNumber, 'Enter a valid Bangladesh mobile number.');
+const email = z.string().trim().email().max(191);
+const mediaUrl = z.string().trim().url().max(512).refine((value) => value.startsWith('https://'), 'Media URL must use HTTPS.');
+const productMediaUrl = z.string().trim().max(512).refine(
+  (value) => /^https:\/\//i.test(value) || /^\/products\/[a-z0-9._/-]+$/i.test(value) && !value.includes('..') || /^svg:[a-z0-9-]+$/i.test(value),
+  'Use HTTPS, a public product image path, or a studio graphic token.',
+);
+
+const productVariant = z.object({
+  id: z.string().trim().min(1).max(191).optional(),
+  name: z.string().trim().min(1).max(160),
+  colorOption: z.string().max(100).default('Default'),
+  plugOption: z.string().max(100).default('None'),
+  sku: z.string().trim().min(1).max(100),
+  price: z.coerce.number().finite().nonnegative().max(9999999999),
+  stock: z.coerce.number().int().nonnegative().max(2147483647),
+  imageUrl: productMediaUrl.optional(),
+});
+
+const productFields = {
+  title: z.string().trim().min(1).max(200),
+  slug: z.string().trim().max(200).optional(),
+  description: z.string().max(30000),
+  basePrice: z.coerce.number().finite().nonnegative().max(9999999999),
+  compareAtPrice: z.coerce.number().finite().nonnegative().max(9999999999).nullable().optional(),
+  costPerItem: z.coerce.number().finite().nonnegative().max(9999999999).optional(),
+  categoryId: id,
+  stock: z.coerce.number().int().nonnegative().max(2147483647).optional(),
+  sku: z.string().trim().min(1).max(100),
+  status: z.enum(['active', 'draft']).optional(),
+  dimensions: z.string().max(255).optional(),
+  specs: z.array(z.string().max(500)).max(100).optional(),
+  badge: z.string().max(80).nullable().optional(),
+  badgeMode: z.enum(['auto', 'manual', 'none']).optional(),
+  images: z.array(productMediaUrl).max(30).optional(),
+  imageNames: z.record(z.string(), z.string().max(120)).optional(),
+  variants: z.array(productVariant).max(100).optional(),
+  tags: z.array(z.string().trim().min(1).max(60)).max(100).optional(),
+};
+
+const productCreate = z.object(productFields);
+const productUpdate = z.object(Object.fromEntries(
+  Object.entries(productFields).map(([key, value]) => [key, value.optional()]),
+));
+
+export const bodySchemas = {
+  registrationCheck: z.object({ email: email.optional(), phone: phone.optional() }).refine((v) => v.email || v.phone, 'Email or phone is required.'),
+  checkout: z.object({
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+    customerEmail: email,
+    customerName: z.string().trim().min(2).max(120),
+    shippingAddress: z.object({
+      fullName: z.string().trim().min(2).max(120),
+      phone,
+      line1: z.string().trim().min(4).max(255),
+      line2: z.string().max(255).optional(),
+      city: z.string().trim().min(2).max(100),
+      state: z.string().trim().min(2).max(100),
+      postalCode: z.string().trim().min(3).max(32),
+      country: z.string().max(80).optional(),
+    }),
+    shippingMethod: z.enum(['STANDARD', 'EXPRESS']).optional(),
+    paymentMethod: z.enum(['ONLINE', 'COD']),
+    bkashNumber: phone.optional(),
+    bkashTransactionId: z.string().trim().min(4).max(40).regex(/^[A-Za-z0-9_-]+$/).optional(),
+    couponCode: z.string().trim().max(60).optional(),
+    items: z.array(z.object({
+      productId: id,
+      variantId: id.optional(),
+      quantity: z.coerce.number().int().min(1).max(99),
+    })).min(1).max(50),
+  }),
+  tracking: z.object({ phone, otp: z.string().trim().min(1).max(32) }),
+  couponValidation: z.object({ code: z.string().trim().min(1).max(60), subtotal: z.coerce.number().finite().nonnegative().max(9999999999) }),
+  address: z.object({
+    label: z.string().max(60).optional(),
+    fullName: z.string().trim().min(2).max(120),
+    phone,
+    line1: z.string().trim().min(4).max(255),
+    line2: z.string().max(255).optional(),
+    city: z.string().trim().min(2).max(100),
+    state: z.string().trim().min(2).max(100),
+    postalCode: z.string().trim().min(3).max(32),
+    country: z.literal('Bangladesh').optional(),
+  }),
+  profile: z.object({ displayName: z.string().trim().min(2).max(120), phone: phone.optional() }),
+  review: z.object({
+    productId: id,
+    authorName: z.string().max(120).optional(),
+    rating: z.coerce.number().int().min(1).max(5),
+    comment: z.string().trim().min(1).max(10000),
+    media: z.array(z.object({ type: z.enum(['image', 'video']), url: mediaUrl })).max(4).optional(),
+  }),
+  upload: z.object({ dataUrl: z.string().min(30).max(12_000_000), fileName: z.string().max(120).optional() }),
+  mediaRename: z.object({ currentUrl: mediaUrl, newName: z.string().trim().min(1).max(80) }),
+  mediaDelete: z.object({ url: mediaUrl }),
+  productCreate,
+  productUpdate,
+  productStock: z.object({ stock: z.coerce.number().int().nonnegative().max(2147483647), variantId: id.optional() }),
+  productBulk: z.object({ ids: z.array(id).min(1).max(500), action: z.enum(['delete', 'active', 'draft', 'badge-auto', 'badge-trending', 'badge-viral', 'badge-limited', 'badge-none', 'add-tag', 'remove-tag']), tag: z.string().trim().max(60).optional() }),
+  category: z.object({ name: z.string().trim().min(1).max(120), slug: z.string().max(160).optional(), description: z.string().max(10000).optional(), coverImage: productMediaUrl.optional(), seoDescription: z.string().max(512).optional(), featured: z.boolean().optional() }),
+  categoryUpdate: z.object({ name: z.string().trim().min(1).max(120).optional(), slug: z.string().max(160).optional(), description: z.string().max(10000).optional(), coverImage: productMediaUrl.optional(), seoDescription: z.string().max(512).optional(), featured: z.boolean().optional() }),
+  orderUpdate: z.object({ fulfillmentStatus: z.enum(['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED']).optional(), trackingCarrier: z.string().max(100).optional(), trackingNumber: z.string().max(120).optional(), refundAmount: z.coerce.number().finite().positive().optional(), paymentStatus: z.enum(['PENDING', 'PENDING_VERIFICATION', 'UNPAID', 'PAID', 'REJECTED', 'PARTIAL_REFUND', 'REFUNDED']).optional(), paymentNotes: z.string().max(255).optional() }),
+  paymentDecision: z.object({ decision: z.enum(['PAID', 'REJECTED']), notes: z.string().max(255).optional() }),
+  couponCreate: z.object({ code: z.string().trim().min(1).max(60), type: z.enum(['PERCENT', 'FIXED']), value: z.coerce.number().finite().positive().max(9999999999), minOrderValue: z.coerce.number().finite().nonnegative().max(9999999999).optional(), maximumDiscount: z.coerce.number().finite().nonnegative().max(9999999999).optional(), usageLimit: z.coerce.number().int().positive().max(2147483647).optional(), expiresAt: z.string().datetime().optional(), active: z.boolean().optional() }),
+  couponUpdate: z.object({ code: z.string().trim().min(1).max(60).optional(), type: z.enum(['PERCENT', 'FIXED']).optional(), value: z.coerce.number().finite().positive().max(9999999999).optional(), minOrderValue: z.coerce.number().finite().nonnegative().max(9999999999).optional(), maximumDiscount: z.coerce.number().finite().nonnegative().max(9999999999).nullable().optional(), usageLimit: z.coerce.number().int().positive().max(2147483647).optional(), expiresAt: z.string().datetime().nullable().optional(), active: z.boolean().optional() }),
+  adminReview: z.object({ productId: id, authorName: z.string().trim().min(1).max(120), rating: z.coerce.number().int().min(1).max(5), comment: z.string().trim().min(1).max(10000), status: z.enum(['approved', 'pending', 'hidden']).optional(), featuredOnHome: z.boolean().optional(), verifiedPurchase: z.boolean().optional(), media: z.array(z.object({ type: z.enum(['image', 'video']), url: mediaUrl })).max(4).optional() }),
+  reviewUpdate: z.object({ status: z.enum(['approved', 'pending', 'hidden']).optional(), featuredOnHome: z.boolean().optional() }),
+  settings: z.record(z.string(), z.unknown()),
+  tagRules: z.record(z.string(), z.unknown()),
+} as const;
+
+export const querySchemas = {
+  orderLookup: z.object({ orderNumber: z.string().trim().min(1).max(40), phone: phone.optional(), otp: z.string().max(32).optional() }),
+} as const;
+
+export const paramSchemas = {
+  id: z.object({ id }),
+  orderId: z.object({ orderId: id }),
+} as const;
+
+export function validateBody(schema: z.ZodType) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Request body is invalid.', issues: parsed.error.issues });
+      return;
+    }
+    req.body = parsed.data;
+    next();
+  };
+}
+
+export function validateQuery(schema: z.ZodType) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const parsed = schema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Query parameters are invalid.', issues: parsed.error.issues });
+      return;
+    }
+    req.query = parsed.data as Request['query'];
+    next();
+  };
+}
+
+export function validateParams(schema: z.ZodType) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const parsed = schema.safeParse(req.params);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Path parameters are invalid.', issues: parsed.error.issues });
+      return;
+    }
+    req.params = parsed.data as Request['params'];
+    next();
+  };
+}

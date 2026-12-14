@@ -1,22 +1,27 @@
 {
-  "name": "react-example",
+  "name": "thingly-store",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "build:frontend": "vite build",
     "build:backend": "tsc --noEmit && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
     "build": "npm run prisma:generate && npm run build:frontend && npm run build:backend",
-    "start": "node server.ts",
+    "start": "node dist-server/server.mjs",
+    "start:native": "node server.ts",
     "start:compiled": "node dist-server/server.mjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-server server.js",
+    "clean": "node -e \"for (const p of ['dist','dist-server']) require('node:fs').rmSync(p,{recursive:true,force:true})\"",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/lib/*.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:validate": "prisma validate",
     "prisma:migrate:deploy": "prisma migrate deploy",
+    "prisma:studio": "prisma studio",
     "prisma:seed": "tsx prisma/seed.ts",
     "admin:create": "tsx scripts/create-admin.ts"
   },
@@ -29,6 +34,8 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "express-rate-limit": "^8.7.6",
+    "firebase": "^13.5.0",
+    "firebase-admin": "^14.6.0",
     "helmet": "^9.0.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
@@ -37,7 +44,8 @@
     "react-dom": "^19.0.1",
     "react-is": "^19.0.0",
     "recharts": "^3.11.3",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

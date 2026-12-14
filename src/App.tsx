@@ -1,21 +1,39 @@
+import { lazy, Suspense } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Navbar } from './components/Navbar.tsx';
 import { Footer } from './components/Footer.tsx';
 import { DrawersAndModals } from './components/DrawersAndModals.tsx';
-import { HomePage } from './pages/HomePage.tsx';
-import { ShopPage } from './pages/ShopPage.tsx';
-import { AboutPage } from './pages/AboutPage.tsx';
-import { ProductDetailPage } from './pages/ProductDetailPage.tsx';
-import { CheckoutPage } from './pages/CheckoutPage.tsx';
-import { OrderConfirmationPage } from './pages/OrderConfirmationPage.tsx';
-import { AccountPage } from './pages/AccountPage.tsx';
-import { AdminPage } from './pages/AdminPage.tsx';
-import { TrackOrderPage } from './pages/TrackOrderPage.tsx';
+
+const HomePage = lazy(() => import('./pages/HomePage.tsx').then((module) => ({ default: module.HomePage })));
+const ShopPage = lazy(() => import('./pages/ShopPage.tsx').then((module) => ({ default: module.ShopPage })));
+const AboutPage = lazy(() => import('./pages/AboutPage.tsx').then((module) => ({ default: module.AboutPage })));
+const ProductDetailPage = lazy(() => import('./pages/ProductDetailPage.tsx').then((module) => ({ default: module.ProductDetailPage })));
+const CheckoutPage = lazy(() => import('./pages/CheckoutPage.tsx').then((module) => ({ default: module.CheckoutPage })));
+const OrderConfirmationPage = lazy(() => import('./pages/OrderConfirmationPage.tsx').then((module) => ({ default: module.OrderConfirmationPage })));
+const AccountPage = lazy(() => import('./pages/AccountPage.tsx').then((module) => ({ default: module.AccountPage })));
+const AdminPage = lazy(() => import('./pages/AdminPage.tsx').then((module) => ({ default: module.AdminPage })));
+const TrackOrderPage = lazy(() => import('./pages/TrackOrderPage.tsx').then((module) => ({ default: module.TrackOrderPage })));
+
+function PageLoadingState() {
+  return (
+    <div className="min-h-[50vh] flex items-center justify-center text-sm text-gray-500" role="status" aria-live="polite">
+      Loading page…
+    </div>
+  );
+}
 
 function AppShell() {
   const { route } = useStore();
   const pathname = route.split('?')[0];
+
+  if (pathname.startsWith('/admin')) {
+    return (
+      <Suspense fallback={<PageLoadingState />}>
+        <AdminPage />
+      </Suspense>
+    );
+  }
 
   const renderPage = () => {
     if (pathname === '/' || pathname === '') return <HomePage />;
@@ -32,14 +50,15 @@ function AppShell() {
       return <OrderConfirmationPage orderNumber={orderNum} />;
     }
     if (pathname === '/account') return <AccountPage />;
-    if (pathname.startsWith('/admin')) return <AdminPage />;
     return <HomePage />;
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-[#111827] transition-colors">
       <Navbar />
-      <div className="flex-1">{renderPage()}</div>
+      <div className="flex-1">
+        <Suspense fallback={<PageLoadingState />}>{renderPage()}</Suspense>
+      </div>
       <Footer />
       <DrawersAndModals />
     </div>

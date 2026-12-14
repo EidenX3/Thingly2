@@ -48,9 +48,15 @@ export async function checkDatabaseHealth(): Promise<{
     };
   }
   const startedAt = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const prisma = getPrisma();
-    await prisma.$queryRawUnsafe('SELECT 1');
+    await Promise.race([
+      prisma.$queryRawUnsafe('SELECT 1'),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('MySQL readiness probe timed out after 5 seconds.')), 5000);
+      }),
+    ]);
     return {
       ok: true,
       configured: true,
@@ -63,6 +69,8 @@ export async function checkDatabaseHealth(): Promise<{
       latencyMs: Date.now() - startedAt,
       error: err instanceof Error ? err.message : 'MySQL connection check failed.',
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

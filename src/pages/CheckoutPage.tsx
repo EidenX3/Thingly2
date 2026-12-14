@@ -167,7 +167,6 @@ export function CheckoutPage() {
         customerEmail.trim(),
         inlinePassword,
         customerName.trim(),
-        phone.trim() || undefined,
       );
       setInlinePassword('');
     } catch (err) {

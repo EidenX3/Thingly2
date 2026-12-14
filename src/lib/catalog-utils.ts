@@ -45,6 +45,10 @@ export function normalizePhoneNumber(raw: string | undefined | null): string {
   return digits;
 }
 
+export function isValidBangladeshPhoneNumber(raw: string | undefined | null): boolean {
+  return /^01[3-9]\d{8}$/.test(normalizePhoneNumber(raw));
+}
+
 export function phoneNumbersMatch(
   a: string | undefined | null,
   b: string | undefined | null,
@@ -59,8 +63,11 @@ export const FIXED_CHECKOUT_COUNTRY = 'Bangladesh';
 export const BKASH_SEND_MONEY_NUMBER = '01798086775';
 export const ORDER_TRACKING_OTP = '111';
 
-export function verifyOrderTrackingOtp(otp: string | undefined | null): boolean {
-  return String(otp ?? '').trim() === ORDER_TRACKING_OTP;
+export function verifyOrderTrackingOtp(
+  otp: string | undefined | null,
+  expectedOtp: string = ORDER_TRACKING_OTP,
+): boolean {
+  return String(otp ?? '').trim() === expectedOtp;
 }
 
 export function findOrdersByPhone(
@@ -302,8 +309,8 @@ export function validateCheckoutInput(payload: CheckoutPayload): Record<string, 
   if (!addr.fullName || addr.fullName.trim().length < 2) {
     errors.fullName = 'Recipient full name is required.';
   }
-  if (!addr.phone || normalizePhoneNumber(addr.phone).length < 6) {
-    errors.phone = 'Valid contact phone is required.';
+  if (!isValidBangladeshPhoneNumber(addr.phone)) {
+    errors.phone = 'Enter a valid Bangladesh mobile number.';
   }
   if (!addr.line1 || addr.line1.trim().length < 4) {
     errors.line1 = 'Street address is required.';
@@ -321,8 +328,7 @@ export function validateCheckoutInput(payload: CheckoutPayload): Record<string, 
     errors.country = `Delivery country is fixed to ${FIXED_CHECKOUT_COUNTRY}.`;
   }
   if (payload.paymentMethod === 'ONLINE') {
-    const bkashDigits = normalizePhoneNumber(payload.bkashNumber);
-    if (bkashDigits.length < 7 || bkashDigits.length > 15) {
+    if (!isValidBangladeshPhoneNumber(payload.bkashNumber)) {
       errors.bkashNumber = 'Enter the bKash sender number used for Send Money.';
     }
     const trx = (payload.bkashTransactionId || '').trim();
@@ -468,17 +474,15 @@ export function computeAdminAnalytics(
 
 const RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 const SAFE_VIDEO_DATA_URL_RE = /^data:video\/(mp4|webm|ogg);base64,[A-Za-z0-9+/=]+$/i;
-const SAFE_UPLOADED_IMAGE_PATH_RE = /^\/uploads\/reviews\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
-const SAFE_UPLOADED_VIDEO_PATH_RE = /^\/uploads\/reviews\/[A-Za-z0-9._-]+\.(mp4|webm|mov|ogg)$/i;
+const SAFE_PUBLIC_IMAGE_PATH_RE = /^\/products\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
 
 export function isSafeReviewImageSource(src: string | undefined | null): boolean {
   if (!src || typeof src !== 'string') return false;
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 2_000_000) return false;
   if (RASTER_DATA_URL_RE.test(trimmed)) return true;
-  if (SAFE_UPLOADED_IMAGE_PATH_RE.test(trimmed)) return true;
-  if (/^https?:\/\//i.test(trimmed)) return true;
-  if (trimmed.startsWith('/src/assets/')) return true;
+  if (SAFE_PUBLIC_IMAGE_PATH_RE.test(trimmed)) return true;
+  if (/^https:\/\//i.test(trimmed)) return true;
   return false;
 }
 
@@ -494,11 +498,9 @@ export function isSafeReviewVideoSource(src: string | undefined | null): boolean
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 12_000_000) return false;
   if (SAFE_VIDEO_DATA_URL_RE.test(trimmed)) return true;
-  if (SAFE_UPLOADED_VIDEO_PATH_RE.test(trimmed)) return true;
-  if (/^https?:\/\//i.test(trimmed) && /\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed)) {
+  if (/^https:\/\//i.test(trimmed) && /\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed)) {
     return true;
   }
-  if (trimmed.startsWith('/src/assets/') && /\.(mp4|webm|ogg)$/i.test(trimmed)) return true;
   return false;
 }
 
@@ -785,8 +787,8 @@ export function hasPurchasedProduct(
   });
 }
 
-const SAFE_PRODUCT_UPLOAD_PATH_RE =
-  /^\/uploads\/(?:products|reviews)\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
+const SAFE_PUBLIC_PRODUCT_PATH_RE =
+  /^\/products\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
 const SAFE_SVG_TOKEN_RE = /^svg:[a-z0-9-]+$/i;
 
 export function sanitizeUploadStem(input: string): string {
@@ -805,10 +807,9 @@ export function isSafeProductImageSource(src: string | undefined | null): boolea
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 2_000_000) return false;
   if (RASTER_DATA_URL_RE.test(trimmed)) return true;
-  if (SAFE_PRODUCT_UPLOAD_PATH_RE.test(trimmed)) return true;
+  if (SAFE_PUBLIC_PRODUCT_PATH_RE.test(trimmed)) return true;
   if (SAFE_SVG_TOKEN_RE.test(trimmed)) return true;
-  if (trimmed.startsWith('/src/assets/') && !trimmed.includes('..')) return true;
-  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (/^https:\/\//i.test(trimmed)) return true;
   return false;
 }
 

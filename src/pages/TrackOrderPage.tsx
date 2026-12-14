@@ -44,7 +44,7 @@ export function TrackOrderPage() {
       <div className="mb-8">
         <h1 className="font-display text-3xl font-bold text-gray-900">Track Your Order</h1>
         <p className="text-sm text-gray-600 mt-1">
-          Enter the phone number used at checkout and the verification OTP (<span className="font-mono-num font-semibold">111</span>) to view real-time status.
+          Enter the phone number used at checkout and the verification code provided by the store to view your order status.
         </p>
       </div>
 
@@ -83,11 +83,11 @@ export function TrackOrderPage() {
                 required
                 value={otp}
                 onChange={(e) => setOtp(e.target.value)}
-                placeholder="Enter 111"
+                placeholder="Enter verification code"
                 className="w-full pl-9 pr-3.5 py-2.5 text-sm border border-gray-300 rounded-lg font-mono-num focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
               />
             </div>
-            <p className="text-[11px] text-gray-500 mt-1">Standard verification OTP: 111</p>
+            <p className="text-[11px] text-gray-500 mt-1">Contact the store if you need your verification code.</p>
           </div>
         </div>
 

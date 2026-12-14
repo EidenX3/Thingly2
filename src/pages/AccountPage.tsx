@@ -28,6 +28,7 @@ export function AccountPage() {
     setAuthModalOpen,
     logout,
     updateLocalUser,
+    sendPasswordReset,
     navigate,
     toast,
   } = useStore();
@@ -61,10 +62,7 @@ export function AccountPage() {
   // Profile form
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [profilePhone, setProfilePhone] = useState(user?.phone || '');
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [savingPassword, setSavingPassword] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
 
   // Delivered-item review composer
   const [reviewTarget, setReviewTarget] = useState<{
@@ -237,43 +235,16 @@ export function AccountPage() {
     }
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (newPassword.length < 6) {
-      toast('New password must be at least 6 characters.', 'error');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      toast('New password confirmation does not match.', 'error');
-      return;
-    }
-    if (!authToken) {
-      toast('Please sign in again.', 'error');
-      return;
-    }
-    setSavingPassword(true);
+  const handlePasswordReset = async () => {
+    if (!user?.email) return;
+    setSendingReset(true);
     try {
-      const res = await fetch('/api/account/password', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ currentPassword, newPassword }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        toast(data.error || 'Could not update password.', 'error');
-        return;
-      }
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      toast('Password updated.');
+      await sendPasswordReset(user.email);
+      toast('If the address is eligible, Firebase will send a password reset link.');
     } catch {
-      toast('Could not update password.', 'error');
+      toast('Could not send a password reset email.', 'error');
     } finally {
-      setSavingPassword(false);
+      setSendingReset(false);
     }
   };
 
@@ -755,61 +726,20 @@ export function AccountPage() {
               </div>
             </form>
 
-            <form onSubmit={handleChangePassword} className="space-y-4 pt-6 border-t border-gray-100">
+            <section className="space-y-3 pt-6 border-t border-gray-100">
               <h3 className="font-display text-base font-semibold text-gray-900">
-                Change Password
+                Password & Security
               </h3>
-              <div>
-                <label htmlFor="prof-cur-pw" className="block text-xs font-medium text-gray-700 mb-1">
-                  Current Password
-                </label>
-                <input
-                  id="prof-cur-pw"
-                  type="password"
-                  required
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="prof-new-pw" className="block text-xs font-medium text-gray-700 mb-1">
-                    New Password
-                  </label>
-                  <input
-                    id="prof-new-pw"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="prof-conf-pw" className="block text-xs font-medium text-gray-700 mb-1">
-                    Confirm New Password
-                  </label>
-                  <input
-                    id="prof-conf-pw"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg"
-                  />
-                </div>
-              </div>
+              <p className="text-sm text-gray-600">Password changes are handled securely by Firebase Authentication.</p>
               <button
-                type="submit"
-                disabled={savingPassword}
+                type="button"
+                onClick={() => void handlePasswordReset()}
+                disabled={sendingReset}
                 className="px-5 py-2.5 rounded-lg bg-gray-900 text-white text-sm font-semibold hover:bg-gray-800 disabled:opacity-50"
               >
-                {savingPassword ? 'Updating...' : 'Update Password'}
+                {sendingReset ? 'Sending...' : 'Email me a password reset link'}
               </button>
-            </form>
+            </section>
           </div>
         )}
       </div>

@@ -1,7 +1,8 @@
 // server.ts
 import "dotenv/config";
-import fs2 from "node:fs";
-import path2 from "node:path";
+import crypto3 from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
@@ -9,166 +10,48 @@ import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 
 // server/auth.ts
-import crypto from "node:crypto";
-var SESSION_COOKIE_NAME = "thingly_session";
-var SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
-var ALL_ADMIN_PERMISSIONS = [
-  "manage_products",
-  "manage_categories",
-  "manage_orders",
-  "verify_payments",
-  "manage_customers",
-  "manage_coupons",
-  "manage_reviews",
-  "manage_settings"
-];
-var ephemeralSecret = null;
-function getSessionSecret() {
-  const configured = process.env.SESSION_SECRET?.trim();
-  if (configured && configured.length >= 16) {
-    return configured;
+import { cert, getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+var FirebaseConfigurationError = class extends Error {
+  constructor(message = "Firebase Admin is not configured. Check the Firebase server environment variables.") {
+    super(message);
+    this.name = "FirebaseConfigurationError";
   }
-  if (!ephemeralSecret) {
-    ephemeralSecret = crypto.randomBytes(32).toString("hex");
-  }
-  return ephemeralSecret;
+};
+function isFirebaseAdminConfigured() {
+  return Boolean(
+    process.env.FIREBASE_PROJECT_ID?.trim() && process.env.FIREBASE_CLIENT_EMAIL?.trim() && process.env.FIREBASE_PRIVATE_KEY?.trim()
+  );
 }
-async function hashPassword(password) {
-  const normalized = String(password || "");
-  if (normalized.length < 6 || normalized.length > 200) {
-    throw new Error("Password must be between 6 and 200 characters.");
+function getFirebaseAdminApp() {
+  const existing = getApps().find((app2) => app2.name === "thingly-admin");
+  if (existing) return existing;
+  const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
+  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
+  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n").trim();
+  if (!projectId || !clientEmail || !privateKey) {
+    throw new FirebaseConfigurationError();
   }
-  const salt = crypto.randomBytes(16).toString("hex");
-  const derivedKey = await new Promise((resolve, reject) => {
-    crypto.scrypt(normalized, salt, 64, (err, key) => {
-      if (err) reject(err);
-      else resolve(key);
-    });
-  });
-  return `scrypt$${salt}$${derivedKey.toString("hex")}`;
+  return initializeApp(
+    {
+      credential: cert({ projectId, clientEmail, privateKey }),
+      projectId
+    },
+    "thingly-admin"
+  );
 }
-async function verifyPassword(password, storedHash) {
-  if (!password || !storedHash || typeof storedHash !== "string") {
-    return false;
-  }
-  const parts = storedHash.split("$");
-  if (parts.length !== 3 || parts[0] !== "scrypt") {
-    return false;
-  }
-  const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex || !/^[0-9a-f]+$/i.test(expectedHex)) {
-    return false;
-  }
-  const expectedBuf = Buffer.from(expectedHex, "hex");
-  if (expectedBuf.length !== 64) {
-    return false;
-  }
-  const derivedKey = await new Promise((resolve, reject) => {
-    crypto.scrypt(password, salt, 64, (err, key) => {
-      if (err) reject(err);
-      else resolve(key);
-    });
-  });
-  return crypto.timingSafeEqual(derivedKey, expectedBuf);
+function getFirebaseAdminAuth() {
+  return getAuth(getFirebaseAdminApp());
 }
-function createSessionToken(input, ttlSeconds = SESSION_TTL_SECONDS) {
-  const now = Math.floor(Date.now() / 1e3);
-  const payload = {
-    sub: input.uid,
-    role: input.role,
-    iat: now,
-    exp: now + ttlSeconds
-  };
-  const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const signature = crypto.createHmac("sha256", getSessionSecret()).update(encodedPayload).digest("base64url");
-  return `${encodedPayload}.${signature}`;
-}
-function verifySessionToken(token) {
-  if (!token || typeof token !== "string") return null;
-  const dotIdx = token.indexOf(".");
-  if (dotIdx <= 0 || dotIdx === token.length - 1) return null;
-  const encodedPayload = token.slice(0, dotIdx);
-  const providedSig = token.slice(dotIdx + 1);
-  if (!encodedPayload || !providedSig) return null;
-  const expectedSig = crypto.createHmac("sha256", getSessionSecret()).update(encodedPayload).digest("base64url");
-  const providedBuf = Buffer.from(providedSig, "utf8");
-  const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (providedBuf.length !== expectedBuf.length) {
-    return null;
+async function verifyFirebaseIdToken(token) {
+  if (!token || token.length > 1e4) {
+    throw new Error("Invalid Firebase ID token.");
   }
-  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(
-      Buffer.from(encodedPayload, "base64url").toString("utf8")
-    );
-    if (typeof parsed.sub !== "string" || !parsed.sub || parsed.role !== "CUSTOMER" && parsed.role !== "ADMIN" || typeof parsed.exp !== "number") {
-      return null;
-    }
-    const now = Math.floor(Date.now() / 1e3);
-    if (parsed.exp <= now) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-function parseCookies(cookieHeader) {
-  const cookies = {};
-  if (!cookieHeader) return cookies;
-  for (const part of cookieHeader.split(";")) {
-    const eqIdx = part.indexOf("=");
-    if (eqIdx <= 0) continue;
-    const key = part.slice(0, eqIdx).trim();
-    const val = part.slice(eqIdx + 1).trim();
-    if (!key) continue;
-    try {
-      cookies[key] = decodeURIComponent(val);
-    } catch {
-      cookies[key] = val;
-    }
-  }
-  return cookies;
-}
-function buildSessionCookieHeader(token, options) {
-  const maxAge = options.maxAgeSeconds ?? SESSION_TTL_SECONDS;
-  const attrs = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
-    "Path=/",
-    "HttpOnly",
-    `Max-Age=${maxAge}`
-  ];
-  if (options.secureContext) {
-    attrs.push("SameSite=None", "Secure", "Partitioned");
-  } else {
-    attrs.push("SameSite=Lax");
-  }
-  return attrs.join("; ");
-}
-function buildClearSessionCookieHeader(secureContext) {
-  const attrs = [
-    `${SESSION_COOKIE_NAME}=`,
-    "Path=/",
-    "HttpOnly",
-    "Max-Age=0"
-  ];
-  if (optionsOrFlag(secureContext)) {
-    attrs.push("SameSite=None", "Secure", "Partitioned");
-  } else {
-    attrs.push("SameSite=Lax");
-  }
-  return attrs.join("; ");
-}
-function optionsOrFlag(secureContext) {
-  return Boolean(secureContext);
+  return getFirebaseAdminAuth().verifyIdToken(token, true);
 }
 
 // server/media-storage.ts
-import crypto2 from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
+import crypto from "node:crypto";
 
 // src/lib/catalog-utils.ts
 function slugify(input) {
@@ -191,6 +74,9 @@ function normalizePhoneNumber(raw) {
   }
   return digits;
 }
+function isValidBangladeshPhoneNumber(raw) {
+  return /^01[3-9]\d{8}$/.test(normalizePhoneNumber(raw));
+}
 function phoneNumbersMatch(a, b) {
   const normA = normalizePhoneNumber(a);
   const normB = normalizePhoneNumber(b);
@@ -199,8 +85,8 @@ function phoneNumbersMatch(a, b) {
 }
 var FIXED_CHECKOUT_COUNTRY = "Bangladesh";
 var ORDER_TRACKING_OTP = "111";
-function verifyOrderTrackingOtp(otp) {
-  return String(otp ?? "").trim() === ORDER_TRACKING_OTP;
+function verifyOrderTrackingOtp(otp, expectedOtp = ORDER_TRACKING_OTP) {
+  return String(otp ?? "").trim() === expectedOtp;
 }
 function getEffectiveUnitPrice(product, variantId) {
   if (variantId && product.variants.length > 0) {
@@ -299,8 +185,8 @@ function validateCheckoutInput(payload) {
   if (!addr.fullName || addr.fullName.trim().length < 2) {
     errors.fullName = "Recipient full name is required.";
   }
-  if (!addr.phone || normalizePhoneNumber(addr.phone).length < 6) {
-    errors.phone = "Valid contact phone is required.";
+  if (!isValidBangladeshPhoneNumber(addr.phone)) {
+    errors.phone = "Enter a valid Bangladesh mobile number.";
   }
   if (!addr.line1 || addr.line1.trim().length < 4) {
     errors.line1 = "Street address is required.";
@@ -318,8 +204,7 @@ function validateCheckoutInput(payload) {
     errors.country = `Delivery country is fixed to ${FIXED_CHECKOUT_COUNTRY}.`;
   }
   if (payload.paymentMethod === "ONLINE") {
-    const bkashDigits = normalizePhoneNumber(payload.bkashNumber);
-    if (bkashDigits.length < 7 || bkashDigits.length > 15) {
+    if (!isValidBangladeshPhoneNumber(payload.bkashNumber)) {
       errors.bkashNumber = "Enter the bKash sender number used for Send Money.";
     }
     const trx = (payload.bkashTransactionId || "").trim();
@@ -334,16 +219,14 @@ function validateCheckoutInput(payload) {
 }
 var RASTER_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 var SAFE_VIDEO_DATA_URL_RE = /^data:video\/(mp4|webm|ogg);base64,[A-Za-z0-9+/=]+$/i;
-var SAFE_UPLOADED_IMAGE_PATH_RE = /^\/uploads\/reviews\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
-var SAFE_UPLOADED_VIDEO_PATH_RE = /^\/uploads\/reviews\/[A-Za-z0-9._-]+\.(mp4|webm|mov|ogg)$/i;
+var SAFE_PUBLIC_IMAGE_PATH_RE = /^\/products\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
 function isSafeReviewImageSource(src) {
   if (!src || typeof src !== "string") return false;
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 2e6) return false;
   if (RASTER_DATA_URL_RE.test(trimmed)) return true;
-  if (SAFE_UPLOADED_IMAGE_PATH_RE.test(trimmed)) return true;
-  if (/^https?:\/\//i.test(trimmed)) return true;
-  if (trimmed.startsWith("/src/assets/")) return true;
+  if (SAFE_PUBLIC_IMAGE_PATH_RE.test(trimmed)) return true;
+  if (/^https:\/\//i.test(trimmed)) return true;
   return false;
 }
 function isSafeReviewVideoSource(src) {
@@ -351,11 +234,9 @@ function isSafeReviewVideoSource(src) {
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 12e6) return false;
   if (SAFE_VIDEO_DATA_URL_RE.test(trimmed)) return true;
-  if (SAFE_UPLOADED_VIDEO_PATH_RE.test(trimmed)) return true;
-  if (/^https?:\/\//i.test(trimmed) && /\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed)) {
+  if (/^https:\/\//i.test(trimmed) && /\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed)) {
     return true;
   }
-  if (trimmed.startsWith("/src/assets/") && /\.(mp4|webm|ogg)$/i.test(trimmed)) return true;
   return false;
 }
 function clampShowcaseMaxCards(val) {
@@ -461,7 +342,7 @@ function normalizeStoreSettings(raw, fallback) {
     updatedAt: String(raw?.updatedAt ?? fallback.updatedAt)
   };
 }
-var SAFE_PRODUCT_UPLOAD_PATH_RE = /^\/uploads\/(?:products|reviews)\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
+var SAFE_PUBLIC_PRODUCT_PATH_RE = /^\/products\/[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif)$/i;
 var SAFE_SVG_TOKEN_RE = /^svg:[a-z0-9-]+$/i;
 function sanitizeUploadStem(input) {
   const withoutDirs = input.trim().replace(/^.*[\\/]/, "");
@@ -474,10 +355,9 @@ function isSafeProductImageSource(src) {
   const trimmed = src.trim();
   if (!trimmed || trimmed.length > 2e6) return false;
   if (RASTER_DATA_URL_RE.test(trimmed)) return true;
-  if (SAFE_PRODUCT_UPLOAD_PATH_RE.test(trimmed)) return true;
+  if (SAFE_PUBLIC_PRODUCT_PATH_RE.test(trimmed)) return true;
   if (SAFE_SVG_TOKEN_RE.test(trimmed)) return true;
-  if (trimmed.startsWith("/src/assets/") && !trimmed.includes("..")) return true;
-  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (/^https:\/\//i.test(trimmed)) return true;
   return false;
 }
 function getVariantImageSource(product, variant) {
@@ -553,160 +433,124 @@ var ALLOWED_VIDEO_MIMES = /* @__PURE__ */ new Map([
   ["video/ogg", "ogg"],
   ["video/quicktime", "mov"]
 ]);
-var SAFE_UPLOAD_EXT_MIMES = /* @__PURE__ */ new Map([
-  [".png", "image/png"],
-  [".jpg", "image/jpeg"],
-  [".jpeg", "image/jpeg"],
-  [".webp", "image/webp"],
-  [".gif", "image/gif"],
-  [".mp4", "video/mp4"],
-  [".webm", "video/webm"],
-  [".ogg", "video/ogg"],
-  [".mov", "video/quicktime"]
-]);
 var MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 var MAX_VIDEO_BYTES = 8 * 1024 * 1024;
-var SAFE_UPLOAD_BASENAME_RE = /^[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif|mp4|webm|ogg|mov)$/i;
 function getMediaStorageProvider() {
-  return "hostinger-disk";
+  return "cloudinary";
 }
-function getUploadRootDir() {
-  const configured = process.env.UPLOAD_DIR?.trim();
-  return path.resolve(configured || path.join(process.cwd(), "uploads"));
+function isCloudinaryConfigured() {
+  return Boolean(
+    process.env.CLOUDINARY_CLOUD_NAME?.trim() && process.env.CLOUDINARY_API_KEY?.trim() && process.env.CLOUDINARY_API_SECRET?.trim()
+  );
 }
-function getUploadFolderDir(folder) {
-  return path.resolve(getUploadRootDir(), folder);
-}
-function getSafeContentTypeForUpload(filePath) {
-  const ext = path.extname(filePath).toLowerCase();
-  return SAFE_UPLOAD_EXT_MIMES.get(ext) ?? null;
-}
-function resolveConfinedFilePath(baseDir, fileName) {
-  const cleanName = path.basename(fileName);
-  if (!cleanName || cleanName !== fileName || cleanName.includes("..") || !SAFE_UPLOAD_BASENAME_RE.test(cleanName)) {
-    throw new Error("Invalid upload file path.");
+function getCloudinaryPublicIdFromUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+    if (url.protocol !== "https:" || url.hostname !== "res.cloudinary.com" || !cloudName || url.pathname.split("/")[1] !== cloudName) return void 0;
+    const parts = url.pathname.split("/");
+    const uploadAt = parts.indexOf("upload");
+    if (uploadAt < 0 || uploadAt + 1 >= parts.length) return void 0;
+    let publicPath = parts.slice(uploadAt + 1).join("/");
+    publicPath = publicPath.replace(/^v\d+\//, "");
+    publicPath = publicPath.replace(/\.[a-z0-9]+$/i, "");
+    return publicPath && !publicPath.includes("..") ? decodeURIComponent(publicPath) : void 0;
+  } catch {
+    return void 0;
   }
-  const resolvedBase = path.resolve(baseDir);
-  const resolvedTarget = path.resolve(resolvedBase, cleanName);
-  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
-    throw new Error("Path traversal rejected.");
+}
+function getCloudinaryConfig() {
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+  const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
+  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+  if (!cloudName || !apiKey || !apiSecret) {
+    throw new Error("Cloudinary media storage is not configured.");
   }
-  return resolvedTarget;
+  return { cloudName, apiKey, apiSecret };
+}
+function cloudinarySignature(params, apiSecret) {
+  const canonical = Object.entries(params).filter(([key, value]) => key !== "file" && key !== "api_key" && key !== "resource_type" && value !== "").sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("&");
+  return crypto.createHash("sha1").update(`${canonical}${apiSecret}`).digest("hex");
 }
 function validateMagicBytes(buffer, kind) {
   if (buffer.length < 12) return false;
   if (kind === "image") {
-    const isPng = buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71;
-    const isJpeg = buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
-    const isGif = buffer.subarray(0, 6).toString("ascii") === "GIF87a" || buffer.subarray(0, 6).toString("ascii") === "GIF89a";
-    const isWebp = buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP";
-    return isPng || isJpeg || isGif || isWebp;
+    const png = buffer[0] === 137 && buffer.subarray(1, 4).toString("ascii") === "PNG";
+    const jpeg = buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
+    const gif = ["GIF87a", "GIF89a"].includes(buffer.subarray(0, 6).toString("ascii"));
+    const webp = buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP";
+    return png || jpeg || gif || webp;
   }
-  const isFtyp = buffer.subarray(4, 8).toString("ascii") === "ftyp";
-  const isWebm = buffer[0] === 26 && buffer[1] === 69 && buffer[2] === 223 && buffer[3] === 163;
-  const isOgg = buffer.subarray(0, 4).toString("ascii") === "OggS";
-  return isFtyp || isWebm || isOgg;
+  const ftyp = buffer.subarray(4, 8).toString("ascii") === "ftyp";
+  const webm = buffer.subarray(0, 4).equals(Buffer.from([26, 69, 223, 163]));
+  const ogg = buffer.subarray(0, 4).toString("ascii") === "OggS";
+  return ftyp || webm || ogg;
 }
 function parseValidatedMediaDataUrl(dataUrl, allowedKind) {
   const match = dataUrl.match(/^data:([a-z0-9/+.-]+);base64,([A-Za-z0-9+/=]+)$/i);
-  if (!match) {
-    throw new Error("Invalid base64 media data payload.");
-  }
+  if (!match) throw new Error("Invalid base64 media data payload.");
   const mimeType = match[1].toLowerCase();
-  const base64Body = match[2];
-  const buffer = Buffer.from(base64Body, "base64");
-  const imgExt = ALLOWED_IMAGE_MIMES.get(mimeType);
-  if (imgExt) {
-    if (buffer.length > MAX_IMAGE_BYTES) {
-      throw new Error("Image exceeds the 5MB maximum upload limit.");
-    }
-    if (!validateMagicBytes(buffer, "image")) {
-      throw new Error("Uploaded file bytes do not match a valid PNG, JPEG, WebP, or GIF image.");
-    }
-    return { buffer, mimeType, ext: imgExt, mediaType: "image" };
+  const encoded = match[2];
+  const imageExt = ALLOWED_IMAGE_MIMES.get(mimeType);
+  const videoExt = ALLOWED_VIDEO_MIMES.get(mimeType);
+  const mediaType = imageExt ? "image" : videoExt && allowedKind === "image-or-video" ? "video" : null;
+  if (!mediaType) throw new Error("Unsupported media format.");
+  const maxBytes = mediaType === "image" ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
+  if (encoded.length > Math.ceil(maxBytes * 4 / 3) + 8) {
+    throw new Error(mediaType === "image" ? "Image exceeds the 5MB maximum upload limit." : "Video exceeds the 8MB maximum upload limit.");
   }
-  const vidExt = ALLOWED_VIDEO_MIMES.get(mimeType);
-  if (allowedKind === "image-or-video" && vidExt) {
-    if (buffer.length > MAX_VIDEO_BYTES) {
-      throw new Error("Video exceeds the 8MB maximum upload limit.");
-    }
-    if (!validateMagicBytes(buffer, "video")) {
-      throw new Error("Uploaded file bytes do not match a valid MP4, WebM, OGG, or MOV video.");
-    }
-    return { buffer, mimeType, ext: vidExt, mediaType: "video" };
+  const buffer = Buffer.from(encoded, "base64");
+  if (buffer.length > maxBytes || !validateMagicBytes(buffer, mediaType)) {
+    throw new Error(`Uploaded bytes do not match a valid ${mediaType} file or exceed its upload limit.`);
   }
-  throw new Error("Unsupported media format.");
+  return { buffer, mimeType, ext: imageExt ?? videoExt, mediaType };
 }
 async function uploadMediaAsset(options) {
+  const config = getCloudinaryConfig();
   const parsed = parseValidatedMediaDataUrl(options.dataUrl, options.allowedKind);
   const stem = sanitizeUploadStem(options.desiredName || `${options.folder}-${Date.now()}`);
-  const uniqueSuffix = crypto2.randomBytes(4).toString("hex");
-  const fileName = `${stem}-${uniqueSuffix}.${parsed.ext}`;
-  const targetDir = getUploadFolderDir(options.folder);
-  await fs.promises.mkdir(targetDir, { recursive: true });
-  const targetPath = resolveConfinedFilePath(targetDir, fileName);
-  await fs.promises.writeFile(targetPath, parsed.buffer);
+  const publicId = `thingly/${options.folder}/${stem}-${crypto.randomBytes(6).toString("hex")}`;
+  const timestamp = String(Math.floor(Date.now() / 1e3));
+  const resourceType = parsed.mediaType === "video" ? "video" : "image";
+  const signatureParams = { folder: `thingly/${options.folder}`, public_id: publicId, timestamp };
+  const form = new FormData();
+  form.set("file", options.dataUrl);
+  form.set("api_key", config.apiKey);
+  form.set("folder", signatureParams.folder);
+  form.set("public_id", publicId);
+  form.set("timestamp", timestamp);
+  form.set("signature", cloudinarySignature(signatureParams, config.apiSecret));
+  const response = await fetch(
+    `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/${resourceType}/upload`,
+    { method: "POST", body: form }
+  );
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.secure_url || !result.public_id || !result.secure_url.startsWith("https://")) {
+    throw new Error(result.error?.message || "Cloudinary could not store this media file.");
+  }
   return {
-    url: `/uploads/${options.folder}/${fileName}`,
-    fileName,
-    mediaType: parsed.mediaType
+    url: result.secure_url,
+    fileName: `${stem}.${result.format || parsed.ext}`,
+    mediaType: parsed.mediaType,
+    publicId: result.public_id
   };
 }
-async function renameLocalProductMediaFile(currentUrl, newStemInput) {
-  const cleanUrl = currentUrl.trim();
-  const cleanStem = sanitizeUploadStem(newStemInput);
-  if (!cleanUrl.startsWith("/uploads/products/")) {
-    return {
-      oldUrl: cleanUrl,
-      newUrl: cleanUrl,
-      fileName: newStemInput.trim().slice(0, 80) || cleanStem
-    };
-  }
-  const rawFileName = cleanUrl.slice("/uploads/products/".length);
-  const productsDir = getUploadFolderDir("products");
-  const oldPath = resolveConfinedFilePath(productsDir, rawFileName);
-  const ext = path.extname(rawFileName).toLowerCase().replace(/^\./, "");
-  if (!ext || !["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) {
-    throw new Error("Unsupported product image extension.");
-  }
-  let exists = false;
-  try {
-    const stat = await fs.promises.stat(oldPath);
-    exists = stat.isFile();
-  } catch {
-    exists = false;
-  }
-  if (!exists) {
-    return {
-      oldUrl: cleanUrl,
-      newUrl: cleanUrl,
-      fileName: newStemInput.trim().slice(0, 80) || rawFileName
-    };
-  }
-  const uniqueSuffix = crypto2.randomBytes(3).toString("hex");
-  const nextFileName = `${cleanStem}-${uniqueSuffix}.${ext}`;
-  const newPath = resolveConfinedFilePath(productsDir, nextFileName);
-  await fs.promises.rename(oldPath, newPath);
-  return {
-    oldUrl: cleanUrl,
-    newUrl: `/uploads/products/${nextFileName}`,
-    fileName: nextFileName
-  };
-}
-async function deleteLocalProductMediaFile(url) {
-  const cleanUrl = url.trim();
-  if (!cleanUrl.startsWith("/uploads/products/")) {
-    return false;
-  }
-  const rawFileName = cleanUrl.slice("/uploads/products/".length);
-  const productsDir = getUploadFolderDir("products");
-  const targetPath = resolveConfinedFilePath(productsDir, rawFileName);
-  try {
-    await fs.promises.unlink(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
+async function deleteCloudinaryMediaAsset(publicId, mediaType) {
+  const config = getCloudinaryConfig();
+  const timestamp = String(Math.floor(Date.now() / 1e3));
+  const signatureParams = { public_id: publicId, timestamp };
+  const form = new FormData();
+  form.set("public_id", publicId);
+  form.set("timestamp", timestamp);
+  form.set("api_key", config.apiKey);
+  form.set("signature", cloudinarySignature(signatureParams, config.apiSecret));
+  const resourceType = mediaType === "video" ? "video" : "image";
+  const response = await fetch(
+    `https://api.cloudinary.com/v1_1/${encodeURIComponent(config.cloudName)}/${resourceType}/destroy`,
+    { method: "POST", body: form }
+  );
+  const result = await response.json().catch(() => ({}));
+  return response.ok && (result.result === "ok" || result.result === "not found");
 }
 
 // server/prisma.ts
@@ -745,9 +589,15 @@ async function checkDatabaseHealth() {
     };
   }
   const startedAt = Date.now();
+  let timer;
   try {
     const prisma = getPrisma();
-    await prisma.$queryRawUnsafe("SELECT 1");
+    await Promise.race([
+      prisma.$queryRawUnsafe("SELECT 1"),
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("MySQL readiness probe timed out after 5 seconds.")), 5e3);
+      })
+    ]);
     return {
       ok: true,
       configured: true,
@@ -760,16 +610,18 @@ async function checkDatabaseHealth() {
       latencyMs: Date.now() - startedAt,
       error: err instanceof Error ? err.message : "MySQL connection check failed."
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 // server/store-repository.ts
-import crypto3 from "node:crypto";
+import crypto2 from "node:crypto";
 
 // src/lib/seed-data.ts
 var INITIAL_STORE_SETTINGS = {
   announcementEnabled: true,
-  announcementText: "Free shipping on all orders over \u09F350 \xB7 Use code THINGLY15 for 15% off \xB7 30-day studio trial",
+  announcementText: "Free shipping on all orders over \u09F35,000 \xB7 Use code THINGLY15 for 15% off \xB7 30-day studio trial",
   heroTitle: "Transform Your Space \u2014 Meet the Galaxy Starry Night Lamp",
   heroSubtitle: "Architectural ambient lighting, kinetic desk sculptures, and tactile objects curated to make every corner feel intentional.",
   heroImage: "/src/assets/images/hero_starry_projector_1797063300249.jpg",
@@ -846,7 +698,7 @@ var INITIAL_STORE_SETTINGS = {
       {
         id: "trust-dispatch",
         title: "Fast Insured Dispatch",
-        description: "Orders ship within 24 hours; complimentary over \u09F350."
+        description: "Orders ship within 24 hours; complimentary over \u09F35,000."
       },
       {
         id: "trust-trial",
@@ -867,9 +719,9 @@ var INITIAL_STORE_SETTINGS = {
     viralMinOrders: 320,
     customTagPresets: ["Trending", "Viral", "Limited Run", "Giftable", "RGB", "Wireless"]
   },
-  shippingRate: 8.99,
-  freeShippingThreshold: 50,
-  taxRate: 0.08,
+  shippingRate: 80,
+  freeShippingThreshold: 5e3,
+  taxRate: 0,
   contactEmail: "concierge@thingly.store",
   updatedAt: "2026-12-01T10:00:00.000Z"
 };
@@ -928,45 +780,33 @@ function mapCategoryToDto(cat) {
   };
 }
 function parseProductSpecs(raw) {
+  if (Array.isArray(raw)) {
+    return { specs: raw.map((s) => String(s)) };
+  }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return {};
   }
   const obj = raw;
   return {
-    specs: Array.isArray(obj.specs) ? obj.specs.map((s) => String(s)) : [],
-    dimensions: typeof obj.dimensions === "string" ? obj.dimensions : "Standard Studio Size",
-    tags: Array.isArray(obj.tags) ? obj.tags.map((t) => String(t)) : [],
-    variants: Array.isArray(obj.variants) ? obj.variants : [],
-    badge: typeof obj.badge === "string" && obj.badge.trim() ? obj.badge.trim() : void 0,
-    badgeMode: obj.badgeMode === "auto" || obj.badgeMode === "manual" || obj.badgeMode === "none" ? obj.badgeMode : void 0
+    specs: Array.isArray(obj.specs) ? obj.specs.map((s) => String(s)) : []
   };
-}
-function parseProductImageNames(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
-  const obj = raw;
-  const map = obj.imageNames;
-  if (!map || typeof map !== "object" || Array.isArray(map)) return void 0;
-  const out = {};
-  for (const [k, v] of Object.entries(map)) {
-    if (typeof v === "string" && v.trim()) {
-      out[k] = v.trim();
-    }
-  }
-  return Object.keys(out).length > 0 ? out : void 0;
 }
 function mapProductToDto(product) {
   const specsJson = parseProductSpecs(product.specifications);
-  const images = Array.isArray(product.images) ? product.images.map((img) => String(img)) : [];
-  const imageNames = parseProductImageNames(product.imageMetadata);
+  const media = [...product.media ?? []].sort((a, b) => a.sortOrder - b.sortOrder);
+  const images = media.map((item) => item.url);
+  const imageNames = Object.fromEntries(
+    media.filter((item) => item.displayName.trim()).map((item) => [item.url, item.displayName])
+  );
   return {
     id: product.id,
     title: product.name,
     slug: product.slug,
     description: product.description,
     specs: specsJson.specs ?? [],
-    dimensions: specsJson.dimensions ?? "Standard Studio Size",
+    dimensions: product.dimensions,
     categoryId: product.categoryId,
-    tags: specsJson.tags ?? [],
+    tags: (product.productTags ?? []).map((item) => item.tag.name),
     basePrice: decimalToNumber(product.price),
     compareAtPrice: product.compareAtPrice !== null && product.compareAtPrice !== void 0 ? decimalToNumber(product.compareAtPrice) : void 0,
     costPerItem: decimalToNumber(product.costPerItem),
@@ -974,19 +814,32 @@ function mapProductToDto(product) {
     stock: product.stock,
     images,
     imageNames,
-    variants: specsJson.variants ?? [],
+    variants: [...product.variants ?? []].sort((a, b) => a.sortOrder - b.sortOrder).map((variant) => ({
+      id: variant.id,
+      name: variant.name,
+      colorOption: variant.colorOption,
+      plugOption: variant.plugOption,
+      sku: variant.sku,
+      price: decimalToNumber(variant.price),
+      stock: variant.stock,
+      imageUrl: variant.media?.url ?? void 0
+    })),
     status: product.status === "ACTIVE" ? "active" : "draft",
     rating: decimalToNumber(product.rating),
     reviewCount: product.reviewCount,
     salesCount: product.salesCount,
-    badge: specsJson.badge,
-    badgeMode: specsJson.badgeMode,
+    badge: product.badge ?? void 0,
+    badgeMode: product.badgeMode.toLowerCase(),
     createdAt: product.createdAt.toISOString(),
     updatedAt: product.updatedAt.toISOString()
   };
 }
 function mapReviewToDto(review) {
-  const rawMedia = Array.isArray(review.media) ? review.media : [];
+  const rawMedia = [...review.media ?? []].sort((a, b) => a.sortOrder - b.sortOrder).map((item) => ({
+    id: item.id,
+    type: item.type === "VIDEO" ? "video" : "image",
+    url: item.url
+  }));
   const imageUrls = rawMedia.filter((m) => m.type === "image").map((m) => m.url);
   return {
     id: review.id,
@@ -1062,8 +915,8 @@ function mapOrderToDto(order) {
     paymentMethod: order.paymentMethod,
     paymentStatus: order.paymentStatus,
     fulfillmentStatus: order.orderStatus,
-    bkashNumber: order.bkashNumber ?? latestPayment?.senderPhone ?? void 0,
-    bkashTransactionId: order.transactionId ?? latestPayment?.transactionId ?? void 0,
+    bkashNumber: latestPayment?.senderPhone ?? void 0,
+    bkashTransactionId: latestPayment?.transactionId ?? void 0,
     paymentVerifiedAt: latestPayment?.verifiedAt?.toISOString(),
     paymentVerifiedBy: latestPayment?.verifiedBy ?? void 0,
     paymentNotes: latestPayment?.notes ?? void 0,
@@ -1077,6 +930,16 @@ function mapOrderToDto(order) {
     total: decimalToNumber(order.total),
     refundedAmount: decimalToNumber(order.refundedAmount),
     items: order.items.map(mapOrderItemToDto),
+    statusHistory: order.statusHistory?.map((item) => ({
+      id: item.id,
+      actorUserId: item.actorUserId ?? void 0,
+      previousFulfillmentStatus: item.previousFulfillmentStatus ?? void 0,
+      nextFulfillmentStatus: item.nextFulfillmentStatus ?? void 0,
+      previousPaymentStatus: item.previousPaymentStatus ?? void 0,
+      nextPaymentStatus: item.nextPaymentStatus ?? void 0,
+      note: item.note ?? void 0,
+      createdAt: item.createdAt.toISOString()
+    })),
     createdAt: order.createdAt.toISOString(),
     updatedAt: order.updatedAt.toISOString()
   };
@@ -1098,8 +961,16 @@ var AppError = class extends Error {
   }
 };
 var STORE_SETTINGS_KEY = "store_settings";
+var PRODUCT_RELATIONS = {
+  media: { orderBy: { sortOrder: "asc" } },
+  variants: { include: { media: true }, orderBy: { sortOrder: "asc" } },
+  productTags: { include: { tag: true } }
+};
+function isPersistableProductMediaUrl(url) {
+  return /^https:\/\//i.test(url) || /^\/products\/[a-z0-9._/-]+$/i.test(url) && !url.includes("..") || /^svg:[a-z0-9-]+$/i.test(url);
+}
 function createOrderNumber() {
-  const num = crypto3.randomInt(1e5, 999999);
+  const num = crypto2.randomInt(1e5, 999999);
   return `TH-${num}`;
 }
 var StoreRepository = class {
@@ -1110,6 +981,17 @@ var StoreRepository = class {
     const row = await db.storeSetting.findUnique({ where: { key: STORE_SETTINGS_KEY } });
     return mapSettingValueToDto(row?.value);
   }
+  async recordAdminMutationTx(tx, actorUserId, action, entityType, entityId, metadata) {
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actorUserId || null,
+        action,
+        entityType,
+        entityId: entityId ?? null,
+        ...metadata ? { metadata } : {}
+      }
+    });
+  }
   async recomputeProductRatingTx(tx, productId) {
     const approved = await tx.review.findMany({
       where: { productId, status: "APPROVED" },
@@ -1118,7 +1000,7 @@ var StoreRepository = class {
     if (approved.length === 0) {
       await tx.product.update({
         where: { id: productId },
-        data: { reviewCount: 0, rating: 5 }
+        data: { reviewCount: 0, rating: 0 }
       });
       return;
     }
@@ -1132,81 +1014,157 @@ var StoreRepository = class {
   async syncProductBadgesWithRulesTx(tx, rules) {
     const products = await tx.product.findMany();
     for (const prod of products) {
-      const specs = parseProductSpecs(prod.specifications);
-      const mode = specs.badgeMode ?? (specs.badge && specs.badge !== "Trending" && specs.badge !== "Viral" ? "manual" : "auto");
+      const mode = prod.badgeMode.toLowerCase();
       const nextBadge = resolveProductBadge(
-        { badge: specs.badge, badgeMode: mode, salesCount: prod.salesCount },
+        { badge: prod.badge ?? void 0, badgeMode: mode, salesCount: prod.salesCount },
         rules
       );
-      if (nextBadge !== specs.badge || mode !== specs.badgeMode) {
+      if (nextBadge !== prod.badge) {
         await tx.product.update({
           where: { id: prod.id },
-          data: {
-            specifications: {
-              ...specs,
-              badge: nextBadge,
-              badgeMode: mode
-            }
-          }
+          data: { badge: nextBadge ?? null }
         });
       }
     }
   }
-  async registerUser(input) {
-    const email = String(input.email || "").trim().toLowerCase().slice(0, 191);
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new AppError(400, "Enter a valid email address.");
+  async persistProductRelationsTx(tx, productId, images, imageNames, variants, tags) {
+    const existingMedia = await tx.productMedia.findMany({ where: { productId } });
+    const imageSet = new Set(images);
+    const obsoleteMediaIds = existingMedia.filter((m) => !imageSet.has(m.url)).map((m) => m.id);
+    if (obsoleteMediaIds.length > 0) {
+      await tx.productMedia.deleteMany({ where: { id: { in: obsoleteMediaIds } } });
     }
-    const password = String(input.password || "");
-    if (password.length < 6 || password.length > 200) {
-      throw new AppError(400, "Password must be at least 6 characters.");
+    const mediaIds = /* @__PURE__ */ new Map();
+    for (let index = 0; index < images.length; index++) {
+      const url = images[index];
+      const existing = existingMedia.find((media) => media.url === url);
+      const displayName = String(
+        imageNames[url] || url.split("/").pop() || "Product image " + (index + 1)
+      ).slice(0, 120);
+      const publicId = getCloudinaryPublicIdFromUrl(url) ?? null;
+      const row = existing ? await tx.productMedia.update({
+        where: { id: existing.id },
+        data: { displayName, sortOrder: index, publicId }
+      }) : await tx.productMedia.create({
+        data: {
+          productId,
+          url,
+          displayName,
+          mediaType: "IMAGE",
+          publicId,
+          sortOrder: index
+        }
+      });
+      mediaIds.set(url, row.id);
     }
-    const cleanName = String(input.fullName || "").trim().slice(0, 120);
-    if (cleanName.length < 2) {
-      throw new AppError(400, "Full name must be at least 2 characters.");
-    }
-    const cleanPhone = input.phone ? String(input.phone).trim().slice(0, 32) || null : null;
-    const existing = await this.prisma.user.findUnique({
-      where: { email },
-      select: { id: true }
+    const normalizedVariants = variants.map((variant, sortOrder) => ({
+      ...variant,
+      id: String(variant.id || crypto2.randomUUID()),
+      name: variant.name.trim().slice(0, 160),
+      sku: variant.sku.trim().slice(0, 100),
+      colorOption: variant.colorOption.trim().slice(0, 100),
+      plugOption: variant.plugOption.trim().slice(0, 100),
+      price: roundMoney(Math.max(0, variant.price)),
+      stock: Math.max(0, Math.floor(variant.stock)),
+      sortOrder
+    }));
+    const variantIds = normalizedVariants.map((variant) => variant.id);
+    await tx.productVariant.deleteMany({
+      where: { productId, ...variantIds.length > 0 ? { id: { notIn: variantIds } } : {} }
     });
-    if (existing) {
-      throw new AppError(409, "An account with this email already exists. Please sign in.");
+    for (const variant of normalizedVariants) {
+      const conflict = await tx.productVariant.findUnique({ where: { id: variant.id } });
+      if (conflict && conflict.productId !== productId) {
+        throw new AppError(409, "A variant identifier is already assigned to another product.");
+      }
+      await tx.productVariant.upsert({
+        where: { id: variant.id },
+        create: {
+          id: variant.id,
+          productId,
+          name: variant.name || "Standard Option",
+          colorOption: variant.colorOption || "Default",
+          plugOption: variant.plugOption || "None",
+          sku: variant.sku,
+          price: variant.price,
+          stock: variant.stock,
+          mediaId: variant.imageUrl ? mediaIds.get(variant.imageUrl) ?? null : null,
+          sortOrder: variant.sortOrder
+        },
+        update: {
+          name: variant.name || "Standard Option",
+          colorOption: variant.colorOption || "Default",
+          plugOption: variant.plugOption || "None",
+          sku: variant.sku,
+          price: variant.price,
+          stock: variant.stock,
+          mediaId: variant.imageUrl ? mediaIds.get(variant.imageUrl) ?? null : null,
+          sortOrder: variant.sortOrder
+        }
+      });
     }
-    const passwordHash = await hashPassword(password);
-    const user = await this.prisma.user.create({
+    await tx.productTag.deleteMany({ where: { productId } });
+    const cleanedTags = Array.from(
+      new Map(
+        tags.map((tag) => [tag.trim().toLocaleLowerCase(), tag.trim().slice(0, 60)])
+      ).values()
+    ).filter(Boolean);
+    for (const name of cleanedTags) {
+      const stem = slugify(name).slice(0, 68) || "tag";
+      const suffix = crypto2.createHash("sha256").update(name.toLowerCase()).digest("hex").slice(0, 8);
+      const slug = stem + "-" + suffix;
+      const tag = await tx.tag.upsert({
+        where: { slug },
+        create: {
+          name,
+          slug,
+          isSystem: ["trending", "viral", "limited run", "giftable", "rgb", "wireless"].includes(
+            name.toLowerCase()
+          )
+        },
+        update: { name }
+      });
+      await tx.productTag.create({ data: { productId, tagId: tag.id } });
+    }
+  }
+  async syncFirebaseUser(input) {
+    const firebaseUid = String(input.firebaseUid || "").trim();
+    const email2 = String(input.email || "").trim().toLowerCase().slice(0, 191);
+    const fullName = String(input.fullName || "").trim().slice(0, 120);
+    if (!firebaseUid || !email2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email2)) {
+      throw new AppError(400, "Verified Firebase user identity is incomplete.");
+    }
+    const [byUid, byEmail] = await Promise.all([
+      this.prisma.user.findUnique({ where: { firebaseUid }, include: { adminPermissions: true } }),
+      this.prisma.user.findUnique({ where: { email: email2 }, include: { adminPermissions: true } })
+    ]);
+    if (byUid && byEmail && byUid.id !== byEmail.id) {
+      throw new AppError(409, "This verified email is already linked to another account.");
+    }
+    const existing = byUid ?? byEmail;
+    if (existing?.accountStatus !== void 0 && existing.accountStatus !== "ACTIVE") {
+      throw new AppError(403, "This account is suspended or disabled.");
+    }
+    const profileFields = {
+      firebaseUid,
+      email: email2,
+      ...fullName ? { fullName } : {},
+      phone: input.phone ? String(input.phone).trim().slice(0, 32) : existing?.phone ?? null,
+      photoURL: input.photoURL ? String(input.photoURL).trim().slice(0, 512) : existing?.photoURL ?? null
+    };
+    const user = existing ? await this.prisma.user.update({
+      where: { id: existing.id },
+      data: profileFields,
+      include: { adminPermissions: true }
+    }) : await this.prisma.user.create({
       data: {
-        email,
-        fullName: cleanName,
-        phone: cleanPhone,
-        passwordHash,
+        ...profileFields,
+        fullName: fullName || email2.split("@")[0].slice(0, 120),
         role: "CUSTOMER",
         accountStatus: "ACTIVE"
       },
       include: { adminPermissions: true }
     });
-    return mapUserToProfile(user);
-  }
-  async authenticateUser(input) {
-    const email = String(input.email || "").trim().toLowerCase().slice(0, 191);
-    const password = String(input.password || "");
-    if (!email || !password) {
-      throw new AppError(400, "Email and password are required.");
-    }
-    const user = await this.prisma.user.findUnique({
-      where: { email },
-      include: { adminPermissions: true }
-    });
-    if (!user) {
-      throw new AppError(401, "Invalid email or password.");
-    }
-    if (user.accountStatus !== "ACTIVE") {
-      throw new AppError(403, "This account is suspended or disabled.");
-    }
-    const valid = await verifyPassword(password, user.passwordHash);
-    if (!valid) {
-      throw new AppError(401, "Invalid email or password.");
-    }
     return mapUserToProfile(user);
   }
   async getUserById(userId) {
@@ -1219,96 +1177,13 @@ var StoreRepository = class {
     }
     return mapUserToProfile(user);
   }
-  async changeUserPassword(userId, input) {
-    const currentPassword = String(input.currentPassword || "");
-    const newPassword = String(input.newPassword || "");
-    if (newPassword.length < 6 || newPassword.length > 200) {
-      throw new AppError(400, "New password must be at least 6 characters.");
-    }
+  async getUserByFirebaseUid(firebaseUid) {
     const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, passwordHash: true, accountStatus: true }
+      where: { firebaseUid },
+      include: { adminPermissions: true }
     });
-    if (!user) {
-      throw new AppError(404, "Account not found.");
-    }
-    if (user.accountStatus !== "ACTIVE") {
-      throw new AppError(403, "This account is suspended or disabled.");
-    }
-    if (user.passwordHash) {
-      const matches = await verifyPassword(currentPassword, user.passwordHash);
-      if (!matches) {
-        throw new AppError(401, "Current password is incorrect.");
-      }
-    }
-    const nextHash = await hashPassword(newPassword);
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash: nextHash }
-    });
-  }
-  async hasAnyAdminUser() {
-    const count = await this.prisma.user.count({ where: { role: "ADMIN" } });
-    return count > 0;
-  }
-  async claimInitialAdmin(input) {
-    const email = String(input.email || "").trim().toLowerCase().slice(0, 191);
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new AppError(400, "Enter a valid administrator email address.");
-    }
-    const password = String(input.password || "");
-    if (password.length < 8 || password.length > 200) {
-      throw new AppError(400, "Administrator password must be at least 8 characters.");
-    }
-    const cleanName = String(input.fullName || "Thingly Admin").trim().slice(0, 120) || "Thingly Admin";
-    const cleanPhone = input.phone ? String(input.phone).trim().slice(0, 32) || null : null;
-    const passwordHash = await hashPassword(password);
-    return this.prisma.$transaction(async (tx) => {
-      const existingAdmins = await tx.user.count({ where: { role: "ADMIN" } });
-      if (existingAdmins > 0) {
-        throw new AppError(403, "An administrator account already exists. Please sign in.");
-      }
-      const existingUser = await tx.user.findUnique({ where: { email } });
-      const user = existingUser ? await tx.user.update({
-        where: { id: existingUser.id },
-        data: {
-          fullName: cleanName,
-          phone: cleanPhone ?? existingUser.phone,
-          passwordHash,
-          role: "ADMIN",
-          accountStatus: "ACTIVE"
-        }
-      }) : await tx.user.create({
-        data: {
-          email,
-          fullName: cleanName,
-          phone: cleanPhone,
-          passwordHash,
-          role: "ADMIN",
-          accountStatus: "ACTIVE"
-        }
-      });
-      for (const permission of ALL_ADMIN_PERMISSIONS) {
-        await tx.adminPermission.upsert({
-          where: {
-            userId_permission: {
-              userId: user.id,
-              permission
-            }
-          },
-          create: {
-            userId: user.id,
-            permission
-          },
-          update: {}
-        });
-      }
-      const hydrated = await tx.user.findUnique({
-        where: { id: user.id },
-        include: { adminPermissions: true }
-      });
-      return mapUserToProfile(hydrated);
-    });
+    if (!user || user.accountStatus !== "ACTIVE") return null;
+    return mapUserToProfile(user);
   }
   async checkRegistration(input) {
     const normalizedEmail = String(input.email || "").trim().toLowerCase();
@@ -1341,11 +1216,13 @@ var StoreRepository = class {
       }),
       this.prisma.product.findMany({
         where: { status: "ACTIVE" },
-        orderBy: { createdAt: "desc" }
+        orderBy: { createdAt: "desc" },
+        include: PRODUCT_RELATIONS
       }),
       this.prisma.review.findMany({
         where: { status: "APPROVED" },
-        orderBy: { createdAt: "desc" }
+        orderBy: { createdAt: "desc" },
+        include: { media: { orderBy: { sortOrder: "asc" } } }
       }),
       this.loadSettingsFromDb()
     ]);
@@ -1399,242 +1276,307 @@ var StoreRepository = class {
     const cleanName = normalizedPayload.customerName.trim();
     const bkashNum = normalizedPayload.paymentMethod === "ONLINE" ? normalizedPayload.bkashNumber?.trim() : void 0;
     const bkashTrx = normalizedPayload.paymentMethod === "ONLINE" ? normalizedPayload.bkashTransactionId?.trim() : void 0;
-    return this.prisma.$transaction(async (tx) => {
-      if (idempotencyKey) {
-        const existing = await tx.order.findUnique({
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        if (idempotencyKey) {
+          const existing = await tx.order.findUnique({
+            where: { idempotencyKey },
+            include: { items: true, payments: { orderBy: { createdAt: "desc" } } }
+          });
+          if (existing) {
+            return { order: mapOrderToDto(existing), idempotentReplay: true };
+          }
+        }
+        if (normalizedPayload.paymentMethod === "ONLINE" && bkashTrx) {
+          const duplicateTrx = await tx.payment.findFirst({
+            where: {
+              transactionId: bkashTrx,
+              status: { in: ["PENDING_VERIFICATION", "PAID"] }
+            },
+            select: { id: true }
+          });
+          if (duplicateTrx) {
+            throw new AppError(
+              409,
+              "This bKash Transaction ID has already been used on another order.",
+              { bkashTransactionId: "Transaction ID already submitted." }
+            );
+          }
+        }
+        const settings = await this.loadSettingsFromDb(tx);
+        const uniqueProductIds = Array.from(
+          new Set(normalizedPayload.items.map((item) => item.productId).filter(Boolean))
+        );
+        if (uniqueProductIds.length === 0) {
+          throw new AppError(400, "Cart cannot be empty.");
+        }
+        if (typeof tx.$queryRawUnsafe === "function") {
+          uniqueProductIds.sort();
+          const placeholders = uniqueProductIds.map(() => "?").join(", ");
+          await tx.$queryRawUnsafe(
+            `SELECT id FROM products WHERE id IN (${placeholders}) FOR UPDATE`,
+            ...uniqueProductIds
+          );
+          const variantIds = Array.from(
+            new Set(normalizedPayload.items.map((item) => item.variantId).filter(Boolean))
+          ).sort();
+          if (variantIds.length > 0) {
+            const variantPlaceholders = variantIds.map(() => "?").join(", ");
+            await tx.$queryRawUnsafe(
+              `SELECT id FROM product_variants WHERE id IN (${variantPlaceholders}) FOR UPDATE`,
+              ...variantIds
+            );
+          }
+        }
+        const productRows = await tx.product.findMany({
+          where: { id: { in: uniqueProductIds } },
+          include: PRODUCT_RELATIONS
+        });
+        const productMap = new Map(productRows.map((p) => [p.id, mapProductToDto(p)]));
+        const requestedCounts = /* @__PURE__ */ new Map();
+        const productQuantities = /* @__PURE__ */ new Map();
+        const variantQuantities = /* @__PURE__ */ new Map();
+        for (const reqItem of normalizedPayload.items) {
+          const qty = Math.floor(Number(reqItem.quantity) || 0);
+          if (qty <= 0) {
+            throw new AppError(400, "Item quantity must be at least 1.");
+          }
+          const key = `${reqItem.productId}::${reqItem.variantId || ""}`;
+          requestedCounts.set(key, (requestedCounts.get(key) || 0) + qty);
+          productQuantities.set(reqItem.productId, (productQuantities.get(reqItem.productId) || 0) + qty);
+          if (reqItem.variantId) {
+            variantQuantities.set(reqItem.variantId, (variantQuantities.get(reqItem.variantId) || 0) + qty);
+          }
+        }
+        const resolvedItems = [];
+        const workingProducts = /* @__PURE__ */ new Map();
+        for (const [id2, dto] of productMap.entries()) {
+          workingProducts.set(id2, {
+            ...dto,
+            variants: dto.variants.map((v) => ({ ...v }))
+          });
+        }
+        for (const reqItem of normalizedPayload.items) {
+          const prod = workingProducts.get(reqItem.productId);
+          if (!prod || prod.status !== "active") {
+            throw new AppError(400, "One or more products are unavailable.");
+          }
+          const qty = Math.floor(Number(reqItem.quantity) || 0);
+          if (prod.variants.length > 0 && !reqItem.variantId) {
+            throw new AppError(400, `Choose an option for "${prod.title}" before checkout.`);
+          }
+          const variant = reqItem.variantId ? prod.variants.find((v) => v.id === reqItem.variantId) : void 0;
+          if (reqItem.variantId && !variant) {
+            throw new AppError(400, `Selected variant is no longer available for "${prod.title}".`);
+          }
+          const availableStock = variant ? variant.stock : prod.stock;
+          if (availableStock < qty) {
+            throw new AppError(
+              409,
+              `Insufficient stock for "${prod.title}"${variant ? ` (${variant.name})` : ""}. Available: ${availableStock}.`
+            );
+          }
+          const unitPrice = roundMoney(variant ? variant.price : prod.basePrice);
+          resolvedItems.push({
+            productId: prod.id,
+            variantId: variant?.id,
+            variantName: variant?.name,
+            title: prod.title,
+            sku: variant ? variant.sku : prod.sku,
+            price: unitPrice,
+            quantity: qty,
+            image: getVariantImageSource(prod, variant)
+          });
+          if (variant) {
+            variant.stock -= qty;
+            prod.stock = computeTotalStock(prod.stock, prod.variants);
+          } else {
+            prod.stock -= qty;
+          }
+          prod.salesCount += qty;
+        }
+        let couponDto = null;
+        let claimedCouponId;
+        const preTotals = calculateCartTotals(
+          normalizedPayload.items,
+          Array.from(productMap.values()),
+          settings,
+          "STANDARD",
+          null
+        );
+        if (normalizedPayload.couponCode?.trim()) {
+          const codeUpper = normalizedPayload.couponCode.trim().toUpperCase();
+          const couponRow = await tx.coupon.findUnique({ where: { code: codeUpper } });
+          if (!couponRow) {
+            throw new AppError(400, "Promo code not recognized.");
+          }
+          const candidate = mapCouponToDto(couponRow);
+          const check = validateCouponForSubtotal(candidate, preTotals.subtotal);
+          if (!check.valid) {
+            throw new AppError(400, check.error || "Promo code cannot be applied.");
+          }
+          const claimed = await tx.coupon.updateMany({
+            where: {
+              id: couponRow.id,
+              active: true,
+              usageCount: { lt: couponRow.usageLimit }
+            },
+            data: { usageCount: { increment: 1 } }
+          });
+          if (claimed.count === 0) {
+            throw new AppError(409, "This promo code has reached its usage limit.");
+          }
+          couponDto = candidate;
+          claimedCouponId = couponRow.id;
+        }
+        const totals = calculateCartTotals(
+          normalizedPayload.items,
+          Array.from(productMap.values()),
+          settings,
+          "STANDARD",
+          couponDto
+        );
+        const rules = normalizeTagRules(settings.tagRules);
+        for (const [variantId, quantity] of variantQuantities) {
+          const updated = await tx.productVariant.updateMany({
+            where: { id: variantId, stock: { gte: quantity } },
+            data: { stock: { decrement: quantity } }
+          });
+          if (updated.count !== 1) {
+            throw new AppError(409, "Stock changed while checkout was being placed. Please refresh your bag.");
+          }
+        }
+        for (const updatedProd of workingProducts.values()) {
+          const orig = productMap.get(updatedProd.id);
+          if (orig.salesCount === updatedProd.salesCount && orig.stock === updatedProd.stock) {
+            continue;
+          }
+          const quantity = productQuantities.get(updatedProd.id) ?? 0;
+          const stockResult = await tx.product.updateMany({
+            where: { id: updatedProd.id, stock: { gte: quantity } },
+            data: {
+              stock: { decrement: quantity },
+              salesCount: { increment: quantity }
+            }
+          });
+          if (stockResult.count !== 1) {
+            throw new AppError(409, `Insufficient stock for "${updatedProd.title}". Please refresh your bag.`);
+          }
+          const nextBadge = resolveProductBadge(
+            {
+              badge: updatedProd.badge,
+              badgeMode: updatedProd.badgeMode,
+              salesCount: updatedProd.salesCount
+            },
+            rules
+          );
+          await tx.product.update({
+            where: { id: updatedProd.id },
+            data: {
+              badge: nextBadge ?? null,
+              badgeMode: updatedProd.badgeMode === "manual" ? "MANUAL" : updatedProd.badgeMode === "none" ? "NONE" : "AUTO",
+              featured: Boolean(nextBadge)
+            }
+          });
+        }
+        if (authUser && normalizedPhone && !authUser.phone) {
+          await tx.user.update({
+            where: { id: authUser.uid },
+            data: { phone: normalizedPayload.shippingAddress.phone.trim() }
+          });
+        }
+        const initialPaymentStatus = normalizedPayload.paymentMethod === "ONLINE" ? "PENDING_VERIFICATION" : "UNPAID";
+        const created = await tx.order.create({
+          data: {
+            orderNumber: createOrderNumber(),
+            idempotencyKey,
+            userId: authUser?.uid ?? null,
+            customerEmail: cleanEmail,
+            customerName: cleanName,
+            customerPhone: normalizedPhone,
+            subtotal: roundMoney(totals.subtotal),
+            discount: roundMoney(totals.discountAmount),
+            deliveryCharge: roundMoney(totals.shippingAmount),
+            taxAmount: roundMoney(totals.taxAmount),
+            total: roundMoney(totals.total),
+            refundedAmount: 0,
+            paymentMethod: normalizedPayload.paymentMethod,
+            paymentStatus: initialPaymentStatus,
+            orderStatus: "PENDING",
+            couponId: claimedCouponId ?? null,
+            couponCode: couponDto?.code ?? null,
+            shippingAddressSnapshot: {
+              ...normalizedPayload.shippingAddress,
+              country: FIXED_CHECKOUT_COUNTRY
+            },
+            items: {
+              create: resolvedItems.map((it) => ({
+                productId: it.productId,
+                variantId: it.variantId ?? null,
+                variantName: it.variantName ?? null,
+                productName: it.title,
+                productSku: it.sku,
+                productImage: it.image,
+                unitPrice: roundMoney(it.price),
+                quantity: it.quantity,
+                lineTotal: roundMoney(it.price * it.quantity)
+              }))
+            },
+            payments: {
+              create: {
+                method: normalizedPayload.paymentMethod,
+                provider: normalizedPayload.paymentMethod === "COD" ? "COD" : "BKASH_SEND_MONEY",
+                senderPhone: bkashNum ?? null,
+                transactionId: bkashTrx ?? null,
+                amount: roundMoney(totals.total),
+                status: initialPaymentStatus
+              }
+            },
+            statusHistory: {
+              create: {
+                nextFulfillmentStatus: "PENDING",
+                nextPaymentStatus: initialPaymentStatus,
+                note: "Order created at checkout."
+              }
+            },
+            ...couponDto && claimedCouponId ? {
+              couponRedemption: {
+                create: {
+                  couponId: claimedCouponId,
+                  code: couponDto.code,
+                  discount: roundMoney(totals.discountAmount)
+                }
+              }
+            } : {}
+          },
+          include: {
+            items: true,
+            payments: { orderBy: { createdAt: "desc" } }
+          }
+        });
+        return { order: mapOrderToDto(created), idempotentReplay: false };
+      }, { isolationLevel: "ReadCommitted", maxWait: 5e3, timeout: 15e3 });
+    } catch (error) {
+      if (idempotencyKey && typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+        const replay = await this.prisma.order.findUnique({
           where: { idempotencyKey },
           include: { items: true, payments: { orderBy: { createdAt: "desc" } } }
         });
-        if (existing) {
-          return { order: mapOrderToDto(existing), idempotentReplay: true };
-        }
+        if (replay) return { order: mapOrderToDto(replay), idempotentReplay: true };
       }
-      if (normalizedPayload.paymentMethod === "ONLINE" && bkashTrx) {
-        const duplicateTrx = await tx.payment.findFirst({
-          where: {
-            transactionId: bkashTrx,
-            status: { in: ["PENDING_VERIFICATION", "PAID"] }
-          },
-          select: { id: true }
-        });
-        if (duplicateTrx) {
-          throw new AppError(
-            409,
-            "This bKash Transaction ID has already been used on another order.",
-            { bkashTransactionId: "Transaction ID already submitted." }
-          );
-        }
-      }
-      const settings = await this.loadSettingsFromDb(tx);
-      const uniqueProductIds = Array.from(
-        new Set(normalizedPayload.items.map((item) => item.productId).filter(Boolean))
-      );
-      if (uniqueProductIds.length === 0) {
-        throw new AppError(400, "Cart cannot be empty.");
-      }
-      if (typeof tx.$queryRawUnsafe === "function") {
-        const placeholders = uniqueProductIds.map(() => "?").join(", ");
-        await tx.$queryRawUnsafe(
-          `SELECT id FROM Product WHERE id IN (${placeholders}) FOR UPDATE`,
-          ...uniqueProductIds
-        );
-      }
-      const productRows = await tx.product.findMany({
-        where: { id: { in: uniqueProductIds } }
-      });
-      const productMap = new Map(productRows.map((p) => [p.id, mapProductToDto(p)]));
-      const requestedCounts = /* @__PURE__ */ new Map();
-      for (const reqItem of normalizedPayload.items) {
-        const qty = Math.floor(Number(reqItem.quantity) || 0);
-        if (qty <= 0) {
-          throw new AppError(400, "Item quantity must be at least 1.");
-        }
-        const key = `${reqItem.productId}::${reqItem.variantId || ""}`;
-        requestedCounts.set(key, (requestedCounts.get(key) || 0) + qty);
-      }
-      const resolvedItems = [];
-      const workingProducts = /* @__PURE__ */ new Map();
-      for (const [id, dto] of productMap.entries()) {
-        workingProducts.set(id, {
-          ...dto,
-          variants: dto.variants.map((v) => ({ ...v }))
-        });
-      }
-      for (const reqItem of normalizedPayload.items) {
-        const prod = workingProducts.get(reqItem.productId);
-        if (!prod || prod.status !== "active") {
-          throw new AppError(400, "One or more products are unavailable.");
-        }
-        const qty = Math.floor(Number(reqItem.quantity) || 0);
-        const variant = reqItem.variantId ? prod.variants.find((v) => v.id === reqItem.variantId) : void 0;
-        if (reqItem.variantId && !variant) {
-          throw new AppError(400, `Selected variant is no longer available for "${prod.title}".`);
-        }
-        const availableStock = variant ? variant.stock : prod.stock;
-        if (availableStock < qty) {
-          throw new AppError(
-            409,
-            `Insufficient stock for "${prod.title}"${variant ? ` (${variant.name})` : ""}. Available: ${availableStock}.`
-          );
-        }
-        const unitPrice = roundMoney(variant ? variant.price : prod.basePrice);
-        resolvedItems.push({
-          productId: prod.id,
-          variantId: variant?.id,
-          variantName: variant?.name,
-          title: prod.title,
-          sku: variant ? variant.sku : prod.sku,
-          price: unitPrice,
-          quantity: qty,
-          image: getVariantImageSource(prod, variant)
-        });
-        if (variant) {
-          variant.stock -= qty;
-          prod.stock = computeTotalStock(prod.stock, prod.variants);
-        } else {
-          prod.stock -= qty;
-        }
-        prod.salesCount += qty;
-      }
-      let couponDto = null;
-      const preTotals = calculateCartTotals(
-        normalizedPayload.items,
-        Array.from(productMap.values()),
-        settings,
-        "STANDARD",
-        null
-      );
-      if (normalizedPayload.couponCode?.trim()) {
-        const codeUpper = normalizedPayload.couponCode.trim().toUpperCase();
-        const couponRow = await tx.coupon.findUnique({ where: { code: codeUpper } });
-        if (!couponRow) {
-          throw new AppError(400, "Promo code not recognized.");
-        }
-        const candidate = mapCouponToDto(couponRow);
-        const check = validateCouponForSubtotal(candidate, preTotals.subtotal);
-        if (!check.valid) {
-          throw new AppError(400, check.error || "Promo code cannot be applied.");
-        }
-        const claimed = await tx.coupon.updateMany({
-          where: {
-            id: couponRow.id,
-            active: true,
-            usageCount: { lt: couponRow.usageLimit }
-          },
-          data: { usageCount: { increment: 1 } }
-        });
-        if (claimed.count === 0) {
-          throw new AppError(409, "This promo code has reached its usage limit.");
-        }
-        couponDto = candidate;
-      }
-      const totals = calculateCartTotals(
-        normalizedPayload.items,
-        Array.from(productMap.values()),
-        settings,
-        "STANDARD",
-        couponDto
-      );
-      const rules = normalizeTagRules(settings.tagRules);
-      for (const updatedProd of workingProducts.values()) {
-        const orig = productMap.get(updatedProd.id);
-        if (orig.salesCount === updatedProd.salesCount && orig.stock === updatedProd.stock) {
-          continue;
-        }
-        const origRow = productRows.find((r) => r.id === updatedProd.id);
-        const specs = parseProductSpecs(origRow.specifications);
-        const nextBadge = resolveProductBadge(
-          {
-            badge: updatedProd.badge,
-            badgeMode: updatedProd.badgeMode,
-            salesCount: updatedProd.salesCount
-          },
-          rules
-        );
-        await tx.product.update({
-          where: { id: updatedProd.id },
-          data: {
-            stock: updatedProd.stock,
-            salesCount: updatedProd.salesCount,
-            specifications: {
-              ...specs,
-              variants: updatedProd.variants,
-              badge: nextBadge
-            }
-          }
-        });
-      }
-      if (authUser && normalizedPhone && !authUser.phone) {
-        await tx.user.update({
-          where: { id: authUser.uid },
-          data: { phone: normalizedPayload.shippingAddress.phone.trim() }
-        });
-      }
-      const initialPaymentStatus = normalizedPayload.paymentMethod === "ONLINE" ? "PENDING_VERIFICATION" : "UNPAID";
-      const created = await tx.order.create({
-        data: {
-          orderNumber: createOrderNumber(),
-          idempotencyKey,
-          userId: authUser?.uid ?? null,
-          customerEmail: cleanEmail,
-          customerName: cleanName,
-          customerPhone: normalizedPhone,
-          subtotal: roundMoney(totals.subtotal),
-          discount: roundMoney(totals.discountAmount),
-          deliveryCharge: roundMoney(totals.shippingAmount),
-          taxAmount: roundMoney(totals.taxAmount),
-          total: roundMoney(totals.total),
-          refundedAmount: 0,
-          paymentMethod: normalizedPayload.paymentMethod,
-          paymentStatus: initialPaymentStatus,
-          orderStatus: "PENDING",
-          bkashNumber: bkashNum ?? null,
-          transactionId: bkashTrx ?? null,
-          couponCode: couponDto?.code ?? null,
-          shippingAddressSnapshot: {
-            ...normalizedPayload.shippingAddress,
-            country: FIXED_CHECKOUT_COUNTRY
-          },
-          items: {
-            create: resolvedItems.map((it) => ({
-              productId: it.productId,
-              variantId: it.variantId ?? null,
-              variantName: it.variantName ?? null,
-              productName: it.title,
-              productSku: it.sku,
-              productImage: it.image,
-              unitPrice: roundMoney(it.price),
-              quantity: it.quantity,
-              lineTotal: roundMoney(it.price * it.quantity)
-            }))
-          },
-          payments: {
-            create: {
-              method: normalizedPayload.paymentMethod,
-              senderPhone: bkashNum ?? null,
-              transactionId: bkashTrx ?? null,
-              amount: roundMoney(totals.total),
-              status: initialPaymentStatus
-            }
-          }
-        },
-        include: {
-          items: true,
-          payments: { orderBy: { createdAt: "desc" } }
-        }
-      });
-      return { order: mapOrderToDto(created), idempotentReplay: false };
-    });
+      throw error;
+    }
   }
   async trackOrdersByPhone(input) {
     const cleanPhone = normalizePhoneNumber(String(input.phone || ""));
-    if (cleanPhone.length < 6) {
-      throw new AppError(400, "Enter a valid phone number used when ordering.");
+    if (!isValidBangladeshPhoneNumber(input.phone)) {
+      throw new AppError(400, "Enter a valid Bangladesh mobile number used when ordering.");
     }
-    if (!verifyOrderTrackingOtp(String(input.otp || ""))) {
-      throw new AppError(401, "Invalid OTP. Please enter 111 to verify and track your orders.");
+    if (!verifyOrderTrackingOtp(String(input.otp || ""), process.env.ORDER_TRACKING_OTP?.trim() || void 0)) {
+      throw new AppError(401, "Invalid verification code. Please check the code and try again.");
     }
     const candidates = await this.prisma.order.findMany({
+      where: { customerPhone: cleanPhone },
       include: { items: true, payments: { orderBy: { createdAt: "desc" } } },
       orderBy: { createdAt: "desc" }
     });
@@ -1665,7 +1607,7 @@ var StoreRepository = class {
       }
       throw new AppError(403, "You do not have permission to view this order.");
     }
-    if (input.phone && input.otp && verifyOrderTrackingOtp(input.otp) && phoneNumbersMatch(dto.shippingAddress.phone, input.phone)) {
+    if (input.phone && input.otp && isValidBangladeshPhoneNumber(input.phone) && verifyOrderTrackingOtp(input.otp, process.env.ORDER_TRACKING_OTP?.trim() || void 0) && phoneNumbersMatch(dto.shippingAddress.phone, input.phone)) {
       return dto;
     }
     throw new AppError(
@@ -1745,9 +1687,9 @@ var StoreRepository = class {
       if (list.length >= 4) break;
       if (typeof rawItem === "string") {
         const clean = rawItem.trim();
-        if (isSafeReviewImageSource(clean)) {
+        if (clean.startsWith("https://") && isSafeReviewImageSource(clean)) {
           list.push({
-            id: `med-${crypto3.randomBytes(4).toString("hex")}`,
+            id: `med-${crypto2.randomBytes(4).toString("hex")}`,
             type: "image",
             url: clean
           });
@@ -1758,10 +1700,10 @@ var StoreRepository = class {
         const candidate = rawItem;
         const cleanUrl = typeof candidate.url === "string" ? candidate.url.trim() : "";
         const type = candidate.type === "video" ? "video" : "image";
-        const valid = type === "video" ? isSafeReviewVideoSource(cleanUrl) : isSafeReviewImageSource(cleanUrl);
+        const valid = cleanUrl.startsWith("https://") && (type === "video" ? isSafeReviewVideoSource(cleanUrl) : isSafeReviewImageSource(cleanUrl));
         if (valid) {
           list.push({
-            id: typeof candidate.id === "string" && candidate.id.trim() ? candidate.id.trim().slice(0, 48) : `med-${crypto3.randomBytes(4).toString("hex")}`,
+            id: typeof candidate.id === "string" && candidate.id.trim() ? candidate.id.trim().slice(0, 48) : `med-${crypto2.randomBytes(4).toString("hex")}`,
             type,
             url: cleanUrl
           });
@@ -1803,11 +1745,19 @@ var StoreRepository = class {
           authorName: (input.authorName || user.displayName || "Verified Buyer").trim().slice(0, 120),
           rating: ratingNum,
           comment,
-          media: sanitizedMedia,
+          media: {
+            create: sanitizedMedia.map((item, sortOrder) => ({
+              type: item.type === "video" ? "VIDEO" : "IMAGE",
+              url: item.url,
+              publicId: getCloudinaryPublicIdFromUrl(item.url) ?? null,
+              sortOrder
+            }))
+          },
           verifiedPurchase: true,
-          featuredOnHome: sanitizedMedia.length > 0,
-          status: "APPROVED"
-        }
+          featuredOnHome: false,
+          status: "PENDING"
+        },
+        include: { media: { orderBy: { sortOrder: "asc" } } }
       });
       await this.recomputeProductRatingTx(tx, productId);
       return reviewRow;
@@ -1816,10 +1766,14 @@ var StoreRepository = class {
   }
   async getAdminOverview() {
     const [products, categories, orders, users, coupons, reviews, settings] = await Promise.all([
-      this.prisma.product.findMany({ orderBy: { createdAt: "desc" } }),
+      this.prisma.product.findMany({ orderBy: { createdAt: "desc" }, include: PRODUCT_RELATIONS }),
       this.prisma.category.findMany({ orderBy: { sortOrder: "asc" } }),
       this.prisma.order.findMany({
-        include: { items: true, payments: { orderBy: { createdAt: "desc" } } },
+        include: {
+          items: true,
+          payments: { orderBy: { createdAt: "desc" } },
+          statusHistory: { orderBy: { createdAt: "asc" } }
+        },
         orderBy: { createdAt: "desc" }
       }),
       this.prisma.user.findMany({
@@ -1827,7 +1781,10 @@ var StoreRepository = class {
         orderBy: { createdAt: "desc" }
       }),
       this.prisma.coupon.findMany({ orderBy: { createdAt: "desc" } }),
-      this.prisma.review.findMany({ orderBy: { createdAt: "desc" } }),
+      this.prisma.review.findMany({
+        orderBy: { createdAt: "desc" },
+        include: { media: { orderBy: { sortOrder: "asc" } } }
+      }),
       this.loadSettingsFromDb()
     ]);
     const mappedOrders = orders.map(mapOrderToDto);
@@ -1879,7 +1836,7 @@ var StoreRepository = class {
   }
   normalizeImageList(rawImages) {
     if (!Array.isArray(rawImages)) return [];
-    return rawImages.filter((u) => typeof u === "string" && isSafeProductImageSource(u)).map((u) => u.trim());
+    return rawImages.filter((u) => typeof u === "string" && isSafeProductImageSource(u)).map((u) => u.trim()).filter(isPersistableProductMediaUrl).filter((url, index, urls) => urls.indexOf(url) === index);
   }
   normalizeImageNames(rawNames, validImages) {
     const out = {};
@@ -1896,7 +1853,7 @@ var StoreRepository = class {
     if (!Array.isArray(rawVariants)) return [];
     return rawVariants.map((v, idx) => {
       const item = v;
-      const imageUrl = typeof item.imageUrl === "string" && isSafeProductImageSource(item.imageUrl) ? item.imageUrl.trim() : void 0;
+      const imageUrl = typeof item.imageUrl === "string" && isSafeProductImageSource(item.imageUrl) && isPersistableProductMediaUrl(item.imageUrl.trim()) ? item.imageUrl.trim() : void 0;
       return {
         id: String(item.id || `var-${Date.now()}-${idx}`),
         name: String(item.name || "Standard Option"),
@@ -1909,7 +1866,7 @@ var StoreRepository = class {
       };
     });
   }
-  async createProduct(input) {
+  async createProduct(input, actorUserId) {
     const title = String(input.title || "").trim();
     const sku = String(input.sku || "").trim();
     const categoryId = String(input.categoryId || "").trim();
@@ -1936,41 +1893,43 @@ var StoreRepository = class {
     if (!candidateSlug) candidateSlug = `product-${Date.now()}`;
     const existingSlug = await this.prisma.product.findUnique({ where: { slug: candidateSlug } });
     if (existingSlug) {
-      candidateSlug = `${candidateSlug}-${crypto3.randomBytes(2).toString("hex")}`;
+      candidateSlug = `${candidateSlug}-${crypto2.randomBytes(2).toString("hex")}`;
     }
-    const created = await this.prisma.product.create({
-      data: {
-        name: title.slice(0, 200),
-        slug: candidateSlug.slice(0, 200),
-        description: String(input.description || ""),
-        shortDescription: String(input.description || "").slice(0, 480) || null,
-        price: roundMoney(Number(input.basePrice || 0)),
-        compareAtPrice: input.compareAtPrice !== void 0 && input.compareAtPrice !== null && input.compareAtPrice !== "" ? roundMoney(Number(input.compareAtPrice)) : null,
-        costPerItem: roundMoney(Number(input.costPerItem || 0)),
-        categoryId,
-        images: finalImages,
-        imageMetadata: { imageNames },
-        stock: totalStock,
-        sku: sku.slice(0, 100),
-        status: input.status === "draft" ? "DRAFT" : "ACTIVE",
-        featured: Boolean(badge),
-        specifications: {
-          specs: Array.isArray(input.specs) ? input.specs.map((s) => String(s)) : [],
-          dimensions: String(input.dimensions || "Standard Studio Size"),
-          tags,
-          variants,
-          badge,
-          badgeMode
-        },
-        rating: 5,
-        reviewCount: 0,
-        salesCount: 0
-      }
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.product.create({
+        data: {
+          name: title.slice(0, 200),
+          slug: candidateSlug.slice(0, 200),
+          description: String(input.description || ""),
+          shortDescription: String(input.description || "").slice(0, 480) || null,
+          price: roundMoney(Number(input.basePrice || 0)),
+          compareAtPrice: input.compareAtPrice !== void 0 && input.compareAtPrice !== null && input.compareAtPrice !== "" ? roundMoney(Number(input.compareAtPrice)) : null,
+          costPerItem: roundMoney(Number(input.costPerItem || 0)),
+          categoryId,
+          stock: totalStock,
+          sku: sku.slice(0, 100),
+          status: input.status === "draft" ? "DRAFT" : "ACTIVE",
+          featured: Boolean(badge),
+          dimensions: String(input.dimensions || "Standard Studio Size").slice(0, 255),
+          specifications: Array.isArray(input.specs) ? input.specs.map((s) => String(s)) : [],
+          badge: badge ?? null,
+          badgeMode: badgeMode === "manual" ? "MANUAL" : badgeMode === "none" ? "NONE" : "AUTO",
+          rating: 0,
+          reviewCount: 0,
+          salesCount: 0
+        }
+      });
+      await this.persistProductRelationsTx(tx, row.id, finalImages, imageNames, variants, tags);
+      await this.recordAdminMutationTx(tx, actorUserId, "PRODUCT_CREATED", "product", row.id, {
+        title: row.name,
+        sku: row.sku
+      });
+      return tx.product.findUniqueOrThrow({ where: { id: row.id }, include: PRODUCT_RELATIONS });
     });
     return mapProductToDto(created);
   }
-  async updateProduct(id, input) {
-    const existing = await this.prisma.product.findUnique({ where: { id } });
+  async updateProduct(id2, input, actorUserId) {
+    const existing = await this.prisma.product.findUnique({ where: { id: id2 }, include: PRODUCT_RELATIONS });
     if (!existing) {
       throw new AppError(404, "Product not found.");
     }
@@ -1992,42 +1951,42 @@ var StoreRepository = class {
       settings
     );
     const nextSlug = input.slug !== void 0 ? slugify(String(input.slug)) : existingDto.slug;
-    const updated = await this.prisma.product.update({
-      where: { id },
-      data: {
-        name: input.title !== void 0 ? String(input.title).trim().slice(0, 200) : existing.name,
-        slug: nextSlug || existing.slug,
-        description: input.description !== void 0 ? String(input.description) : existing.description,
-        shortDescription: input.description !== void 0 ? String(input.description).slice(0, 480) || null : existing.shortDescription,
-        price: input.basePrice !== void 0 ? roundMoney(Number(input.basePrice)) : decimalToNumber(existing.price),
-        compareAtPrice: input.compareAtPrice === null || input.compareAtPrice === "" ? null : input.compareAtPrice !== void 0 ? roundMoney(Number(input.compareAtPrice)) : existing.compareAtPrice,
-        costPerItem: input.costPerItem !== void 0 ? roundMoney(Number(input.costPerItem)) : decimalToNumber(existing.costPerItem),
-        categoryId: input.categoryId !== void 0 ? String(input.categoryId) : existing.categoryId,
-        images: finalImages,
-        imageMetadata: { imageNames: nextImageNames },
-        stock: totalStock,
-        sku: input.sku !== void 0 ? String(input.sku).trim().slice(0, 100) : existing.sku,
-        status: input.status === "draft" ? "DRAFT" : input.status === "active" ? "ACTIVE" : existing.status,
-        featured: Boolean(resolvedBadge),
-        specifications: {
-          specs: input.specs !== void 0 && Array.isArray(input.specs) ? input.specs.map((s) => String(s)) : existingDto.specs,
-          dimensions: input.dimensions !== void 0 ? String(input.dimensions) : existingDto.dimensions,
-          tags: nextTags,
-          variants: nextVariants,
-          badge: resolvedBadge,
-          badgeMode: nextBadgeMode
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.product.update({
+        where: { id: id2 },
+        data: {
+          name: input.title !== void 0 ? String(input.title).trim().slice(0, 200) : existing.name,
+          slug: nextSlug || existing.slug,
+          description: input.description !== void 0 ? String(input.description) : existing.description,
+          shortDescription: input.description !== void 0 ? String(input.description).slice(0, 480) || null : existing.shortDescription,
+          price: input.basePrice !== void 0 ? roundMoney(Number(input.basePrice)) : decimalToNumber(existing.price),
+          compareAtPrice: input.compareAtPrice === null || input.compareAtPrice === "" ? null : input.compareAtPrice !== void 0 ? roundMoney(Number(input.compareAtPrice)) : existing.compareAtPrice,
+          costPerItem: input.costPerItem !== void 0 ? roundMoney(Number(input.costPerItem)) : decimalToNumber(existing.costPerItem),
+          categoryId: input.categoryId !== void 0 ? String(input.categoryId) : existing.categoryId,
+          stock: totalStock,
+          sku: input.sku !== void 0 ? String(input.sku).trim().slice(0, 100) : existing.sku,
+          status: input.status === "draft" ? "DRAFT" : input.status === "active" ? "ACTIVE" : existing.status,
+          featured: Boolean(resolvedBadge),
+          specifications: input.specs !== void 0 && Array.isArray(input.specs) ? input.specs.map((s) => String(s)) : existingDto.specs,
+          dimensions: input.dimensions !== void 0 ? String(input.dimensions).slice(0, 255) : existing.dimensions,
+          badge: resolvedBadge ?? null,
+          badgeMode: nextBadgeMode === "manual" ? "MANUAL" : nextBadgeMode === "none" ? "NONE" : "AUTO"
         }
-      }
+      });
+      await this.persistProductRelationsTx(tx, id2, finalImages, nextImageNames, nextVariants, nextTags);
+      await this.recordAdminMutationTx(tx, actorUserId, "PRODUCT_UPDATED", "product", id2, {
+        fields: Object.keys(input)
+      });
+      return tx.product.findUniqueOrThrow({ where: { id: id2 }, include: PRODUCT_RELATIONS });
     });
     return mapProductToDto(updated);
   }
-  async updateProductStock(id, input) {
-    const existing = await this.prisma.product.findUnique({ where: { id } });
+  async updateProductStock(id2, input, actorUserId) {
+    const existing = await this.prisma.product.findUnique({ where: { id: id2 }, include: PRODUCT_RELATIONS });
     if (!existing) {
       throw new AppError(404, "Product not found.");
     }
     const dto = mapProductToDto(existing);
-    const specs = parseProductSpecs(existing.specifications);
     const variants = dto.variants.map((v) => ({ ...v }));
     if (typeof input.variantId === "string" && variants.length > 0) {
       const idx = variants.findIndex((v) => v.id === input.variantId);
@@ -2055,68 +2014,79 @@ var StoreRepository = class {
       Math.max(0, Math.floor(Number(input.stock ?? dto.stock))),
       variants
     );
-    const updated = await this.prisma.product.update({
-      where: { id },
-      data: {
-        stock: finalStock,
-        specifications: {
-          ...specs,
-          variants
-        }
+    const updated = await this.prisma.$transaction(async (tx) => {
+      for (const variant of variants) {
+        await tx.productVariant.update({ where: { id: variant.id }, data: { stock: variant.stock } });
       }
+      await tx.product.update({ where: { id: id2 }, data: { stock: finalStock } });
+      await this.recordAdminMutationTx(tx, actorUserId, "PRODUCT_STOCK_UPDATED", "product", id2, {
+        stock: finalStock,
+        variantId: input.variantId ?? null
+      });
+      return tx.product.findUniqueOrThrow({ where: { id: id2 }, include: PRODUCT_RELATIONS });
     });
     return mapProductToDto(updated);
   }
-  async deleteProduct(id) {
-    const existing = await this.prisma.product.findUnique({ where: { id }, select: { id: true } });
+  async deleteProduct(id2, actorUserId) {
+    const existing = await this.prisma.product.findUnique({ where: { id: id2 }, select: { id: true } });
     if (!existing) {
       throw new AppError(404, "Product not found.");
     }
-    await this.prisma.product.delete({ where: { id } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.product.delete({ where: { id: id2 } });
+      await this.recordAdminMutationTx(tx, actorUserId, "PRODUCT_DELETED", "product", id2);
+    });
   }
-  async bulkUpdateProducts(input) {
+  async bulkUpdateProducts(input, actorUserId) {
     const ids = Array.isArray(input.ids) ? input.ids.map(String) : [];
     const action = String(input.action || "");
     if (ids.length === 0) return;
     if (action === "delete") {
-      await this.prisma.product.deleteMany({ where: { id: { in: ids } } });
+      await this.prisma.$transaction(async (tx) => {
+        const deleted = await tx.product.deleteMany({ where: { id: { in: ids } } });
+        await this.recordAdminMutationTx(tx, actorUserId, "PRODUCTS_BULK_DELETED", "product", void 0, {
+          ids,
+          deletedCount: deleted.count
+        });
+      });
       return;
     }
     const settings = await this.loadSettingsFromDb();
     const cleanTag = typeof input.tag === "string" ? input.tag.trim().slice(0, 40) : "";
     await this.prisma.$transaction(async (tx) => {
-      const targets = await tx.product.findMany({ where: { id: { in: ids } } });
+      const targets = await tx.product.findMany({ where: { id: { in: ids } }, include: PRODUCT_RELATIONS });
       for (const row of targets) {
-        const specs = parseProductSpecs(row.specifications);
+        const product = mapProductToDto(row);
         let nextStatus = row.status;
-        let nextSpecs = { ...specs };
+        let nextBadge = row.badge ?? void 0;
+        let nextBadgeMode = row.badgeMode.toLowerCase();
+        let nextTags = [...product.tags];
         if (action === "active") nextStatus = "ACTIVE";
         else if (action === "draft") nextStatus = "DRAFT";
         else if (action === "badge-auto") {
-          nextSpecs.badgeMode = "auto";
-          nextSpecs.badge = resolveProductBadge(
-            { badge: specs.badge, badgeMode: "auto", salesCount: row.salesCount },
+          nextBadgeMode = "auto";
+          nextBadge = resolveProductBadge(
+            { badge: row.badge ?? void 0, badgeMode: "auto", salesCount: row.salesCount },
             settings
           );
         } else if (action === "badge-trending") {
-          nextSpecs.badgeMode = "manual";
-          nextSpecs.badge = "Trending";
+          nextBadgeMode = "manual";
+          nextBadge = "Trending";
         } else if (action === "badge-viral") {
-          nextSpecs.badgeMode = "manual";
-          nextSpecs.badge = "Viral";
+          nextBadgeMode = "manual";
+          nextBadge = "Viral";
         } else if (action === "badge-limited") {
-          nextSpecs.badgeMode = "manual";
-          nextSpecs.badge = "Limited Run";
+          nextBadgeMode = "manual";
+          nextBadge = "Limited Run";
         } else if (action === "badge-none") {
-          nextSpecs.badgeMode = "none";
-          nextSpecs.badge = void 0;
+          nextBadgeMode = "none";
+          nextBadge = void 0;
         } else if (action === "add-tag" && cleanTag) {
-          const existingTags = nextSpecs.tags ?? [];
-          if (!existingTags.some((t) => t.toLowerCase() === cleanTag.toLowerCase())) {
-            nextSpecs.tags = [...existingTags, cleanTag];
+          if (!nextTags.some((t) => t.toLowerCase() === cleanTag.toLowerCase())) {
+            nextTags = [...nextTags, cleanTag];
           }
         } else if (action === "remove-tag" && cleanTag) {
-          nextSpecs.tags = (nextSpecs.tags ?? []).filter(
+          nextTags = nextTags.filter(
             (t) => t.toLowerCase() !== cleanTag.toLowerCase()
           );
         }
@@ -2124,10 +2094,20 @@ var StoreRepository = class {
           where: { id: row.id },
           data: {
             status: nextStatus,
-            specifications: nextSpecs
+            badge: nextBadge ?? null,
+            badgeMode: nextBadgeMode === "manual" ? "MANUAL" : nextBadgeMode === "none" ? "NONE" : "AUTO",
+            featured: Boolean(nextBadge)
           }
         });
+        if (action === "add-tag" || action === "remove-tag") {
+          await this.persistProductRelationsTx(tx, row.id, product.images, product.imageNames ?? {}, product.variants, nextTags);
+        }
       }
+      await this.recordAdminMutationTx(tx, actorUserId, "PRODUCTS_BULK_UPDATED", "product", void 0, {
+        ids,
+        action,
+        tag: cleanTag || null
+      });
     });
   }
   async renameProductMediaLabel(input) {
@@ -2137,47 +2117,18 @@ var StoreRepository = class {
     if (!cleanUrl || !cleanName) {
       throw new AppError(400, "Current image URL and new name are required.");
     }
+    if (!cleanUrl || !cleanName) throw new AppError(400, "Current image URL and new name are required.");
     await this.prisma.$transaction(async (tx) => {
-      const products = await tx.product.findMany();
-      for (const row of products) {
-        const imgs = Array.isArray(row.images) ? row.images.map(String) : [];
-        const specs = parseProductSpecs(row.specifications);
-        const variants = (specs.variants ?? []).map((v) => ({ ...v }));
-        const hasInImages = imgs.includes(cleanUrl);
-        const hasInVariants = variants.some((v) => v.imageUrl === cleanUrl);
-        if (!hasInImages && !hasInVariants) continue;
-        const updatedImages = imgs.map((u) => u === cleanUrl ? nextUrl : u);
-        const imageNames = { ...parseProductImageNames(row.imageMetadata) ?? {} };
-        if (nextUrl !== cleanUrl) {
-          delete imageNames[cleanUrl];
-        }
-        imageNames[nextUrl] = cleanName;
-        const updatedVariants = variants.map(
-          (v) => v.imageUrl === cleanUrl ? { ...v, imageUrl: nextUrl } : v
-        );
-        await tx.product.update({
-          where: { id: row.id },
-          data: {
-            images: updatedImages,
-            imageMetadata: { imageNames },
-            specifications: {
-              ...specs,
-              variants: updatedVariants
-            }
-          }
-        });
-      }
+      const media = await tx.productMedia.findMany({ where: { url: cleanUrl } });
+      if (media.length === 0) throw new AppError(404, "Product media not found.");
       if (nextUrl !== cleanUrl) {
-        const categories = await tx.category.findMany();
-        for (const cat of categories) {
-          if (cat.image === cleanUrl) {
-            await tx.category.update({
-              where: { id: cat.id },
-              data: { image: nextUrl }
-            });
-          }
-        }
+        await tx.productMedia.updateMany({ where: { url: cleanUrl }, data: { url: nextUrl, publicId: getCloudinaryPublicIdFromUrl(nextUrl) ?? null } });
+        await tx.category.updateMany({ where: { image: cleanUrl }, data: { image: nextUrl } });
       }
+      await tx.productMedia.updateMany({ where: { url: nextUrl }, data: { displayName: cleanName } });
+      await this.recordAdminMutationTx(tx, input.actorUserId, "PRODUCT_MEDIA_RENAMED", "product_media", media[0].id, {
+        displayName: cleanName
+      });
     });
     return {
       oldUrl: cleanUrl,
@@ -2185,7 +2136,28 @@ var StoreRepository = class {
       fileName: cleanName
     };
   }
-  async createCategory(input) {
+  async getProductMediaByUrl(url) {
+    const media = await this.prisma.productMedia.findFirst({ where: { url } });
+    if (!media) throw new AppError(404, "Product media not found.");
+    const [productRefs, reviewRefs, categoryRefs] = await Promise.all([
+      media.publicId ? this.prisma.productMedia.count({ where: { publicId: media.publicId } }) : this.prisma.productMedia.count({ where: { url } }),
+      media.publicId ? this.prisma.reviewMedia.count({ where: { publicId: media.publicId } }) : this.prisma.reviewMedia.count({ where: { url } }),
+      this.prisma.category.count({ where: { image: url } })
+    ]);
+    return {
+      id: media.id,
+      publicId: media.publicId,
+      mediaType: media.mediaType,
+      referenceCount: productRefs + reviewRefs + categoryRefs
+    };
+  }
+  async deleteProductMediaById(id2, actorUserId) {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.productMedia.delete({ where: { id: id2 } });
+      await this.recordAdminMutationTx(tx, actorUserId, "PRODUCT_MEDIA_DELETED", "product_media", id2);
+    });
+  }
+  async createCategory(input, actorUserId) {
     const name = String(input.name || "").trim();
     if (!name) {
       throw new AppError(400, "Category name is required.");
@@ -2193,53 +2165,68 @@ var StoreRepository = class {
     const maxSort = await this.prisma.category.aggregate({ _max: { sortOrder: true } });
     let slug = slugify(String(input.slug || name));
     const dup = await this.prisma.category.findUnique({ where: { slug } });
-    if (dup) slug = `${slug}-${crypto3.randomBytes(2).toString("hex")}`;
-    const coverImage = typeof input.coverImage === "string" && isSafeProductImageSource(input.coverImage) ? input.coverImage.trim() : "/src/assets/images/product_sunset_lamp_1797063300076.jpg";
-    const created = await this.prisma.category.create({
-      data: {
-        name: name.slice(0, 120),
-        slug: slug.slice(0, 160),
-        description: String(input.description || ""),
-        image: coverImage,
-        seoDescription: input.seoDescription ? String(input.seoDescription).slice(0, 512) : null,
-        featured: input.featured ?? true,
-        status: input.featured === false ? "HIDDEN" : "ACTIVE",
-        sortOrder: (maxSort._max.sortOrder ?? 0) + 1
-      }
+    if (dup) slug = `${slug}-${crypto2.randomBytes(2).toString("hex")}`;
+    const coverImage = typeof input.coverImage === "string" && isSafeProductImageSource(input.coverImage) ? input.coverImage.trim() : "/products/product_sunset_lamp_1797063300076.jpg";
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.category.create({
+        data: {
+          name: name.slice(0, 120),
+          slug: slug.slice(0, 160),
+          description: String(input.description || ""),
+          image: coverImage,
+          seoDescription: input.seoDescription ? String(input.seoDescription).slice(0, 512) : null,
+          featured: input.featured ?? true,
+          status: input.featured === false ? "HIDDEN" : "ACTIVE",
+          sortOrder: (maxSort._max.sortOrder ?? 0) + 1
+        }
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, "CATEGORY_CREATED", "category", row.id, {
+        name: row.name,
+        slug: row.slug
+      });
+      return row;
     });
     return mapCategoryToDto(created);
   }
-  async updateCategory(id, input) {
-    const existing = await this.prisma.category.findUnique({ where: { id } });
+  async updateCategory(id2, input, actorUserId) {
+    const existing = await this.prisma.category.findUnique({ where: { id: id2 } });
     if (!existing) {
       throw new AppError(404, "Category not found.");
     }
-    const updated = await this.prisma.category.update({
-      where: { id },
-      data: {
-        name: input.name !== void 0 ? String(input.name).trim().slice(0, 120) : existing.name,
-        slug: input.slug !== void 0 ? slugify(String(input.slug)) : existing.slug,
-        description: input.description !== void 0 ? String(input.description) : existing.description,
-        image: input.coverImage !== void 0 && isSafeProductImageSource(input.coverImage) ? input.coverImage.trim() : existing.image,
-        seoDescription: input.seoDescription !== void 0 ? String(input.seoDescription).slice(0, 512) : existing.seoDescription,
-        featured: input.featured !== void 0 ? Boolean(input.featured) : existing.featured,
-        status: input.featured !== void 0 ? input.featured ? "ACTIVE" : "HIDDEN" : existing.status
-      }
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.category.update({
+        where: { id: id2 },
+        data: {
+          name: input.name !== void 0 ? String(input.name).trim().slice(0, 120) : existing.name,
+          slug: input.slug !== void 0 ? slugify(String(input.slug)) : existing.slug,
+          description: input.description !== void 0 ? String(input.description) : existing.description,
+          image: input.coverImage !== void 0 && isSafeProductImageSource(input.coverImage) ? input.coverImage.trim() : existing.image,
+          seoDescription: input.seoDescription !== void 0 ? String(input.seoDescription).slice(0, 512) : existing.seoDescription,
+          featured: input.featured !== void 0 ? Boolean(input.featured) : existing.featured,
+          status: input.featured !== void 0 ? input.featured ? "ACTIVE" : "HIDDEN" : existing.status
+        }
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, "CATEGORY_UPDATED", "category", id2, {
+        fields: Object.keys(input)
+      });
+      return row;
     });
     return mapCategoryToDto(updated);
   }
-  async deleteCategory(id) {
-    const count = await this.prisma.product.count({ where: { categoryId: id } });
+  async deleteCategory(id2, actorUserId) {
+    const count = await this.prisma.product.count({ where: { categoryId: id2 } });
     if (count > 0) {
       throw new AppError(409, "Move or delete products in this category before deleting it.");
     }
-    const deleted = await this.prisma.category.deleteMany({ where: { id } });
-    if (deleted.count === 0) {
-      throw new AppError(404, "Category not found.");
-    }
+    await this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.category.deleteMany({ where: { id: id2 } });
+      if (deleted.count === 0) throw new AppError(404, "Category not found.");
+      await this.recordAdminMutationTx(tx, actorUserId, "CATEGORY_DELETED", "category", id2);
+    });
   }
   async updateAdminOrder(orderId, adminUserId, input) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe("SELECT id FROM orders WHERE id = ? FOR UPDATE", orderId);
       const order = await tx.order.findUnique({
         where: { id: orderId },
         include: { items: true, payments: { orderBy: { createdAt: "desc" } } }
@@ -2259,21 +2246,32 @@ var StoreRepository = class {
         const rules = normalizeTagRules(settings.tagRules);
         for (const item of order.items) {
           if (!item.productId) continue;
+          await tx.$queryRawUnsafe("SELECT id FROM products WHERE id = ? FOR UPDATE", item.productId);
+          if (item.variantId) {
+            await tx.$queryRawUnsafe("SELECT id FROM product_variants WHERE id = ? FOR UPDATE", item.variantId);
+          }
           const prod = await tx.product.findUnique({ where: { id: item.productId } });
           if (!prod) continue;
-          const specs = parseProductSpecs(prod.specifications);
-          const variants = (specs.variants ?? []).map((v) => ({ ...v }));
           let nextStock = prod.stock;
-          if (item.variantId && variants.length > 0) {
-            const v = variants.find((vr) => vr.id === item.variantId);
-            if (v) v.stock += item.quantity;
-            nextStock = computeTotalStock(prod.stock, variants);
+          if (item.variantId) {
+            const variant = await tx.productVariant.findUnique({ where: { id: item.variantId } });
+            if (variant && variant.productId === prod.id) {
+              await tx.productVariant.update({
+                where: { id: variant.id },
+                data: { stock: { increment: item.quantity } }
+              });
+              const aggregate = await tx.productVariant.aggregate({
+                where: { productId: prod.id },
+                _sum: { stock: true }
+              });
+              nextStock = aggregate._sum.stock ?? 0;
+            }
           } else {
             nextStock += item.quantity;
           }
           const nextSales = Math.max(0, prod.salesCount - item.quantity);
           const nextBadge = resolveProductBadge(
-            { badge: specs.badge, badgeMode: specs.badgeMode, salesCount: nextSales },
+            { badge: prod.badge ?? void 0, badgeMode: prod.badgeMode.toLowerCase(), salesCount: nextSales },
             rules
           );
           await tx.product.update({
@@ -2281,11 +2279,8 @@ var StoreRepository = class {
             data: {
               stock: nextStock,
               salesCount: nextSales,
-              specifications: {
-                ...specs,
-                variants,
-                badge: nextBadge
-              }
+              badge: nextBadge ?? null,
+              featured: Boolean(nextBadge)
             }
           });
         }
@@ -2328,7 +2323,8 @@ var StoreRepository = class {
             status: nextPaymentStatus,
             verifiedBy: markVerified ? adminUserId : latestPayment.verifiedBy,
             verifiedAt: markVerified ? /* @__PURE__ */ new Date() : latestPayment.verifiedAt,
-            notes: input.paymentNotes !== void 0 ? input.paymentNotes.slice(0, 255) : latestPayment.notes
+            transactionId: nextPaymentStatus === "REJECTED" ? null : latestPayment.transactionId,
+            notes: nextPaymentStatus === "REJECTED" && latestPayment.transactionId ? `Rejected TrxID ${latestPayment.transactionId}${input.paymentNotes ? `; ${input.paymentNotes}` : ""}`.slice(0, 255) : input.paymentNotes !== void 0 ? input.paymentNotes.slice(0, 255) : latestPayment.notes
           }
         });
       }
@@ -2341,10 +2337,48 @@ var StoreRepository = class {
           trackingCarrier: input.trackingCarrier !== void 0 ? input.trackingCarrier.trim().slice(0, 100) || null : order.trackingCarrier,
           trackingNumber: input.trackingNumber !== void 0 ? input.trackingNumber.trim().slice(0, 120) || null : order.trackingNumber
         },
-        include: { items: true, payments: { orderBy: { createdAt: "desc" } } }
+        include: {
+          items: true,
+          payments: { orderBy: { createdAt: "desc" } },
+          statusHistory: { orderBy: { createdAt: "asc" } }
+        }
       });
+      const fulfillmentChanged = previousFulfillment !== nextFulfillment;
+      const paymentChanged = order.paymentStatus !== nextPaymentStatus;
+      if (fulfillmentChanged || paymentChanged) {
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId,
+            actorUserId: adminUserId,
+            previousFulfillmentStatus: order.orderStatus,
+            nextFulfillmentStatus: nextFulfillment,
+            previousPaymentStatus: order.paymentStatus,
+            nextPaymentStatus,
+            note: input.paymentNotes?.trim().slice(0, 500) || null
+          }
+        });
+      }
+      if (fulfillmentChanged || paymentChanged || nextRefunded !== decimalToNumber(order.refundedAmount) || input.trackingCarrier !== void 0 || input.trackingNumber !== void 0) {
+        const action = nextPaymentStatus === "PAID" && order.paymentStatus !== "PAID" ? "PAYMENT_VERIFIED" : nextPaymentStatus === "REJECTED" && order.paymentStatus !== "REJECTED" ? "PAYMENT_REJECTED" : nextFulfillment === "CANCELLED" && order.orderStatus !== "CANCELLED" ? "ORDER_CANCELLED" : "ORDER_UPDATED";
+        await tx.auditLog.create({
+          data: {
+            actorUserId: adminUserId,
+            action,
+            entityType: "order",
+            entityId: orderId,
+            metadata: {
+              previousFulfillment,
+              nextFulfillment,
+              previousPayment: order.paymentStatus,
+              nextPayment: nextPaymentStatus,
+              refundedAmount: nextRefunded,
+              transactionId: latestPayment?.transactionId ?? null
+            }
+          }
+        });
+      }
       return mapOrderToDto(updated);
-    });
+    }, { isolationLevel: "ReadCommitted", maxWait: 5e3, timeout: 15e3 });
   }
   async verifyOrRejectPayment(input) {
     return this.updateAdminOrder(input.orderId, input.adminUserId, {
@@ -2352,7 +2386,7 @@ var StoreRepository = class {
       paymentNotes: input.notes
     });
   }
-  async createCoupon(input) {
+  async createCoupon(input, actorUserId) {
     const cleanCode = String(input.code || "").trim().toUpperCase().slice(0, 60);
     if (!cleanCode) {
       throw new AppError(400, "Promo code is required.");
@@ -2361,37 +2395,53 @@ var StoreRepository = class {
     if (existing) {
       throw new AppError(409, "Promo code already exists.");
     }
-    const created = await this.prisma.coupon.create({
-      data: {
-        code: cleanCode,
-        discountType: input.type === "FIXED" ? "FIXED" : "PERCENT",
-        discountValue: roundMoney(Number(input.value || 10)),
-        minimumOrderValue: roundMoney(Math.max(0, Number(input.minOrderValue || 0))),
-        maximumDiscount: input.maximumDiscount !== void 0 && input.maximumDiscount !== null ? roundMoney(Math.max(0, Number(input.maximumDiscount))) : null,
-        usageLimit: Math.max(1, Math.floor(Number(input.usageLimit || 100))),
-        usageCount: 0,
-        expiryDate: input.expiresAt ? new Date(input.expiresAt) : null,
-        active: input.active ?? true
-      }
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.coupon.create({
+        data: {
+          code: cleanCode,
+          discountType: input.type === "FIXED" ? "FIXED" : "PERCENT",
+          discountValue: roundMoney(Number(input.value || 10)),
+          minimumOrderValue: roundMoney(Math.max(0, Number(input.minOrderValue || 0))),
+          maximumDiscount: input.maximumDiscount !== void 0 && input.maximumDiscount !== null ? roundMoney(Math.max(0, Number(input.maximumDiscount))) : null,
+          usageLimit: Math.max(1, Math.floor(Number(input.usageLimit || 100))),
+          usageCount: 0,
+          expiryDate: input.expiresAt ? new Date(input.expiresAt) : null,
+          active: input.active ?? true
+        }
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, "COUPON_CREATED", "coupon", row.id, {
+        code: row.code,
+        type: row.discountType
+      });
+      return row;
     });
     return mapCouponToDto(created);
   }
-  async updateCoupon(id, input) {
-    const existing = await this.prisma.coupon.findUnique({ where: { id } });
+  async updateCoupon(id2, input, actorUserId) {
+    const existing = await this.prisma.coupon.findUnique({ where: { id: id2 } });
     if (!existing) throw new AppError(404, "Promo code not found.");
-    const updated = await this.prisma.coupon.update({
-      where: { id },
-      data: {
-        active: input.active !== void 0 ? Boolean(input.active) : existing.active,
-        usageLimit: input.usageLimit !== void 0 ? Math.max(1, Math.floor(Number(input.usageLimit))) : existing.usageLimit,
-        discountValue: input.value !== void 0 ? roundMoney(Number(input.value)) : decimalToNumber(existing.discountValue)
-      }
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.coupon.update({
+        where: { id: id2 },
+        data: {
+          active: input.active !== void 0 ? Boolean(input.active) : existing.active,
+          usageLimit: input.usageLimit !== void 0 ? Math.max(1, Math.floor(Number(input.usageLimit))) : existing.usageLimit,
+          discountValue: input.value !== void 0 ? roundMoney(Number(input.value)) : decimalToNumber(existing.discountValue)
+        }
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, "COUPON_UPDATED", "coupon", id2, {
+        fields: Object.keys(input)
+      });
+      return row;
     });
     return mapCouponToDto(updated);
   }
-  async deleteCoupon(id) {
-    const deleted = await this.prisma.coupon.deleteMany({ where: { id } });
-    if (deleted.count === 0) throw new AppError(404, "Promo code not found.");
+  async deleteCoupon(id2, actorUserId) {
+    await this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.coupon.deleteMany({ where: { id: id2 } });
+      if (deleted.count === 0) throw new AppError(404, "Promo code not found.");
+      await this.recordAdminMutationTx(tx, actorUserId, "COUPON_DELETED", "coupon", id2);
+    });
   }
   async createAdminReview(adminUser, input) {
     const productId = String(input.productId || "").trim();
@@ -2413,43 +2463,63 @@ var StoreRepository = class {
           authorName: authorName.slice(0, 120),
           rating: ratingNum,
           comment,
-          media: sanitizedMedia,
           featuredOnHome: input.featuredOnHome ?? sanitizedMedia.length > 0,
           verifiedPurchase: input.verifiedPurchase ?? true,
-          status: statusPrisma
-        }
+          status: statusPrisma,
+          media: {
+            create: sanitizedMedia.map((item, sortOrder) => ({
+              type: item.type === "video" ? "VIDEO" : "IMAGE",
+              url: item.url,
+              publicId: getCloudinaryPublicIdFromUrl(item.url) ?? null,
+              sortOrder
+            }))
+          }
+        },
+        include: { media: { orderBy: { sortOrder: "asc" } } }
       });
       await this.recomputeProductRatingTx(tx, productId);
+      await this.recordAdminMutationTx(tx, adminUser.uid, "REVIEW_CREATED", "review", reviewRow.id, {
+        productId,
+        status: statusPrisma,
+        mediaCount: sanitizedMedia.length
+      });
       return reviewRow;
     });
     return mapReviewToDto(created);
   }
-  async updateAdminReview(id, input) {
+  async updateAdminReview(id2, input, actorUserId) {
     const updated = await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.review.findUnique({ where: { id } });
+      const existing = await tx.review.findUnique({ where: { id: id2 } });
       if (!existing) throw new AppError(404, "Review not found.");
       const statusPrisma = input.status === "approved" ? "APPROVED" : input.status === "pending" ? "PENDING" : input.status === "hidden" ? "HIDDEN" : existing.status;
       const row = await tx.review.update({
-        where: { id },
+        where: { id: id2 },
         data: {
           status: statusPrisma,
           featuredOnHome: typeof input.featuredOnHome === "boolean" ? input.featuredOnHome : existing.featuredOnHome
-        }
+        },
+        include: { media: { orderBy: { sortOrder: "asc" } } }
       });
       await this.recomputeProductRatingTx(tx, existing.productId);
+      await this.recordAdminMutationTx(tx, actorUserId, "REVIEW_UPDATED", "review", id2, {
+        fields: Object.keys(input)
+      });
       return row;
     });
     return mapReviewToDto(updated);
   }
-  async deleteAdminReview(id) {
+  async deleteAdminReview(id2, actorUserId) {
     await this.prisma.$transaction(async (tx) => {
-      const existing = await tx.review.findUnique({ where: { id } });
+      const existing = await tx.review.findUnique({ where: { id: id2 } });
       if (!existing) throw new AppError(404, "Review not found.");
-      await tx.review.delete({ where: { id } });
+      await tx.review.delete({ where: { id: id2 } });
       await this.recomputeProductRatingTx(tx, existing.productId);
+      await this.recordAdminMutationTx(tx, actorUserId, "REVIEW_DELETED", "review", id2, {
+        productId: existing.productId
+      });
     });
   }
-  async updateTagRules(input) {
+  async updateTagRules(input, actorUserId) {
     return this.prisma.$transaction(async (tx) => {
       const current = await this.loadSettingsFromDb(tx);
       const nextTagRules = normalizeTagRules(input, current.tagRules);
@@ -2469,10 +2539,13 @@ var StoreRepository = class {
         }
       });
       await this.syncProductBadgesWithRulesTx(tx, nextTagRules);
+      await this.recordAdminMutationTx(tx, actorUserId, "TAG_RULES_CHANGED", "store_settings", STORE_SETTINGS_KEY, {
+        thresholds: nextTagRules
+      });
       return nextSettings;
     });
   }
-  async updateStoreSettings(input) {
+  async updateStoreSettings(input, actorUserId) {
     return this.prisma.$transaction(async (tx) => {
       const current = await this.loadSettingsFromDb(tx);
       const nextSettings = normalizeStoreSettings(
@@ -2494,14 +2567,168 @@ var StoreRepository = class {
         }
       });
       await this.syncProductBadgesWithRulesTx(tx, normalizeTagRules(nextSettings.tagRules));
+      await this.recordAdminMutationTx(tx, actorUserId, "STORE_SETTINGS_UPDATED", "store_settings", STORE_SETTINGS_KEY, {
+        fields: Object.keys(input)
+      });
       return nextSettings;
     });
   }
 };
 
+// server/validation.ts
+import { z } from "zod";
+var id = z.string().trim().min(1).max(191).regex(/^[A-Za-z0-9_-]+$/, "Invalid identifier.");
+var phone = z.string().trim().min(6).max(32).refine(isValidBangladeshPhoneNumber, "Enter a valid Bangladesh mobile number.");
+var email = z.string().trim().email().max(191);
+var mediaUrl = z.string().trim().url().max(512).refine((value) => value.startsWith("https://"), "Media URL must use HTTPS.");
+var productMediaUrl = z.string().trim().max(512).refine(
+  (value) => /^https:\/\//i.test(value) || /^\/products\/[a-z0-9._/-]+$/i.test(value) && !value.includes("..") || /^svg:[a-z0-9-]+$/i.test(value),
+  "Use HTTPS, a public product image path, or a studio graphic token."
+);
+var productVariant = z.object({
+  id: z.string().trim().min(1).max(191).optional(),
+  name: z.string().trim().min(1).max(160),
+  colorOption: z.string().max(100).default("Default"),
+  plugOption: z.string().max(100).default("None"),
+  sku: z.string().trim().min(1).max(100),
+  price: z.coerce.number().finite().nonnegative().max(9999999999),
+  stock: z.coerce.number().int().nonnegative().max(2147483647),
+  imageUrl: productMediaUrl.optional()
+});
+var productFields = {
+  title: z.string().trim().min(1).max(200),
+  slug: z.string().trim().max(200).optional(),
+  description: z.string().max(3e4),
+  basePrice: z.coerce.number().finite().nonnegative().max(9999999999),
+  compareAtPrice: z.coerce.number().finite().nonnegative().max(9999999999).nullable().optional(),
+  costPerItem: z.coerce.number().finite().nonnegative().max(9999999999).optional(),
+  categoryId: id,
+  stock: z.coerce.number().int().nonnegative().max(2147483647).optional(),
+  sku: z.string().trim().min(1).max(100),
+  status: z.enum(["active", "draft"]).optional(),
+  dimensions: z.string().max(255).optional(),
+  specs: z.array(z.string().max(500)).max(100).optional(),
+  badge: z.string().max(80).nullable().optional(),
+  badgeMode: z.enum(["auto", "manual", "none"]).optional(),
+  images: z.array(productMediaUrl).max(30).optional(),
+  imageNames: z.record(z.string(), z.string().max(120)).optional(),
+  variants: z.array(productVariant).max(100).optional(),
+  tags: z.array(z.string().trim().min(1).max(60)).max(100).optional()
+};
+var productCreate = z.object(productFields);
+var productUpdate = z.object(Object.fromEntries(
+  Object.entries(productFields).map(([key, value]) => [key, value.optional()])
+));
+var bodySchemas = {
+  registrationCheck: z.object({ email: email.optional(), phone: phone.optional() }).refine((v) => v.email || v.phone, "Email or phone is required."),
+  checkout: z.object({
+    idempotencyKey: z.string().trim().min(8).max(128).optional(),
+    customerEmail: email,
+    customerName: z.string().trim().min(2).max(120),
+    shippingAddress: z.object({
+      fullName: z.string().trim().min(2).max(120),
+      phone,
+      line1: z.string().trim().min(4).max(255),
+      line2: z.string().max(255).optional(),
+      city: z.string().trim().min(2).max(100),
+      state: z.string().trim().min(2).max(100),
+      postalCode: z.string().trim().min(3).max(32),
+      country: z.string().max(80).optional()
+    }),
+    shippingMethod: z.enum(["STANDARD", "EXPRESS"]).optional(),
+    paymentMethod: z.enum(["ONLINE", "COD"]),
+    bkashNumber: phone.optional(),
+    bkashTransactionId: z.string().trim().min(4).max(40).regex(/^[A-Za-z0-9_-]+$/).optional(),
+    couponCode: z.string().trim().max(60).optional(),
+    items: z.array(z.object({
+      productId: id,
+      variantId: id.optional(),
+      quantity: z.coerce.number().int().min(1).max(99)
+    })).min(1).max(50)
+  }),
+  tracking: z.object({ phone, otp: z.string().trim().min(1).max(32) }),
+  couponValidation: z.object({ code: z.string().trim().min(1).max(60), subtotal: z.coerce.number().finite().nonnegative().max(9999999999) }),
+  address: z.object({
+    label: z.string().max(60).optional(),
+    fullName: z.string().trim().min(2).max(120),
+    phone,
+    line1: z.string().trim().min(4).max(255),
+    line2: z.string().max(255).optional(),
+    city: z.string().trim().min(2).max(100),
+    state: z.string().trim().min(2).max(100),
+    postalCode: z.string().trim().min(3).max(32),
+    country: z.literal("Bangladesh").optional()
+  }),
+  profile: z.object({ displayName: z.string().trim().min(2).max(120), phone: phone.optional() }),
+  review: z.object({
+    productId: id,
+    authorName: z.string().max(120).optional(),
+    rating: z.coerce.number().int().min(1).max(5),
+    comment: z.string().trim().min(1).max(1e4),
+    media: z.array(z.object({ type: z.enum(["image", "video"]), url: mediaUrl })).max(4).optional()
+  }),
+  upload: z.object({ dataUrl: z.string().min(30).max(12e6), fileName: z.string().max(120).optional() }),
+  mediaRename: z.object({ currentUrl: mediaUrl, newName: z.string().trim().min(1).max(80) }),
+  mediaDelete: z.object({ url: mediaUrl }),
+  productCreate,
+  productUpdate,
+  productStock: z.object({ stock: z.coerce.number().int().nonnegative().max(2147483647), variantId: id.optional() }),
+  productBulk: z.object({ ids: z.array(id).min(1).max(500), action: z.enum(["delete", "active", "draft", "badge-auto", "badge-trending", "badge-viral", "badge-limited", "badge-none", "add-tag", "remove-tag"]), tag: z.string().trim().max(60).optional() }),
+  category: z.object({ name: z.string().trim().min(1).max(120), slug: z.string().max(160).optional(), description: z.string().max(1e4).optional(), coverImage: productMediaUrl.optional(), seoDescription: z.string().max(512).optional(), featured: z.boolean().optional() }),
+  categoryUpdate: z.object({ name: z.string().trim().min(1).max(120).optional(), slug: z.string().max(160).optional(), description: z.string().max(1e4).optional(), coverImage: productMediaUrl.optional(), seoDescription: z.string().max(512).optional(), featured: z.boolean().optional() }),
+  orderUpdate: z.object({ fulfillmentStatus: z.enum(["PENDING", "PROCESSING", "SHIPPED", "DELIVERED", "CANCELLED"]).optional(), trackingCarrier: z.string().max(100).optional(), trackingNumber: z.string().max(120).optional(), refundAmount: z.coerce.number().finite().positive().optional(), paymentStatus: z.enum(["PENDING", "PENDING_VERIFICATION", "UNPAID", "PAID", "REJECTED", "PARTIAL_REFUND", "REFUNDED"]).optional(), paymentNotes: z.string().max(255).optional() }),
+  paymentDecision: z.object({ decision: z.enum(["PAID", "REJECTED"]), notes: z.string().max(255).optional() }),
+  couponCreate: z.object({ code: z.string().trim().min(1).max(60), type: z.enum(["PERCENT", "FIXED"]), value: z.coerce.number().finite().positive().max(9999999999), minOrderValue: z.coerce.number().finite().nonnegative().max(9999999999).optional(), maximumDiscount: z.coerce.number().finite().nonnegative().max(9999999999).optional(), usageLimit: z.coerce.number().int().positive().max(2147483647).optional(), expiresAt: z.string().datetime().optional(), active: z.boolean().optional() }),
+  couponUpdate: z.object({ code: z.string().trim().min(1).max(60).optional(), type: z.enum(["PERCENT", "FIXED"]).optional(), value: z.coerce.number().finite().positive().max(9999999999).optional(), minOrderValue: z.coerce.number().finite().nonnegative().max(9999999999).optional(), maximumDiscount: z.coerce.number().finite().nonnegative().max(9999999999).nullable().optional(), usageLimit: z.coerce.number().int().positive().max(2147483647).optional(), expiresAt: z.string().datetime().nullable().optional(), active: z.boolean().optional() }),
+  adminReview: z.object({ productId: id, authorName: z.string().trim().min(1).max(120), rating: z.coerce.number().int().min(1).max(5), comment: z.string().trim().min(1).max(1e4), status: z.enum(["approved", "pending", "hidden"]).optional(), featuredOnHome: z.boolean().optional(), verifiedPurchase: z.boolean().optional(), media: z.array(z.object({ type: z.enum(["image", "video"]), url: mediaUrl })).max(4).optional() }),
+  reviewUpdate: z.object({ status: z.enum(["approved", "pending", "hidden"]).optional(), featuredOnHome: z.boolean().optional() }),
+  settings: z.record(z.string(), z.unknown()),
+  tagRules: z.record(z.string(), z.unknown())
+};
+var querySchemas = {
+  orderLookup: z.object({ orderNumber: z.string().trim().min(1).max(40), phone: phone.optional(), otp: z.string().max(32).optional() })
+};
+var paramSchemas = {
+  id: z.object({ id }),
+  orderId: z.object({ orderId: id })
+};
+function validateBody(schema) {
+  return (req, res, next) => {
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Request body is invalid.", issues: parsed.error.issues });
+      return;
+    }
+    req.body = parsed.data;
+    next();
+  };
+}
+function validateQuery(schema) {
+  return (req, res, next) => {
+    const parsed = schema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Query parameters are invalid.", issues: parsed.error.issues });
+      return;
+    }
+    req.query = parsed.data;
+    next();
+  };
+}
+function validateParams(schema) {
+  return (req, res, next) => {
+    const parsed = schema.safeParse(req.params);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Path parameters are invalid.", issues: parsed.error.issues });
+      return;
+    }
+    req.params = parsed.data;
+    next();
+  };
+}
+
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path2.dirname(__filename);
+var __dirname = path.dirname(__filename);
 var port = Number(process.env.PORT) || 3e3;
 var IS_PRODUCTION = process.env.NODE_ENV === "production";
 function getRepo() {
@@ -2511,12 +2738,6 @@ function asyncHandler(fn) {
   return (req, res, next) => {
     void fn(req, res, next).catch(next);
   };
-}
-function isSecureRequestContext(req) {
-  if (req.secure) return true;
-  const proto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
-  if (proto.includes("https")) return true;
-  return IS_PRODUCTION && (process.env.APP_URL || "").startsWith("https://");
 }
 function buildAllowedOrigins() {
   const allowed = /* @__PURE__ */ new Set();
@@ -2541,27 +2762,26 @@ function extractTokenFromRequest(req) {
   const header = req.headers.authorization;
   if (header && header.startsWith("Bearer ")) {
     const bearer = header.slice("Bearer ".length).trim();
-    if (bearer) {
-      return { token: bearer, viaCookie: false };
-    }
-  }
-  const cookies = parseCookies(req.headers.cookie);
-  const cookieToken = cookies[SESSION_COOKIE_NAME];
-  if (cookieToken) {
-    return { token: cookieToken, viaCookie: true };
+    if (bearer) return bearer;
   }
   return null;
 }
 async function resolveAuthUserFromRequest(req) {
-  const extracted = extractTokenFromRequest(req);
-  if (!extracted) return void 0;
-  const claims = verifySessionToken(extracted.token);
-  if (!claims) return void 0;
-  req.authViaCookie = extracted.viaCookie;
+  const token = extractTokenFromRequest(req);
+  if (!token) return void 0;
+  const claims = await verifyFirebaseIdToken(token);
+  if (!claims.email_verified || !claims.email) {
+    throw new AppError(403, "Verify your email address before using your account.");
+  }
   const repo = getRepo();
-  const user = await repo.getUserById(claims.sub);
-  if (!user) return void 0;
-  return user;
+  const linkedUser = await repo.getUserByFirebaseUid(claims.uid);
+  if (linkedUser) return linkedUser;
+  return repo.syncFirebaseUser({
+    firebaseUid: claims.uid,
+    email: claims.email,
+    fullName: typeof claims.name === "string" ? claims.name : void 0,
+    photoURL: typeof claims.picture === "string" ? claims.picture : void 0
+  });
 }
 async function optionalAuth(req, _res, next) {
   try {
@@ -2578,19 +2798,13 @@ async function requireAuth(req, res, next) {
       res.status(401).json({ error: "Authentication required. Please sign in." });
       return;
     }
-    if (req.authViaCookie && !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) {
-      const origin = String(req.headers.origin || "").replace(/\/+$/, "");
-      const xrw = String(req.headers["x-requested-with"] || "");
-      const allowedOrigins = buildAllowedOrigins();
-      const originAllowed = !origin || !IS_PRODUCTION || allowedOrigins.has(origin);
-      if (!originAllowed && xrw !== "fetch") {
-        res.status(403).json({ error: "Cross-origin session mutation blocked." });
-        return;
-      }
-    }
     req.authUser = user;
     next();
   } catch (err) {
+    if (err instanceof FirebaseConfigurationError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
     if (err instanceof DatabaseUnavailableError) {
       res.status(503).json({ error: err.message });
       return;
@@ -2599,25 +2813,19 @@ async function requireAuth(req, res, next) {
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    res.status(401).json({ error: "Invalid or expired session." });
+    res.status(401).json({ error: "Invalid or expired Firebase sign-in. Please sign in again." });
   }
 }
-async function requireAdmin(req, res, next) {
-  await requireAuth(req, res, () => {
-    if (req.authUser?.role !== "ADMIN") {
-      res.status(403).json({ error: "Administrator permissions required." });
-      return;
-    }
-    next();
-  });
-}
-function issueSessionResponse(req, res, user, statusCode = 200) {
-  const token = createSessionToken({ uid: user.uid, role: user.role });
-  const cookieHeader = buildSessionCookieHeader(token, {
-    secureContext: isSecureRequestContext(req)
-  });
-  res.setHeader("Set-Cookie", cookieHeader);
-  res.status(statusCode).json({ user, token });
+function requireAdmin(permission) {
+  return async (req, res, next) => {
+    await requireAuth(req, res, () => {
+      if (req.authUser?.role !== "ADMIN" || !req.authUser.permissions?.includes(permission)) {
+        res.status(403).json({ error: "Administrator permission required." });
+        return;
+      }
+      next();
+    });
+  };
 }
 function createApp() {
   const app2 = express();
@@ -2651,25 +2859,23 @@ function createApp() {
     })
   );
   app2.use(express.json({ limit: "15mb" }));
-  const uploadRootDir = getUploadRootDir();
-  fs2.mkdirSync(path2.join(uploadRootDir, "products"), { recursive: true });
-  fs2.mkdirSync(path2.join(uploadRootDir, "reviews"), { recursive: true });
-  app2.use(
-    "/uploads",
-    express.static(uploadRootDir, {
-      dotfiles: "deny",
-      index: false,
-      fallthrough: true,
-      maxAge: "30d",
-      setHeaders: (res, filePath) => {
-        res.setHeader("X-Content-Type-Options", "nosniff");
-        const mime = getSafeContentTypeForUpload(filePath);
-        if (mime) {
-          res.setHeader("Content-Type", mime);
-        }
-      }
-    })
-  );
+  app2.use((req, res, next) => {
+    const requestId = crypto3.randomUUID();
+    const startedAt = Date.now();
+    res.setHeader("X-Request-Id", requestId);
+    res.on("finish", () => {
+      if (req.path === "/api/health") return;
+      console.info(JSON.stringify({
+        level: "info",
+        requestId,
+        method: req.method,
+        path: req.path,
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt
+      }));
+    });
+    next();
+  });
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1e3,
     max: 40,
@@ -2712,84 +2918,27 @@ function createApp() {
           latencyMs: dbHealth.latencyMs,
           ...dbHealth.ok ? {} : { error: dbHealth.error }
         },
-        storageProvider: getMediaStorageProvider()
+        storageProvider: getMediaStorageProvider(),
+        cloudinaryConfigured: isCloudinaryConfigured(),
+        firebaseAdminConfigured: isFirebaseAdminConfigured()
       });
-    })
-  );
-  app2.post(
-    "/api/auth/register",
-    authLimiter,
-    asyncHandler(async (req, res) => {
-      const user = await getRepo().registerUser({
-        email: req.body?.email,
-        password: req.body?.password,
-        fullName: req.body?.displayName ?? req.body?.fullName,
-        phone: req.body?.phone
-      });
-      issueSessionResponse(req, res, user, 201);
-    })
-  );
-  app2.post(
-    "/api/auth/login",
-    authLimiter,
-    asyncHandler(async (req, res) => {
-      const user = await getRepo().authenticateUser({
-        email: req.body?.email,
-        password: req.body?.password
-      });
-      issueSessionResponse(req, res, user, 200);
-    })
-  );
-  app2.post("/api/auth/logout", (req, res) => {
-    res.setHeader(
-      "Set-Cookie",
-      buildClearSessionCookieHeader(isSecureRequestContext(req))
-    );
-    res.json({ ok: true });
-  });
-  app2.get(
-    "/api/auth/session",
-    asyncHandler(async (req, res) => {
-      try {
-        const user = await resolveAuthUserFromRequest(req);
-        if (!user) {
-          res.json({ user: null, token: null });
-          return;
-        }
-        const token = createSessionToken({ uid: user.uid, role: user.role });
-        res.json({ user, token });
-      } catch {
-        res.json({ user: null, token: null });
-      }
     })
   );
   app2.get(
-    "/api/auth/admin-bootstrap-status",
-    asyncHandler(async (_req, res) => {
-      try {
-        const hasAdmin = await getRepo().hasAnyAdminUser();
-        res.json({ bootstrapAvailable: !hasAdmin });
-      } catch {
-        res.json({ bootstrapAvailable: false });
-      }
-    })
-  );
-  app2.post(
-    "/api/auth/claim-admin",
-    authLimiter,
+    "/api/auth/session",
+    optionalAuth,
     asyncHandler(async (req, res) => {
-      const user = await getRepo().claimInitialAdmin({
-        email: req.body?.email,
-        password: req.body?.password,
-        fullName: req.body?.displayName ?? req.body?.fullName,
-        phone: req.body?.phone
-      });
-      issueSessionResponse(req, res, user, 201);
+      if (!req.authUser) {
+        res.status(401).json({ error: "A verified Firebase sign-in is required." });
+        return;
+      }
+      res.json({ user: req.authUser });
     })
   );
   app2.post(
     "/api/auth/check-registration",
     authLimiter,
+    validateBody(bodySchemas.registrationCheck),
     asyncHandler(async (req, res) => {
       const result = await getRepo().checkRegistration({
         email: req.body?.email,
@@ -2811,6 +2960,7 @@ function createApp() {
   app2.post(
     "/api/coupons/validate",
     checkoutLimiter,
+    validateBody(bodySchemas.couponValidation),
     asyncHandler(async (req, res) => {
       const coupon = await getRepo().validateCoupon({
         code: req.body?.code,
@@ -2823,6 +2973,7 @@ function createApp() {
     "/api/checkout",
     checkoutLimiter,
     optionalAuth,
+    validateBody(bodySchemas.checkout),
     asyncHandler(async (req, res) => {
       const payload = req.body;
       const result = await getRepo().createOrderCheckout({
@@ -2835,6 +2986,7 @@ function createApp() {
   app2.post(
     "/api/orders/track",
     trackLimiter,
+    validateBody(bodySchemas.tracking),
     asyncHandler(async (req, res) => {
       const orders = await getRepo().trackOrdersByPhone({
         phone: req.body?.phone,
@@ -2847,6 +2999,7 @@ function createApp() {
     "/api/orders/lookup",
     trackLimiter,
     optionalAuth,
+    validateQuery(querySchemas.orderLookup),
     asyncHandler(async (req, res) => {
       const order = await getRepo().lookupOrderForViewer({
         orderNumber: String(req.query.orderNumber || ""),
@@ -2868,6 +3021,7 @@ function createApp() {
   app2.get(
     "/api/account/addresses",
     requireAuth,
+    validateBody(bodySchemas.address),
     asyncHandler(async (req, res) => {
       const addresses = await getRepo().getAccountAddresses(req.authUser.uid);
       res.json({ addresses });
@@ -2884,6 +3038,7 @@ function createApp() {
   app2.delete(
     "/api/account/addresses/:id",
     requireAuth,
+    validateParams(paramSchemas.id),
     asyncHandler(async (req, res) => {
       const addresses = await getRepo().deleteAccountAddress(req.authUser.uid, req.params.id);
       res.json({ addresses });
@@ -2892,22 +3047,16 @@ function createApp() {
   app2.put(
     "/api/account/profile",
     requireAuth,
+    validateBody(bodySchemas.profile),
     asyncHandler(async (req, res) => {
       const user = await getRepo().updateAccountProfile(req.authUser.uid, req.body || {});
       res.json({ user });
     })
   );
-  app2.put(
-    "/api/account/password",
-    requireAuth,
-    asyncHandler(async (req, res) => {
-      await getRepo().changeUserPassword(req.authUser.uid, req.body || {});
-      res.json({ ok: true });
-    })
-  );
   app2.post(
     "/api/reviews",
     requireAuth,
+    validateBody(bodySchemas.review),
     asyncHandler(async (req, res) => {
       const review = await getRepo().createCustomerReview(req.authUser, req.body || {});
       res.status(201).json({ review });
@@ -2917,6 +3066,7 @@ function createApp() {
     "/api/uploads/review-media",
     uploadLimiter,
     requireAuth,
+    validateBody(bodySchemas.upload),
     asyncHandler(async (req, res) => {
       const dataUrl = String(req.body?.dataUrl || "");
       const uploaded = await uploadMediaAsset({
@@ -2935,7 +3085,7 @@ function createApp() {
   );
   app2.get(
     "/api/admin/overview",
-    requireAdmin,
+    requireAdmin("view_analytics"),
     asyncHandler(async (_req, res) => {
       const overview = await getRepo().getAdminOverview();
       res.json(overview);
@@ -2944,7 +3094,8 @@ function createApp() {
   app2.post(
     "/api/admin/uploads/product-media",
     uploadLimiter,
-    requireAdmin,
+    requireAdmin("manage_products"),
+    validateBody(bodySchemas.upload),
     asyncHandler(async (req, res) => {
       const uploaded = await uploadMediaAsset({
         dataUrl: String(req.body?.dataUrl || ""),
@@ -2957,104 +3108,122 @@ function createApp() {
   );
   app2.post(
     "/api/admin/media/rename",
-    requireAdmin,
+    requireAdmin("manage_products"),
+    validateBody(bodySchemas.mediaRename),
     asyncHandler(async (req, res) => {
       const currentUrl = String(req.body?.currentUrl || "").trim();
       const newName = String(req.body?.newName || "").trim();
       if (!currentUrl || !newName) {
         throw new AppError(400, "Current image URL and new name are required.");
       }
-      const diskResult = await renameLocalProductMediaFile(currentUrl, newName);
-      const result = await getRepo().renameProductMediaLabel({
-        currentUrl: diskResult.oldUrl,
-        newUrl: diskResult.newUrl,
-        newName: diskResult.fileName
-      });
+      const result = await getRepo().renameProductMediaLabel({ currentUrl, newName, actorUserId: req.authUser.uid });
       res.json(result);
     })
   );
   app2.delete(
     "/api/admin/media",
-    requireAdmin,
+    requireAdmin("manage_products"),
+    validateBody(bodySchemas.mediaDelete),
     asyncHandler(async (req, res) => {
       const targetUrl = String(req.body?.url || "").trim();
-      if (!targetUrl) {
-        throw new AppError(400, "Image URL is required.");
+      if (!targetUrl) throw new AppError(400, "Image URL is required.");
+      const media = await getRepo().getProductMediaByUrl(targetUrl);
+      let assetDeleted = false;
+      if (media.publicId && media.referenceCount === 1) {
+        assetDeleted = await deleteCloudinaryMediaAsset(
+          media.publicId,
+          media.mediaType === "VIDEO" ? "video" : "image"
+        );
+        if (!assetDeleted) throw new AppError(502, "Cloudinary could not remove this media asset.");
       }
-      const deleted = await deleteLocalProductMediaFile(targetUrl);
-      res.json({ ok: true, deleted });
+      await getRepo().deleteProductMediaById(media.id, req.authUser.uid);
+      res.json({ ok: true, unlinked: true, assetDeleted });
     })
   );
   app2.post(
     "/api/admin/products",
-    requireAdmin,
+    requireAdmin("manage_products"),
+    validateBody(bodySchemas.productCreate),
     asyncHandler(async (req, res) => {
-      const product = await getRepo().createProduct(req.body || {});
+      const product = await getRepo().createProduct(req.body || {}, req.authUser.uid);
       res.status(201).json({ product });
     })
   );
   app2.put(
     "/api/admin/products/:id",
-    requireAdmin,
+    requireAdmin("manage_products"),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.productUpdate),
     asyncHandler(async (req, res) => {
       const product = await getRepo().updateProduct(
         req.params.id,
-        req.body || {}
+        req.body || {},
+        req.authUser.uid
       );
       res.json({ product });
     })
   );
   app2.patch(
     "/api/admin/products/:id/stock",
-    requireAdmin,
+    requireAdmin("manage_products"),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.productStock),
     asyncHandler(async (req, res) => {
-      const product = await getRepo().updateProductStock(req.params.id, req.body || {});
+      const product = await getRepo().updateProductStock(req.params.id, req.body || {}, req.authUser.uid);
       res.json({ product });
     })
   );
   app2.delete(
     "/api/admin/products/:id",
-    requireAdmin,
+    requireAdmin("manage_products"),
+    validateParams(paramSchemas.id),
     asyncHandler(async (req, res) => {
-      await getRepo().deleteProduct(req.params.id);
+      await getRepo().deleteProduct(req.params.id, req.authUser.uid);
       res.json({ ok: true });
     })
   );
   app2.post(
     "/api/admin/products/bulk",
-    requireAdmin,
+    requireAdmin("manage_products"),
+    validateBody(bodySchemas.productBulk),
     asyncHandler(async (req, res) => {
-      await getRepo().bulkUpdateProducts(req.body || {});
+      await getRepo().bulkUpdateProducts(req.body || {}, req.authUser.uid);
       res.json({ ok: true });
     })
   );
   app2.post(
     "/api/admin/categories",
-    requireAdmin,
+    requireAdmin("manage_categories"),
+    validateBody(bodySchemas.category),
     asyncHandler(async (req, res) => {
-      const category = await getRepo().createCategory(req.body || {});
+      const category = await getRepo().createCategory(req.body || {}, req.authUser.uid);
       res.status(201).json({ category });
     })
   );
   app2.put(
     "/api/admin/categories/:id",
-    requireAdmin,
+    requireAdmin("manage_categories"),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.categoryUpdate),
     asyncHandler(async (req, res) => {
-      const category = await getRepo().updateCategory(req.params.id, req.body || {});
+      const category = await getRepo().updateCategory(req.params.id, req.body || {}, req.authUser.uid);
       res.json({ category });
     })
   );
   app2.delete(
     "/api/admin/categories/:id",
-    requireAdmin,
+    requireAdmin("manage_categories"),
+    validateParams(paramSchemas.id),
     asyncHandler(async (req, res) => {
-      await getRepo().deleteCategory(req.params.id);
+      await getRepo().deleteCategory(req.params.id, req.authUser.uid);
       res.json({ ok: true });
     })
   );
   app2.put(
     "/api/admin/orders/:id",
-    requireAdmin,
+    requireAdmin("manage_orders"),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.orderUpdate),
     asyncHandler(async (req, res) => {
       const order = await getRepo().updateAdminOrder(req.params.id, req.authUser.uid, {
         fulfillmentStatus: req.body?.fulfillmentStatus,
@@ -3069,7 +3238,9 @@ function createApp() {
   );
   app2.post(
     "/api/admin/payments/:orderId/verify",
-    requireAdmin,
+    requireAdmin("verify_payments"),
+    validateParams(paramSchemas.orderId),
+    validateBody(bodySchemas.paymentDecision),
     asyncHandler(async (req, res) => {
       const decision = req.body?.decision === "REJECTED" ? "REJECTED" : "PAID";
       const order = await getRepo().verifyOrRejectPayment({
@@ -3083,31 +3254,36 @@ function createApp() {
   );
   app2.post(
     "/api/admin/coupons",
-    requireAdmin,
+    requireAdmin("manage_coupons"),
+    validateBody(bodySchemas.couponCreate),
     asyncHandler(async (req, res) => {
-      const coupon = await getRepo().createCoupon(req.body || {});
+      const coupon = await getRepo().createCoupon(req.body || {}, req.authUser.uid);
       res.status(201).json({ coupon });
     })
   );
   app2.put(
     "/api/admin/coupons/:id",
-    requireAdmin,
+    requireAdmin("manage_coupons"),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.couponUpdate),
     asyncHandler(async (req, res) => {
-      const coupon = await getRepo().updateCoupon(req.params.id, req.body || {});
+      const coupon = await getRepo().updateCoupon(req.params.id, req.body || {}, req.authUser.uid);
       res.json({ coupon });
     })
   );
   app2.delete(
     "/api/admin/coupons/:id",
-    requireAdmin,
+    requireAdmin("manage_coupons"),
+    validateParams(paramSchemas.id),
     asyncHandler(async (req, res) => {
-      await getRepo().deleteCoupon(req.params.id);
+      await getRepo().deleteCoupon(req.params.id, req.authUser.uid);
       res.json({ ok: true });
     })
   );
   app2.post(
     "/api/admin/reviews",
-    requireAdmin,
+    requireAdmin("manage_reviews"),
+    validateBody(bodySchemas.adminReview),
     asyncHandler(async (req, res) => {
       const review = await getRepo().createAdminReview(req.authUser, req.body || {});
       res.status(201).json({ review });
@@ -3115,36 +3291,43 @@ function createApp() {
   );
   app2.put(
     "/api/admin/reviews/:id",
-    requireAdmin,
+    requireAdmin("manage_reviews"),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.reviewUpdate),
     asyncHandler(async (req, res) => {
-      const review = await getRepo().updateAdminReview(req.params.id, req.body || {});
+      const review = await getRepo().updateAdminReview(req.params.id, req.body || {}, req.authUser.uid);
       res.json({ review });
     })
   );
   app2.delete(
     "/api/admin/reviews/:id",
-    requireAdmin,
+    requireAdmin("manage_reviews"),
+    validateParams(paramSchemas.id),
     asyncHandler(async (req, res) => {
-      await getRepo().deleteAdminReview(req.params.id);
+      await getRepo().deleteAdminReview(req.params.id, req.authUser.uid);
       res.json({ ok: true });
     })
   );
   app2.put(
     "/api/admin/tag-rules",
-    requireAdmin,
+    requireAdmin("manage_settings"),
+    validateBody(bodySchemas.tagRules),
     asyncHandler(async (req, res) => {
       const settings = await getRepo().updateTagRules(
-        req.body || {}
+        req.body || {},
+        req.authUser.uid
       );
       res.json({ settings });
     })
   );
   app2.put(
     "/api/admin/settings",
-    requireAdmin,
+    requireAdmin("manage_settings"),
+    validateBody(bodySchemas.settings),
     asyncHandler(async (req, res) => {
       const settings = await getRepo().updateStoreSettings(
-        req.body || {}
+        req.body || {},
+        req.authUser.uid
       );
       res.json({ settings });
     })
@@ -3189,10 +3372,10 @@ function createApp() {
   return app2;
 }
 function attachFrontendRoutes(app2) {
-  const distDir = fs2.existsSync(path2.resolve(__dirname, "dist")) ? path2.resolve(__dirname, "dist") : path2.resolve(__dirname, "..", "dist");
+  const distDir = fs.existsSync(path.resolve(__dirname, "dist")) ? path.resolve(__dirname, "dist") : path.resolve(__dirname, "..", "dist");
   const serveBuiltDist = (res) => {
-    const indexFile = path2.join(distDir, "index.html");
-    if (fs2.existsSync(indexFile)) {
+    const indexFile = path.join(distDir, "index.html");
+    if (fs.existsSync(indexFile)) {
       res.sendFile(indexFile);
     } else {
       res.status(500).send("Production build missing dist/index.html. Run npm run build.");

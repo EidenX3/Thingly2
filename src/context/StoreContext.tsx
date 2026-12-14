@@ -8,6 +8,16 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  createUserWithEmailAndPassword,
+  onIdTokenChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import { requireFirebaseAuth } from '../lib/firebase.ts';
+import {
   normalizeStoreSettings,
   pushRecentlyViewedProduct,
 } from '../lib/catalog-utils.ts';
@@ -77,18 +87,8 @@ interface StoreContextValue {
   authToken: string | null;
   authReady: boolean;
   loginWithEmail: (email: string, password: string) => Promise<UserProfile>;
-  registerWithEmail: (
-    email: string,
-    password: string,
-    displayName: string,
-    phone?: string,
-  ) => Promise<UserProfile>;
-  claimInitialAdmin: (input: {
-    email: string;
-    password: string;
-    displayName: string;
-    phone?: string;
-  }) => Promise<UserProfile>;
+  registerWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
   updateLocalUser: (user: UserProfile) => void;
 
@@ -220,36 +220,50 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void refreshStorefront();
   }, [refreshStorefront]);
 
-  // Restore signed HttpOnly session cookie into in-memory auth state on page load
+  // Firebase persists the identity; the server resolves roles and permissions from MySQL.
   useEffect(() => {
     let cancelled = false;
-    async function restoreSession() {
-      try {
-        const res = await fetch('/api/auth/session', { credentials: 'include' });
-        const data = (await res.json().catch(() => ({}))) as {
-          user?: UserProfile | null;
-          token?: string | null;
-        };
-        if (cancelled) return;
-        if (res.ok && data.user && data.token) {
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = onIdTokenChanged(requireFirebaseAuth(), async (firebaseUser) => {
+        if (!firebaseUser || !firebaseUser.emailVerified) {
+          if (!cancelled) {
+            setUser(null);
+            setAuthToken(null);
+            setAuthReady(true);
+          }
+          return;
+        }
+        try {
+          const token = await firebaseUser.getIdToken();
+          const res = await fetch('/api/auth/session', {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            user?: UserProfile | null;
+            error?: string;
+          };
+          if (cancelled) return;
+          if (!res.ok || !data.user) throw new Error(data.error || 'Could not load account.');
           setUser(data.user);
-          setAuthToken(data.token);
-        } else {
-          setUser(null);
-          setAuthToken(null);
+          setAuthToken(token);
+          setAuthReady(true);
+        } catch {
+          if (!cancelled) {
+            setUser(null);
+            setAuthToken(null);
+            setAuthReady(true);
+          }
         }
-      } catch {
-        if (!cancelled) {
-          setUser(null);
-          setAuthToken(null);
-        }
-      } finally {
-        if (!cancelled) setAuthReady(true);
-      }
+      });
+    } catch {
+      setUser(null);
+      setAuthToken(null);
+      setAuthReady(true);
     }
-    void restoreSession();
     return () => {
       cancelled = true;
+      unsubscribe?.();
     };
   }, []);
 
@@ -395,22 +409,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const loginWithEmail = useCallback(
     async (email: string, password: string): Promise<UserProfile> => {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ email, password }),
+      const auth = requireFirebaseAuth();
+      const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
+      await credential.user.reload();
+      if (!credential.user.emailVerified) {
+        await sendEmailVerification(credential.user).catch(() => undefined);
+        await signOut(auth);
+        throw new Error('Verify your email before signing in. We sent a verification link if one was needed.');
+      }
+      const token = await credential.user.getIdToken(true);
+      const res = await fetch('/api/auth/session', {
+        headers: { Authorization: `Bearer ${token}` },
       });
       const data = (await res.json().catch(() => ({}))) as {
         user?: UserProfile;
-        token?: string;
         error?: string;
       };
-      if (!res.ok || !data.user || !data.token) {
+      if (!res.ok || !data.user) {
+        await signOut(auth);
         throw new Error(data.error || 'Sign in failed.');
       }
       setUser(data.user);
-      setAuthToken(data.token);
+      setAuthToken(token);
       setAuthModalOpen(false);
       toast(`Welcome back, ${data.user.displayName}.`);
       return data.user;
@@ -423,70 +443,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       email: string,
       password: string,
       displayName: string,
-      phone?: string,
-    ): Promise<UserProfile> => {
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          email,
-          password,
-          displayName: displayName.trim(),
-          phone: phone?.trim() || undefined,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        user?: UserProfile;
-        token?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.user || !data.token) {
-        throw new Error(data.error || 'Account registration failed.');
-      }
-      setUser(data.user);
-      setAuthToken(data.token);
+    ): Promise<void> => {
+      const auth = requireFirebaseAuth();
+      const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      await updateProfile(credential.user, { displayName: displayName.trim() });
+      await sendEmailVerification(credential.user);
+      await signOut(auth);
+      setUser(null);
+      setAuthToken(null);
       setAuthModalOpen(false);
-      toast(`Account created for ${data.user.displayName}.`);
-      return data.user;
+      toast('Account created. Verify your email before signing in.');
     },
     [toast],
   );
 
-  const claimInitialAdmin = useCallback(
-    async (input: {
-      email: string;
-      password: string;
-      displayName: string;
-      phone?: string;
-    }): Promise<UserProfile> => {
-      const res = await fetch('/api/auth/claim-admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(input),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        user?: UserProfile;
-        token?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.user || !data.token) {
-        throw new Error(data.error || 'Could not initialize administrator account.');
-      }
-      setUser(data.user);
-      setAuthToken(data.token);
-      toast(`Administrator access activated for ${data.user.email}.`);
-      return data.user;
-    },
-    [toast],
-  );
+  const sendPasswordReset = useCallback(async (email: string) => {
+    if (!email.trim()) throw new Error('Enter your email address first.');
+    await sendPasswordResetEmail(requireFirebaseAuth(), email.trim());
+  }, []);
 
   const logout = useCallback(async () => {
-    await fetch('/api/auth/logout', {
-      method: 'POST',
-      credentials: 'include',
-    }).catch(() => {});
+    await signOut(requireFirebaseAuth()).catch(() => {});
     setUser(null);
     setAuthToken(null);
     setAdminOverview(null);
@@ -531,7 +508,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     authReady,
     loginWithEmail,
     registerWithEmail,
-    claimInitialAdmin,
+    sendPasswordReset,
     logout,
     updateLocalUser: setUser,
     lastOrder,

@@ -5,6 +5,7 @@ import {
   computeTotalStock,
   FIXED_CHECKOUT_COUNTRY,
   getVariantImageSource,
+  isValidBangladeshPhoneNumber,
   isSafeProductImageSource,
   isSafeReviewImageSource,
   isSafeReviewVideoSource,
@@ -37,11 +38,6 @@ import type {
   UserProfile,
 } from '../src/lib/types.ts';
 import {
-  ALL_ADMIN_PERMISSIONS,
-  hashPassword,
-  verifyPassword,
-} from './auth.ts';
-import {
   decimalToNumber,
   mapAddressToDto,
   mapCategoryToDto,
@@ -51,10 +47,11 @@ import {
   mapReviewToDto,
   mapSettingValueToDto,
   mapUserToProfile,
-  parseProductImageNames,
   parseProductSpecs,
   roundMoney,
+  type ProductWithRelations,
 } from './mappers.ts';
+import { getCloudinaryPublicIdFromUrl } from './media-storage.ts';
 
 export class AppError extends Error {
   readonly statusCode: number;
@@ -72,6 +69,19 @@ export type StoreDbClient = PrismaClient;
 type TxClient = Prisma.TransactionClient;
 
 const STORE_SETTINGS_KEY = 'store_settings';
+const PRODUCT_RELATIONS = {
+  media: { orderBy: { sortOrder: 'asc' as const } },
+  variants: { include: { media: true }, orderBy: { sortOrder: 'asc' as const } },
+  productTags: { include: { tag: true } },
+};
+
+function isPersistableProductMediaUrl(url: string): boolean {
+  return (
+    /^https:\/\//i.test(url) ||
+    /^\/products\/[a-z0-9._/-]+$/i.test(url) && !url.includes('..') ||
+    /^svg:[a-z0-9-]+$/i.test(url)
+  );
+}
 
 function createOrderNumber(): string {
   const num = crypto.randomInt(100000, 999999);
@@ -90,6 +100,25 @@ export class StoreRepository {
     return mapSettingValueToDto(row?.value);
   }
 
+  private async recordAdminMutationTx(
+    tx: TxClient,
+    actorUserId: string | undefined,
+    action: string,
+    entityType: string,
+    entityId?: string,
+    metadata?: Record<string, unknown>,
+  ): Promise<void> {
+    await tx.auditLog.create({
+      data: {
+        actorUserId: actorUserId || null,
+        action,
+        entityType,
+        entityId: entityId ?? null,
+        ...(metadata ? { metadata: metadata as unknown as Prisma.InputJsonValue } : {}),
+      },
+    });
+  }
+
   private async recomputeProductRatingTx(tx: TxClient, productId: string): Promise<void> {
     const approved = await tx.review.findMany({
       where: { productId, status: 'APPROVED' },
@@ -98,7 +127,7 @@ export class StoreRepository {
     if (approved.length === 0) {
       await tx.product.update({
         where: { id: productId },
-        data: { reviewCount: 0, rating: 5.0 },
+        data: { reviewCount: 0, rating: 0.0 },
       });
       return;
     }
@@ -113,99 +142,182 @@ export class StoreRepository {
   private async syncProductBadgesWithRulesTx(tx: TxClient, rules: TagRulesSettings): Promise<void> {
     const products = await tx.product.findMany();
     for (const prod of products) {
-      const specs = parseProductSpecs(prod.specifications);
-      const mode =
-        specs.badgeMode ??
-        (specs.badge && specs.badge !== 'Trending' && specs.badge !== 'Viral' ? 'manual' : 'auto');
+      const mode = prod.badgeMode.toLowerCase() as 'auto' | 'manual' | 'none';
       const nextBadge = resolveProductBadge(
-        { badge: specs.badge, badgeMode: mode, salesCount: prod.salesCount },
+        { badge: prod.badge ?? undefined, badgeMode: mode, salesCount: prod.salesCount },
         rules,
       );
-      if (nextBadge !== specs.badge || mode !== specs.badgeMode) {
+      if (nextBadge !== prod.badge) {
         await tx.product.update({
           where: { id: prod.id },
-          data: {
-            specifications: {
-              ...specs,
-              badge: nextBadge,
-              badgeMode: mode,
-            } as unknown as Prisma.InputJsonValue,
-          },
+          data: { badge: nextBadge ?? null },
         });
       }
     }
   }
 
-  async registerUser(input: {
-    email?: string;
-    password?: string;
-    fullName?: string;
-    phone?: string;
-  }): Promise<UserProfile> {
-    const email = String(input.email || '').trim().toLowerCase().slice(0, 191);
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new AppError(400, 'Enter a valid email address.');
+  private async persistProductRelationsTx(
+    tx: TxClient,
+    productId: string,
+    images: string[],
+    imageNames: Record<string, string>,
+    variants: ProductVariant[],
+    tags: string[],
+  ): Promise<void> {
+    const existingMedia = await tx.productMedia.findMany({ where: { productId } });
+    const imageSet = new Set(images);
+    const obsoleteMediaIds = existingMedia.filter((m) => !imageSet.has(m.url)).map((m) => m.id);
+    if (obsoleteMediaIds.length > 0) {
+      await tx.productMedia.deleteMany({ where: { id: { in: obsoleteMediaIds } } });
     }
-    const password = String(input.password || '');
-    if (password.length < 6 || password.length > 200) {
-      throw new AppError(400, 'Password must be at least 6 characters.');
-    }
-    const cleanName = String(input.fullName || '').trim().slice(0, 120);
-    if (cleanName.length < 2) {
-      throw new AppError(400, 'Full name must be at least 2 characters.');
-    }
-    const cleanPhone = input.phone ? String(input.phone).trim().slice(0, 32) || null : null;
 
-    const existing = await this.prisma.user.findUnique({
-      where: { email },
-      select: { id: true },
+    const mediaIds = new Map<string, string>();
+    for (let index = 0; index < images.length; index++) {
+      const url = images[index];
+      const existing = existingMedia.find((media) => media.url === url);
+      const displayName = String(
+        imageNames[url] || url.split('/').pop() || 'Product image ' + (index + 1),
+      ).slice(0, 120);
+      const publicId = getCloudinaryPublicIdFromUrl(url) ?? null;
+      const row = existing
+        ? await tx.productMedia.update({
+            where: { id: existing.id },
+            data: { displayName, sortOrder: index, publicId },
+          })
+        : await tx.productMedia.create({
+            data: {
+              productId,
+              url,
+              displayName,
+              mediaType: 'IMAGE',
+              publicId,
+              sortOrder: index,
+            },
+          });
+      mediaIds.set(url, row.id);
+    }
+
+    const normalizedVariants = variants.map((variant, sortOrder) => ({
+      ...variant,
+      id: String(variant.id || crypto.randomUUID()),
+      name: variant.name.trim().slice(0, 160),
+      sku: variant.sku.trim().slice(0, 100),
+      colorOption: variant.colorOption.trim().slice(0, 100),
+      plugOption: variant.plugOption.trim().slice(0, 100),
+      price: roundMoney(Math.max(0, variant.price)),
+      stock: Math.max(0, Math.floor(variant.stock)),
+      sortOrder,
+    }));
+    const variantIds = normalizedVariants.map((variant) => variant.id);
+    await tx.productVariant.deleteMany({
+      where: { productId, ...(variantIds.length > 0 ? { id: { notIn: variantIds } } : {}) },
     });
-    if (existing) {
-      throw new AppError(409, 'An account with this email already exists. Please sign in.');
+    for (const variant of normalizedVariants) {
+      const conflict = await tx.productVariant.findUnique({ where: { id: variant.id } });
+      if (conflict && conflict.productId !== productId) {
+        throw new AppError(409, 'A variant identifier is already assigned to another product.');
+      }
+      await tx.productVariant.upsert({
+        where: { id: variant.id },
+        create: {
+          id: variant.id,
+          productId,
+          name: variant.name || 'Standard Option',
+          colorOption: variant.colorOption || 'Default',
+          plugOption: variant.plugOption || 'None',
+          sku: variant.sku,
+          price: variant.price,
+          stock: variant.stock,
+          mediaId: variant.imageUrl ? mediaIds.get(variant.imageUrl) ?? null : null,
+          sortOrder: variant.sortOrder,
+        },
+        update: {
+          name: variant.name || 'Standard Option',
+          colorOption: variant.colorOption || 'Default',
+          plugOption: variant.plugOption || 'None',
+          sku: variant.sku,
+          price: variant.price,
+          stock: variant.stock,
+          mediaId: variant.imageUrl ? mediaIds.get(variant.imageUrl) ?? null : null,
+          sortOrder: variant.sortOrder,
+        },
+      });
     }
 
-    const passwordHash = await hashPassword(password);
-    const user = await this.prisma.user.create({
-      data: {
-        email,
-        fullName: cleanName,
-        phone: cleanPhone,
-        passwordHash,
-        role: 'CUSTOMER',
-        accountStatus: 'ACTIVE',
-      },
-      include: { adminPermissions: true },
-    });
-
-    return mapUserToProfile(user);
+    await tx.productTag.deleteMany({ where: { productId } });
+    const cleanedTags = Array.from(
+      new Map(
+        tags.map((tag) => [tag.trim().toLocaleLowerCase(), tag.trim().slice(0, 60)]),
+      ).values(),
+    ).filter(Boolean);
+    for (const name of cleanedTags) {
+      const stem = slugify(name).slice(0, 68) || 'tag';
+      const suffix = crypto.createHash('sha256').update(name.toLowerCase()).digest('hex').slice(0, 8);
+      const slug = stem + '-' + suffix;
+      const tag = await tx.tag.upsert({
+        where: { slug },
+        create: {
+          name,
+          slug,
+          isSystem: ['trending', 'viral', 'limited run', 'giftable', 'rgb', 'wireless'].includes(
+            name.toLowerCase(),
+          ),
+        },
+        update: { name },
+      });
+      await tx.productTag.create({ data: { productId, tagId: tag.id } });
+    }
   }
 
-  async authenticateUser(input: {
+  async syncFirebaseUser(input: {
+    firebaseUid: string;
     email?: string;
-    password?: string;
+    fullName?: string;
+    phone?: string;
+    photoURL?: string;
   }): Promise<UserProfile> {
+    const firebaseUid = String(input.firebaseUid || '').trim();
     const email = String(input.email || '').trim().toLowerCase().slice(0, 191);
-    const password = String(input.password || '');
-    if (!email || !password) {
-      throw new AppError(400, 'Email and password are required.');
+    const fullName = String(input.fullName || '').trim().slice(0, 120);
+    if (!firebaseUid || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new AppError(400, 'Verified Firebase user identity is incomplete.');
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { email },
-      include: { adminPermissions: true },
-    });
-    if (!user) {
-      throw new AppError(401, 'Invalid email or password.');
+    const [byUid, byEmail] = await Promise.all([
+      this.prisma.user.findUnique({ where: { firebaseUid }, include: { adminPermissions: true } }),
+      this.prisma.user.findUnique({ where: { email }, include: { adminPermissions: true } }),
+    ]);
+    if (byUid && byEmail && byUid.id !== byEmail.id) {
+      throw new AppError(409, 'This verified email is already linked to another account.');
     }
-    if (user.accountStatus !== 'ACTIVE') {
+
+    const existing = byUid ?? byEmail;
+    if (existing?.accountStatus !== undefined && existing.accountStatus !== 'ACTIVE') {
       throw new AppError(403, 'This account is suspended or disabled.');
     }
+    const profileFields = {
+      firebaseUid,
+      email,
+      ...(fullName ? { fullName } : {}),
+      phone: input.phone ? String(input.phone).trim().slice(0, 32) : existing?.phone ?? null,
+      photoURL: input.photoURL ? String(input.photoURL).trim().slice(0, 512) : existing?.photoURL ?? null,
+    };
 
-    const valid = await verifyPassword(password, user.passwordHash);
-    if (!valid) {
-      throw new AppError(401, 'Invalid email or password.');
-    }
-
+    const user = existing
+      ? await this.prisma.user.update({
+          where: { id: existing.id },
+          data: profileFields,
+          include: { adminPermissions: true },
+        })
+      : await this.prisma.user.create({
+          data: {
+            ...profileFields,
+            fullName: fullName || email.split('@')[0].slice(0, 120),
+            role: 'CUSTOMER',
+            accountStatus: 'ACTIVE',
+          },
+          include: { adminPermissions: true },
+        });
     return mapUserToProfile(user);
   }
 
@@ -220,114 +332,13 @@ export class StoreRepository {
     return mapUserToProfile(user);
   }
 
-  async changeUserPassword(
-    userId: string,
-    input: { currentPassword?: string; newPassword?: string },
-  ): Promise<void> {
-    const currentPassword = String(input.currentPassword || '');
-    const newPassword = String(input.newPassword || '');
-    if (newPassword.length < 6 || newPassword.length > 200) {
-      throw new AppError(400, 'New password must be at least 6 characters.');
-    }
-
+  async getUserByFirebaseUid(firebaseUid: string): Promise<UserProfile | null> {
     const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, passwordHash: true, accountStatus: true },
+      where: { firebaseUid },
+      include: { adminPermissions: true },
     });
-    if (!user) {
-      throw new AppError(404, 'Account not found.');
-    }
-    if (user.accountStatus !== 'ACTIVE') {
-      throw new AppError(403, 'This account is suspended or disabled.');
-    }
-    if (user.passwordHash) {
-      const matches = await verifyPassword(currentPassword, user.passwordHash);
-      if (!matches) {
-        throw new AppError(401, 'Current password is incorrect.');
-      }
-    }
-
-    const nextHash = await hashPassword(newPassword);
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash: nextHash },
-    });
-  }
-
-  async hasAnyAdminUser(): Promise<boolean> {
-    const count = await this.prisma.user.count({ where: { role: 'ADMIN' } });
-    return count > 0;
-  }
-
-  async claimInitialAdmin(input: {
-    email?: string;
-    password?: string;
-    fullName?: string;
-    phone?: string;
-  }): Promise<UserProfile> {
-    const email = String(input.email || '').trim().toLowerCase().slice(0, 191);
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new AppError(400, 'Enter a valid administrator email address.');
-    }
-    const password = String(input.password || '');
-    if (password.length < 8 || password.length > 200) {
-      throw new AppError(400, 'Administrator password must be at least 8 characters.');
-    }
-    const cleanName = String(input.fullName || 'Thingly Admin').trim().slice(0, 120) || 'Thingly Admin';
-    const cleanPhone = input.phone ? String(input.phone).trim().slice(0, 32) || null : null;
-    const passwordHash = await hashPassword(password);
-
-    return this.prisma.$transaction(async (tx) => {
-      const existingAdmins = await tx.user.count({ where: { role: 'ADMIN' } });
-      if (existingAdmins > 0) {
-        throw new AppError(403, 'An administrator account already exists. Please sign in.');
-      }
-
-      const existingUser = await tx.user.findUnique({ where: { email } });
-      const user = existingUser
-        ? await tx.user.update({
-            where: { id: existingUser.id },
-            data: {
-              fullName: cleanName,
-              phone: cleanPhone ?? existingUser.phone,
-              passwordHash,
-              role: 'ADMIN',
-              accountStatus: 'ACTIVE',
-            },
-          })
-        : await tx.user.create({
-            data: {
-              email,
-              fullName: cleanName,
-              phone: cleanPhone,
-              passwordHash,
-              role: 'ADMIN',
-              accountStatus: 'ACTIVE',
-            },
-          });
-
-      for (const permission of ALL_ADMIN_PERMISSIONS) {
-        await tx.adminPermission.upsert({
-          where: {
-            userId_permission: {
-              userId: user.id,
-              permission,
-            },
-          },
-          create: {
-            userId: user.id,
-            permission,
-          },
-          update: {},
-        });
-      }
-
-      const hydrated = await tx.user.findUnique({
-        where: { id: user.id },
-        include: { adminPermissions: true },
-      });
-      return mapUserToProfile(hydrated!);
-    });
+    if (!user || user.accountStatus !== 'ACTIVE') return null;
+    return mapUserToProfile(user);
   }
 
   async checkRegistration(input: { email?: string; phone?: string }): Promise<{
@@ -374,10 +385,12 @@ export class StoreRepository {
       this.prisma.product.findMany({
         where: { status: 'ACTIVE' },
         orderBy: { createdAt: 'desc' },
+        include: PRODUCT_RELATIONS,
       }),
       this.prisma.review.findMany({
         where: { status: 'APPROVED' },
         orderBy: { createdAt: 'desc' },
+        include: { media: { orderBy: { sortOrder: 'asc' } } },
       }),
       this.loadSettingsFromDb(),
     ]);
@@ -447,7 +460,8 @@ export class StoreRepository {
         ? normalizedPayload.bkashTransactionId?.trim()
         : undefined;
 
-    return this.prisma.$transaction(async (tx) => {
+    try {
+      return await this.prisma.$transaction(async (tx) => {
       if (idempotencyKey) {
         const existing = await tx.order.findUnique({
           where: { idempotencyKey },
@@ -485,20 +499,34 @@ export class StoreRepository {
 
       // Row-level lock inside MySQL InnoDB transaction to prevent concurrent overselling
       if (typeof (tx as unknown as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function') {
+        uniqueProductIds.sort();
         const placeholders = uniqueProductIds.map(() => '?').join(', ');
         await tx.$queryRawUnsafe(
-          `SELECT id FROM Product WHERE id IN (${placeholders}) FOR UPDATE`,
+          `SELECT id FROM products WHERE id IN (${placeholders}) FOR UPDATE`,
           ...uniqueProductIds,
         );
+        const variantIds = Array.from(
+          new Set(normalizedPayload.items.map((item) => item.variantId).filter(Boolean)),
+        ).sort();
+        if (variantIds.length > 0) {
+          const variantPlaceholders = variantIds.map(() => '?').join(', ');
+          await tx.$queryRawUnsafe(
+            `SELECT id FROM product_variants WHERE id IN (${variantPlaceholders}) FOR UPDATE`,
+            ...variantIds,
+          );
+        }
       }
 
       const productRows = await tx.product.findMany({
         where: { id: { in: uniqueProductIds } },
+        include: PRODUCT_RELATIONS,
       });
       const productMap = new Map(productRows.map((p) => [p.id, mapProductToDto(p)]));
 
       // Aggregate requested quantity per (productId, variantId) to catch duplicate line items
       const requestedCounts = new Map<string, number>();
+      const productQuantities = new Map<string, number>();
+      const variantQuantities = new Map<string, number>();
       for (const reqItem of normalizedPayload.items) {
         const qty = Math.floor(Number(reqItem.quantity) || 0);
         if (qty <= 0) {
@@ -506,6 +534,10 @@ export class StoreRepository {
         }
         const key = `${reqItem.productId}::${reqItem.variantId || ''}`;
         requestedCounts.set(key, (requestedCounts.get(key) || 0) + qty);
+        productQuantities.set(reqItem.productId, (productQuantities.get(reqItem.productId) || 0) + qty);
+        if (reqItem.variantId) {
+          variantQuantities.set(reqItem.variantId, (variantQuantities.get(reqItem.variantId) || 0) + qty);
+        }
       }
 
       const resolvedItems: {
@@ -533,6 +565,9 @@ export class StoreRepository {
           throw new AppError(400, 'One or more products are unavailable.');
         }
         const qty = Math.floor(Number(reqItem.quantity) || 0);
+        if (prod.variants.length > 0 && !reqItem.variantId) {
+          throw new AppError(400, `Choose an option for "${prod.title}" before checkout.`);
+        }
         const variant = reqItem.variantId
           ? prod.variants.find((v) => v.id === reqItem.variantId)
           : undefined;
@@ -571,6 +606,7 @@ export class StoreRepository {
 
       // Apply & validate coupon atomically from MySQL
       let couponDto: Coupon | null = null;
+      let claimedCouponId: string | undefined;
       const preTotals = calculateCartTotals(
         normalizedPayload.items,
         Array.from(productMap.values()),
@@ -602,6 +638,7 @@ export class StoreRepository {
           throw new AppError(409, 'This promo code has reached its usage limit.');
         }
         couponDto = candidate;
+        claimedCouponId = couponRow.id;
       }
 
       const totals = calculateCartTotals(
@@ -614,13 +651,31 @@ export class StoreRepository {
 
       // Persist stock & salesCount updates + automatic badges
       const rules = normalizeTagRules(settings.tagRules);
+      for (const [variantId, quantity] of variantQuantities) {
+        const updated = await tx.productVariant.updateMany({
+          where: { id: variantId, stock: { gte: quantity } },
+          data: { stock: { decrement: quantity } },
+        });
+        if (updated.count !== 1) {
+          throw new AppError(409, 'Stock changed while checkout was being placed. Please refresh your bag.');
+        }
+      }
       for (const updatedProd of workingProducts.values()) {
         const orig = productMap.get(updatedProd.id)!;
         if (orig.salesCount === updatedProd.salesCount && orig.stock === updatedProd.stock) {
           continue;
         }
-        const origRow = productRows.find((r) => r.id === updatedProd.id)!;
-        const specs = parseProductSpecs(origRow.specifications);
+        const quantity = productQuantities.get(updatedProd.id) ?? 0;
+        const stockResult = await tx.product.updateMany({
+          where: { id: updatedProd.id, stock: { gte: quantity } },
+          data: {
+            stock: { decrement: quantity },
+            salesCount: { increment: quantity },
+          },
+        });
+        if (stockResult.count !== 1) {
+          throw new AppError(409, `Insufficient stock for "${updatedProd.title}". Please refresh your bag.`);
+        }
         const nextBadge = resolveProductBadge(
           {
             badge: updatedProd.badge,
@@ -632,13 +687,13 @@ export class StoreRepository {
         await tx.product.update({
           where: { id: updatedProd.id },
           data: {
-            stock: updatedProd.stock,
-            salesCount: updatedProd.salesCount,
-            specifications: {
-              ...specs,
-              variants: updatedProd.variants,
-              badge: nextBadge,
-            } as unknown as Prisma.InputJsonValue,
+            badge: nextBadge ?? null,
+            badgeMode: updatedProd.badgeMode === 'manual'
+              ? 'MANUAL'
+              : updatedProd.badgeMode === 'none'
+                ? 'NONE'
+                : 'AUTO',
+            featured: Boolean(nextBadge),
           },
         });
       }
@@ -671,8 +726,7 @@ export class StoreRepository {
           paymentMethod: normalizedPayload.paymentMethod,
           paymentStatus: initialPaymentStatus,
           orderStatus: 'PENDING',
-          bkashNumber: bkashNum ?? null,
-          transactionId: bkashTrx ?? null,
+          couponId: claimedCouponId ?? null,
           couponCode: couponDto?.code ?? null,
           shippingAddressSnapshot: {
             ...normalizedPayload.shippingAddress,
@@ -694,12 +748,31 @@ export class StoreRepository {
           payments: {
             create: {
               method: normalizedPayload.paymentMethod,
+              provider: normalizedPayload.paymentMethod === 'COD' ? 'COD' : 'BKASH_SEND_MONEY',
               senderPhone: bkashNum ?? null,
               transactionId: bkashTrx ?? null,
               amount: roundMoney(totals.total),
               status: initialPaymentStatus,
             },
           },
+          statusHistory: {
+            create: {
+              nextFulfillmentStatus: 'PENDING',
+              nextPaymentStatus: initialPaymentStatus,
+              note: 'Order created at checkout.',
+            },
+          },
+          ...(couponDto && claimedCouponId
+            ? {
+                couponRedemption: {
+                  create: {
+                    couponId: claimedCouponId,
+                    code: couponDto.code,
+                    discount: roundMoney(totals.discountAmount),
+                  },
+                },
+              }
+            : {}),
         },
         include: {
           items: true,
@@ -708,18 +781,29 @@ export class StoreRepository {
       });
 
       return { order: mapOrderToDto(created), idempotentReplay: false };
-    });
+      }, { isolationLevel: 'ReadCommitted', maxWait: 5000, timeout: 15000 });
+    } catch (error) {
+      if (idempotencyKey && typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+        const replay = await this.prisma.order.findUnique({
+          where: { idempotencyKey },
+          include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
+        });
+        if (replay) return { order: mapOrderToDto(replay), idempotentReplay: true };
+      }
+      throw error;
+    }
   }
 
   async trackOrdersByPhone(input: { phone?: string; otp?: string }): Promise<Order[]> {
     const cleanPhone = normalizePhoneNumber(String(input.phone || ''));
-    if (cleanPhone.length < 6) {
-      throw new AppError(400, 'Enter a valid phone number used when ordering.');
+    if (!isValidBangladeshPhoneNumber(input.phone)) {
+      throw new AppError(400, 'Enter a valid Bangladesh mobile number used when ordering.');
     }
-    if (!verifyOrderTrackingOtp(String(input.otp || ''))) {
-      throw new AppError(401, 'Invalid OTP. Please enter 111 to verify and track your orders.');
+    if (!verifyOrderTrackingOtp(String(input.otp || ''), process.env.ORDER_TRACKING_OTP?.trim() || undefined)) {
+      throw new AppError(401, 'Invalid verification code. Please check the code and try again.');
     }
     const candidates = await this.prisma.order.findMany({
+      where: { customerPhone: cleanPhone },
       include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
       orderBy: { createdAt: 'desc' },
     });
@@ -766,7 +850,8 @@ export class StoreRepository {
     if (
       input.phone &&
       input.otp &&
-      verifyOrderTrackingOtp(input.otp) &&
+      isValidBangladeshPhoneNumber(input.phone) &&
+      verifyOrderTrackingOtp(input.otp, process.env.ORDER_TRACKING_OTP?.trim() || undefined) &&
       phoneNumbersMatch(dto.shippingAddress.phone, input.phone)
     ) {
       return dto;
@@ -880,7 +965,7 @@ export class StoreRepository {
       if (list.length >= 4) break;
       if (typeof rawItem === 'string') {
         const clean = rawItem.trim();
-        if (isSafeReviewImageSource(clean)) {
+        if (clean.startsWith('https://') && isSafeReviewImageSource(clean)) {
           list.push({
             id: `med-${crypto.randomBytes(4).toString('hex')}`,
             type: 'image',
@@ -894,7 +979,8 @@ export class StoreRepository {
         const cleanUrl = typeof candidate.url === 'string' ? candidate.url.trim() : '';
         const type = candidate.type === 'video' ? 'video' : 'image';
         const valid =
-          type === 'video' ? isSafeReviewVideoSource(cleanUrl) : isSafeReviewImageSource(cleanUrl);
+          cleanUrl.startsWith('https://') &&
+          (type === 'video' ? isSafeReviewVideoSource(cleanUrl) : isSafeReviewImageSource(cleanUrl));
         if (valid) {
           list.push({
             id:
@@ -957,11 +1043,19 @@ export class StoreRepository {
           authorName: (input.authorName || user.displayName || 'Verified Buyer').trim().slice(0, 120),
           rating: ratingNum,
           comment,
-          media: sanitizedMedia as unknown as Prisma.InputJsonValue,
+          media: {
+            create: sanitizedMedia.map((item, sortOrder) => ({
+              type: item.type === 'video' ? 'VIDEO' : 'IMAGE',
+              url: item.url,
+              publicId: getCloudinaryPublicIdFromUrl(item.url) ?? null,
+              sortOrder,
+            })),
+          },
           verifiedPurchase: true,
-          featuredOnHome: sanitizedMedia.length > 0,
-          status: 'APPROVED',
+          featuredOnHome: false,
+          status: 'PENDING',
         },
+        include: { media: { orderBy: { sortOrder: 'asc' } } },
       });
       await this.recomputeProductRatingTx(tx, productId);
       return reviewRow;
@@ -980,10 +1074,14 @@ export class StoreRepository {
     settings: StoreSettings;
   }> {
     const [products, categories, orders, users, coupons, reviews, settings] = await Promise.all([
-      this.prisma.product.findMany({ orderBy: { createdAt: 'desc' } }),
+      this.prisma.product.findMany({ orderBy: { createdAt: 'desc' }, include: PRODUCT_RELATIONS }),
       this.prisma.category.findMany({ orderBy: { sortOrder: 'asc' } }),
       this.prisma.order.findMany({
-        include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
+        include: {
+          items: true,
+          payments: { orderBy: { createdAt: 'desc' } },
+          statusHistory: { orderBy: { createdAt: 'asc' } },
+        },
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.user.findMany({
@@ -991,7 +1089,10 @@ export class StoreRepository {
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.coupon.findMany({ orderBy: { createdAt: 'desc' } }),
-      this.prisma.review.findMany({ orderBy: { createdAt: 'desc' } }),
+      this.prisma.review.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { media: { orderBy: { sortOrder: 'asc' } } },
+      }),
       this.loadSettingsFromDb(),
     ]);
 
@@ -1051,7 +1152,9 @@ export class StoreRepository {
     if (!Array.isArray(rawImages)) return [];
     return rawImages
       .filter((u): u is string => typeof u === 'string' && isSafeProductImageSource(u))
-      .map((u) => u.trim());
+      .map((u) => u.trim())
+      .filter(isPersistableProductMediaUrl)
+      .filter((url, index, urls) => urls.indexOf(url) === index);
   }
 
   private normalizeImageNames(rawNames: unknown, validImages: string[]): Record<string, string> {
@@ -1071,7 +1174,8 @@ export class StoreRepository {
     return rawVariants.map((v, idx) => {
       const item = v as Partial<ProductVariant>;
       const imageUrl =
-        typeof item.imageUrl === 'string' && isSafeProductImageSource(item.imageUrl)
+        typeof item.imageUrl === 'string' && isSafeProductImageSource(item.imageUrl) &&
+        isPersistableProductMediaUrl(item.imageUrl.trim())
           ? item.imageUrl.trim()
           : undefined;
       return {
@@ -1087,7 +1191,7 @@ export class StoreRepository {
     });
   }
 
-  async createProduct(input: Record<string, unknown>): Promise<Product> {
+  async createProduct(input: Record<string, unknown>, actorUserId?: string): Promise<Product> {
     const title = String(input.title || '').trim();
     const sku = String(input.sku || '').trim();
     const categoryId = String(input.categoryId || '').trim();
@@ -1128,8 +1232,9 @@ export class StoreRepository {
       candidateSlug = `${candidateSlug}-${crypto.randomBytes(2).toString('hex')}`;
     }
 
-    const created = await this.prisma.product.create({
-      data: {
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.product.create({
+        data: {
         name: title.slice(0, 200),
         slug: candidateSlug.slice(0, 200),
         description: String(input.description || ''),
@@ -1141,31 +1246,32 @@ export class StoreRepository {
             : null,
         costPerItem: roundMoney(Number(input.costPerItem || 0)),
         categoryId,
-        images: finalImages as unknown as Prisma.InputJsonValue,
-        imageMetadata: { imageNames } as unknown as Prisma.InputJsonValue,
         stock: totalStock,
         sku: sku.slice(0, 100),
         status: input.status === 'draft' ? 'DRAFT' : 'ACTIVE',
         featured: Boolean(badge),
-        specifications: {
-          specs: Array.isArray(input.specs) ? input.specs.map((s) => String(s)) : [],
-          dimensions: String(input.dimensions || 'Standard Studio Size'),
-          tags,
-          variants,
-          badge,
-          badgeMode,
-        } as unknown as Prisma.InputJsonValue,
-        rating: 5.0,
+        dimensions: String(input.dimensions || 'Standard Studio Size').slice(0, 255),
+        specifications: (Array.isArray(input.specs) ? input.specs.map((s) => String(s)) : []) as unknown as Prisma.InputJsonValue,
+        badge: badge ?? null,
+        badgeMode: badgeMode === 'manual' ? 'MANUAL' : badgeMode === 'none' ? 'NONE' : 'AUTO',
+        rating: 0.0,
         reviewCount: 0,
         salesCount: 0,
       },
+      });
+      await this.persistProductRelationsTx(tx, row.id, finalImages, imageNames, variants, tags);
+      await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCT_CREATED', 'product', row.id, {
+        title: row.name,
+        sku: row.sku,
+      });
+      return tx.product.findUniqueOrThrow({ where: { id: row.id }, include: PRODUCT_RELATIONS });
     });
 
     return mapProductToDto(created);
   }
 
-  async updateProduct(id: string, input: Record<string, unknown>): Promise<Product> {
-    const existing = await this.prisma.product.findUnique({ where: { id } });
+  async updateProduct(id: string, input: Record<string, unknown>, actorUserId?: string): Promise<Product> {
+    const existing = await this.prisma.product.findUnique({ where: { id }, include: PRODUCT_RELATIONS });
     if (!existing) {
       throw new AppError(404, 'Product not found.');
     }
@@ -1211,9 +1317,10 @@ export class StoreRepository {
 
     const nextSlug = input.slug !== undefined ? slugify(String(input.slug)) : existingDto.slug;
 
-    const updated = await this.prisma.product.update({
-      where: { id },
-      data: {
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.product.update({
+        where: { id },
+        data: {
         name: input.title !== undefined ? String(input.title).trim().slice(0, 200) : existing.name,
         slug: nextSlug || existing.slug,
         description:
@@ -1238,8 +1345,6 @@ export class StoreRepository {
             : decimalToNumber(existing.costPerItem),
         categoryId:
           input.categoryId !== undefined ? String(input.categoryId) : existing.categoryId,
-        images: finalImages as unknown as Prisma.InputJsonValue,
-        imageMetadata: { imageNames: nextImageNames } as unknown as Prisma.InputJsonValue,
         stock: totalStock,
         sku: input.sku !== undefined ? String(input.sku).trim().slice(0, 100) : existing.sku,
         status:
@@ -1249,19 +1354,21 @@ export class StoreRepository {
               ? 'ACTIVE'
               : existing.status,
         featured: Boolean(resolvedBadge),
-        specifications: {
-          specs:
-            input.specs !== undefined && Array.isArray(input.specs)
-              ? input.specs.map((s) => String(s))
-              : existingDto.specs,
-          dimensions:
-            input.dimensions !== undefined ? String(input.dimensions) : existingDto.dimensions,
-          tags: nextTags,
-          variants: nextVariants,
-          badge: resolvedBadge,
-          badgeMode: nextBadgeMode,
-        } as unknown as Prisma.InputJsonValue,
-      },
+        specifications: (input.specs !== undefined && Array.isArray(input.specs)
+          ? input.specs.map((s) => String(s))
+          : existingDto.specs) as unknown as Prisma.InputJsonValue,
+        dimensions: input.dimensions !== undefined
+          ? String(input.dimensions).slice(0, 255)
+          : existing.dimensions,
+        badge: resolvedBadge ?? null,
+        badgeMode: nextBadgeMode === 'manual' ? 'MANUAL' : nextBadgeMode === 'none' ? 'NONE' : 'AUTO',
+        },
+      });
+      await this.persistProductRelationsTx(tx, id, finalImages, nextImageNames, nextVariants, nextTags);
+      await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCT_UPDATED', 'product', id, {
+        fields: Object.keys(input),
+      });
+      return tx.product.findUniqueOrThrow({ where: { id }, include: PRODUCT_RELATIONS });
     });
 
     return mapProductToDto(updated);
@@ -1270,13 +1377,13 @@ export class StoreRepository {
   async updateProductStock(
     id: string,
     input: { stock?: number; variantId?: string },
+    actorUserId?: string,
   ): Promise<Product> {
-    const existing = await this.prisma.product.findUnique({ where: { id } });
+    const existing = await this.prisma.product.findUnique({ where: { id }, include: PRODUCT_RELATIONS });
     if (!existing) {
       throw new AppError(404, 'Product not found.');
     }
     const dto = mapProductToDto(existing);
-    const specs = parseProductSpecs(existing.specifications);
     const variants = dto.variants.map((v) => ({ ...v }));
 
     if (typeof input.variantId === 'string' && variants.length > 0) {
@@ -1307,39 +1414,49 @@ export class StoreRepository {
       variants,
     );
 
-    const updated = await this.prisma.product.update({
-      where: { id },
-      data: {
+    const updated = await this.prisma.$transaction(async (tx) => {
+      for (const variant of variants) {
+        await tx.productVariant.update({ where: { id: variant.id }, data: { stock: variant.stock } });
+      }
+      await tx.product.update({ where: { id }, data: { stock: finalStock } });
+      await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCT_STOCK_UPDATED', 'product', id, {
         stock: finalStock,
-        specifications: {
-          ...specs,
-          variants,
-        } as unknown as Prisma.InputJsonValue,
-      },
+        variantId: input.variantId ?? null,
+      });
+      return tx.product.findUniqueOrThrow({ where: { id }, include: PRODUCT_RELATIONS });
     });
 
     return mapProductToDto(updated);
   }
 
-  async deleteProduct(id: string): Promise<void> {
+  async deleteProduct(id: string, actorUserId?: string): Promise<void> {
     const existing = await this.prisma.product.findUnique({ where: { id }, select: { id: true } });
     if (!existing) {
       throw new AppError(404, 'Product not found.');
     }
-    await this.prisma.product.delete({ where: { id } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.product.delete({ where: { id } });
+      await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCT_DELETED', 'product', id);
+    });
   }
 
   async bulkUpdateProducts(input: {
     ids?: string[];
     action?: string;
     tag?: string;
-  }): Promise<void> {
+  }, actorUserId?: string): Promise<void> {
     const ids = Array.isArray(input.ids) ? input.ids.map(String) : [];
     const action = String(input.action || '');
     if (ids.length === 0) return;
 
     if (action === 'delete') {
-      await this.prisma.product.deleteMany({ where: { id: { in: ids } } });
+      await this.prisma.$transaction(async (tx) => {
+        const deleted = await tx.product.deleteMany({ where: { id: { in: ids } } });
+        await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCTS_BULK_DELETED', 'product', undefined, {
+          ids,
+          deletedCount: deleted.count,
+        });
+      });
       return;
     }
 
@@ -1347,39 +1464,40 @@ export class StoreRepository {
     const cleanTag = typeof input.tag === 'string' ? input.tag.trim().slice(0, 40) : '';
 
     await this.prisma.$transaction(async (tx) => {
-      const targets = await tx.product.findMany({ where: { id: { in: ids } } });
+      const targets = await tx.product.findMany({ where: { id: { in: ids } }, include: PRODUCT_RELATIONS });
       for (const row of targets) {
-        const specs = parseProductSpecs(row.specifications);
+        const product = mapProductToDto(row);
         let nextStatus = row.status;
-        let nextSpecs = { ...specs };
+        let nextBadge = row.badge ?? undefined;
+        let nextBadgeMode = row.badgeMode.toLowerCase() as 'auto' | 'manual' | 'none';
+        let nextTags = [...product.tags];
 
         if (action === 'active') nextStatus = 'ACTIVE';
         else if (action === 'draft') nextStatus = 'DRAFT';
         else if (action === 'badge-auto') {
-          nextSpecs.badgeMode = 'auto';
-          nextSpecs.badge = resolveProductBadge(
-            { badge: specs.badge, badgeMode: 'auto', salesCount: row.salesCount },
+          nextBadgeMode = 'auto';
+          nextBadge = resolveProductBadge(
+            { badge: row.badge ?? undefined, badgeMode: 'auto', salesCount: row.salesCount },
             settings,
           );
         } else if (action === 'badge-trending') {
-          nextSpecs.badgeMode = 'manual';
-          nextSpecs.badge = 'Trending';
+          nextBadgeMode = 'manual';
+          nextBadge = 'Trending';
         } else if (action === 'badge-viral') {
-          nextSpecs.badgeMode = 'manual';
-          nextSpecs.badge = 'Viral';
+          nextBadgeMode = 'manual';
+          nextBadge = 'Viral';
         } else if (action === 'badge-limited') {
-          nextSpecs.badgeMode = 'manual';
-          nextSpecs.badge = 'Limited Run';
+          nextBadgeMode = 'manual';
+          nextBadge = 'Limited Run';
         } else if (action === 'badge-none') {
-          nextSpecs.badgeMode = 'none';
-          nextSpecs.badge = undefined;
+          nextBadgeMode = 'none';
+          nextBadge = undefined;
         } else if (action === 'add-tag' && cleanTag) {
-          const existingTags = nextSpecs.tags ?? [];
-          if (!existingTags.some((t) => t.toLowerCase() === cleanTag.toLowerCase())) {
-            nextSpecs.tags = [...existingTags, cleanTag];
+          if (!nextTags.some((t) => t.toLowerCase() === cleanTag.toLowerCase())) {
+            nextTags = [...nextTags, cleanTag];
           }
         } else if (action === 'remove-tag' && cleanTag) {
-          nextSpecs.tags = (nextSpecs.tags ?? []).filter(
+          nextTags = nextTags.filter(
             (t) => t.toLowerCase() !== cleanTag.toLowerCase(),
           );
         }
@@ -1388,10 +1506,20 @@ export class StoreRepository {
           where: { id: row.id },
           data: {
             status: nextStatus,
-            specifications: nextSpecs as unknown as Prisma.InputJsonValue,
+            badge: nextBadge ?? null,
+            badgeMode: nextBadgeMode === 'manual' ? 'MANUAL' : nextBadgeMode === 'none' ? 'NONE' : 'AUTO',
+            featured: Boolean(nextBadge),
           },
         });
+        if (action === 'add-tag' || action === 'remove-tag') {
+          await this.persistProductRelationsTx(tx, row.id, product.images, product.imageNames ?? {}, product.variants, nextTags);
+        }
       }
+      await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCTS_BULK_UPDATED', 'product', undefined, {
+        ids,
+        action,
+        tag: cleanTag || null,
+      });
     });
   }
 
@@ -1399,6 +1527,7 @@ export class StoreRepository {
     currentUrl: string;
     newName: string;
     newUrl?: string;
+    actorUserId?: string;
   }): Promise<{ oldUrl: string; newUrl: string; fileName: string }> {
     const cleanUrl = input.currentUrl.trim();
     const nextUrl = (input.newUrl || cleanUrl).trim();
@@ -1407,51 +1536,18 @@ export class StoreRepository {
       throw new AppError(400, 'Current image URL and new name are required.');
     }
 
+    if (!cleanUrl || !cleanName) throw new AppError(400, 'Current image URL and new name are required.');
     await this.prisma.$transaction(async (tx) => {
-      const products = await tx.product.findMany();
-      for (const row of products) {
-        const imgs = Array.isArray(row.images) ? row.images.map(String) : [];
-        const specs = parseProductSpecs(row.specifications);
-        const variants = (specs.variants ?? []).map((v) => ({ ...v }));
-        const hasInImages = imgs.includes(cleanUrl);
-        const hasInVariants = variants.some((v) => v.imageUrl === cleanUrl);
-        if (!hasInImages && !hasInVariants) continue;
-
-        const updatedImages = imgs.map((u) => (u === cleanUrl ? nextUrl : u));
-        const imageNames = { ...(parseProductImageNames(row.imageMetadata) ?? {}) };
-        if (nextUrl !== cleanUrl) {
-          delete imageNames[cleanUrl];
-        }
-        imageNames[nextUrl] = cleanName;
-
-        const updatedVariants = variants.map((v) =>
-          v.imageUrl === cleanUrl ? { ...v, imageUrl: nextUrl } : v,
-        );
-
-        await tx.product.update({
-          where: { id: row.id },
-          data: {
-            images: updatedImages as unknown as Prisma.InputJsonValue,
-            imageMetadata: { imageNames } as unknown as Prisma.InputJsonValue,
-            specifications: {
-              ...specs,
-              variants: updatedVariants,
-            } as unknown as Prisma.InputJsonValue,
-          },
-        });
-      }
-
+      const media = await tx.productMedia.findMany({ where: { url: cleanUrl } });
+      if (media.length === 0) throw new AppError(404, 'Product media not found.');
       if (nextUrl !== cleanUrl) {
-        const categories = await tx.category.findMany();
-        for (const cat of categories) {
-          if (cat.image === cleanUrl) {
-            await tx.category.update({
-              where: { id: cat.id },
-              data: { image: nextUrl },
-            });
-          }
-        }
+        await tx.productMedia.updateMany({ where: { url: cleanUrl }, data: { url: nextUrl, publicId: getCloudinaryPublicIdFromUrl(nextUrl) ?? null } });
+        await tx.category.updateMany({ where: { image: cleanUrl }, data: { image: nextUrl } });
       }
+      await tx.productMedia.updateMany({ where: { url: nextUrl }, data: { displayName: cleanName } });
+      await this.recordAdminMutationTx(tx, input.actorUserId, 'PRODUCT_MEDIA_RENAMED', 'product_media', media[0].id, {
+        displayName: cleanName,
+      });
     });
 
     return {
@@ -1461,6 +1557,33 @@ export class StoreRepository {
     };
   }
 
+  async getProductMediaByUrl(url: string): Promise<{ id: string; publicId: string | null; mediaType: 'IMAGE' | 'VIDEO'; referenceCount: number }> {
+    const media = await this.prisma.productMedia.findFirst({ where: { url } });
+    if (!media) throw new AppError(404, 'Product media not found.');
+    const [productRefs, reviewRefs, categoryRefs] = await Promise.all([
+      media.publicId
+        ? this.prisma.productMedia.count({ where: { publicId: media.publicId } })
+        : this.prisma.productMedia.count({ where: { url } }),
+      media.publicId
+        ? this.prisma.reviewMedia.count({ where: { publicId: media.publicId } })
+        : this.prisma.reviewMedia.count({ where: { url } }),
+      this.prisma.category.count({ where: { image: url } }),
+    ]);
+    return {
+      id: media.id,
+      publicId: media.publicId,
+      mediaType: media.mediaType,
+      referenceCount: productRefs + reviewRefs + categoryRefs,
+    };
+  }
+
+  async deleteProductMediaById(id: string, actorUserId?: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.productMedia.delete({ where: { id } });
+      await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCT_MEDIA_DELETED', 'product_media', id);
+    });
+  }
+
   async createCategory(input: {
     name?: string;
     slug?: string;
@@ -1468,7 +1591,7 @@ export class StoreRepository {
     coverImage?: string;
     seoDescription?: string;
     featured?: boolean;
-  }): Promise<Category> {
+  }, actorUserId?: string): Promise<Category> {
     const name = String(input.name || '').trim();
     if (!name) {
       throw new AppError(400, 'Category name is required.');
@@ -1481,10 +1604,11 @@ export class StoreRepository {
     const coverImage =
       typeof input.coverImage === 'string' && isSafeProductImageSource(input.coverImage)
         ? input.coverImage.trim()
-        : '/src/assets/images/product_sunset_lamp_1797063300076.jpg';
+        : '/products/product_sunset_lamp_1797063300076.jpg';
 
-    const created = await this.prisma.category.create({
-      data: {
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.category.create({
+        data: {
         name: name.slice(0, 120),
         slug: slug.slice(0, 160),
         description: String(input.description || ''),
@@ -1494,6 +1618,12 @@ export class StoreRepository {
         status: input.featured === false ? 'HIDDEN' : 'ACTIVE',
         sortOrder: (maxSort._max.sortOrder ?? 0) + 1,
       },
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, 'CATEGORY_CREATED', 'category', row.id, {
+        name: row.name,
+        slug: row.slug,
+      });
+      return row;
     });
     return mapCategoryToDto(created);
   }
@@ -1508,14 +1638,16 @@ export class StoreRepository {
       seoDescription?: string;
       featured?: boolean;
     },
+    actorUserId?: string,
   ): Promise<Category> {
     const existing = await this.prisma.category.findUnique({ where: { id } });
     if (!existing) {
       throw new AppError(404, 'Category not found.');
     }
-    const updated = await this.prisma.category.update({
-      where: { id },
-      data: {
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.category.update({
+        where: { id },
+        data: {
         name: input.name !== undefined ? String(input.name).trim().slice(0, 120) : existing.name,
         slug: input.slug !== undefined ? slugify(String(input.slug)) : existing.slug,
         description:
@@ -1535,20 +1667,26 @@ export class StoreRepository {
               ? 'ACTIVE'
               : 'HIDDEN'
             : existing.status,
-      },
+        },
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, 'CATEGORY_UPDATED', 'category', id, {
+        fields: Object.keys(input),
+      });
+      return row;
     });
     return mapCategoryToDto(updated);
   }
 
-  async deleteCategory(id: string): Promise<void> {
+  async deleteCategory(id: string, actorUserId?: string): Promise<void> {
     const count = await this.prisma.product.count({ where: { categoryId: id } });
     if (count > 0) {
       throw new AppError(409, 'Move or delete products in this category before deleting it.');
     }
-    const deleted = await this.prisma.category.deleteMany({ where: { id } });
-    if (deleted.count === 0) {
-      throw new AppError(404, 'Category not found.');
-    }
+    await this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.category.deleteMany({ where: { id } });
+      if (deleted.count === 0) throw new AppError(404, 'Category not found.');
+      await this.recordAdminMutationTx(tx, actorUserId, 'CATEGORY_DELETED', 'category', id);
+    });
   }
 
   async updateAdminOrder(
@@ -1564,6 +1702,7 @@ export class StoreRepository {
     },
   ): Promise<Order> {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe('SELECT id FROM orders WHERE id = ? FOR UPDATE', orderId);
       const order = await tx.order.findUnique({
         where: { id: orderId },
         include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
@@ -1589,21 +1728,32 @@ export class StoreRepository {
         const rules = normalizeTagRules(settings.tagRules);
         for (const item of order.items) {
           if (!item.productId) continue;
+          await tx.$queryRawUnsafe('SELECT id FROM products WHERE id = ? FOR UPDATE', item.productId);
+          if (item.variantId) {
+            await tx.$queryRawUnsafe('SELECT id FROM product_variants WHERE id = ? FOR UPDATE', item.variantId);
+          }
           const prod = await tx.product.findUnique({ where: { id: item.productId } });
           if (!prod) continue;
-          const specs = parseProductSpecs(prod.specifications);
-          const variants = (specs.variants ?? []).map((v) => ({ ...v }));
           let nextStock = prod.stock;
-          if (item.variantId && variants.length > 0) {
-            const v = variants.find((vr) => vr.id === item.variantId);
-            if (v) v.stock += item.quantity;
-            nextStock = computeTotalStock(prod.stock, variants);
+          if (item.variantId) {
+            const variant = await tx.productVariant.findUnique({ where: { id: item.variantId } });
+            if (variant && variant.productId === prod.id) {
+              await tx.productVariant.update({
+                where: { id: variant.id },
+                data: { stock: { increment: item.quantity } },
+              });
+              const aggregate = await tx.productVariant.aggregate({
+                where: { productId: prod.id },
+                _sum: { stock: true },
+              });
+              nextStock = aggregate._sum.stock ?? 0;
+            }
           } else {
             nextStock += item.quantity;
           }
           const nextSales = Math.max(0, prod.salesCount - item.quantity);
           const nextBadge = resolveProductBadge(
-            { badge: specs.badge, badgeMode: specs.badgeMode, salesCount: nextSales },
+            { badge: prod.badge ?? undefined, badgeMode: prod.badgeMode.toLowerCase() as 'auto' | 'manual' | 'none', salesCount: nextSales },
             rules,
           );
           await tx.product.update({
@@ -1611,11 +1761,8 @@ export class StoreRepository {
             data: {
               stock: nextStock,
               salesCount: nextSales,
-              specifications: {
-                ...specs,
-                variants,
-                badge: nextBadge,
-              } as unknown as Prisma.InputJsonValue,
+              badge: nextBadge ?? null,
+              featured: Boolean(nextBadge),
             },
           });
         }
@@ -1670,7 +1817,10 @@ export class StoreRepository {
             status: nextPaymentStatus,
             verifiedBy: markVerified ? adminUserId : latestPayment.verifiedBy,
             verifiedAt: markVerified ? new Date() : latestPayment.verifiedAt,
-            notes: input.paymentNotes !== undefined ? input.paymentNotes.slice(0, 255) : latestPayment.notes,
+            transactionId: nextPaymentStatus === 'REJECTED' ? null : latestPayment.transactionId,
+            notes: nextPaymentStatus === 'REJECTED' && latestPayment.transactionId
+              ? `Rejected TrxID ${latestPayment.transactionId}${input.paymentNotes ? `; ${input.paymentNotes}` : ''}`.slice(0, 255)
+              : input.paymentNotes !== undefined ? input.paymentNotes.slice(0, 255) : latestPayment.notes,
           },
         });
       }
@@ -1690,11 +1840,57 @@ export class StoreRepository {
               ? input.trackingNumber.trim().slice(0, 120) || null
               : order.trackingNumber,
         },
-        include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
+        include: {
+          items: true,
+          payments: { orderBy: { createdAt: 'desc' } },
+          statusHistory: { orderBy: { createdAt: 'asc' } },
+        },
       });
 
+      const fulfillmentChanged = previousFulfillment !== nextFulfillment;
+      const paymentChanged = order.paymentStatus !== nextPaymentStatus;
+      if (fulfillmentChanged || paymentChanged) {
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId,
+            actorUserId: adminUserId,
+            previousFulfillmentStatus: order.orderStatus,
+            nextFulfillmentStatus: nextFulfillment,
+            previousPaymentStatus: order.paymentStatus,
+            nextPaymentStatus,
+            note: input.paymentNotes?.trim().slice(0, 500) || null,
+          },
+        });
+      }
+      if (fulfillmentChanged || paymentChanged || nextRefunded !== decimalToNumber(order.refundedAmount) ||
+          input.trackingCarrier !== undefined || input.trackingNumber !== undefined) {
+        const action = nextPaymentStatus === 'PAID' && order.paymentStatus !== 'PAID'
+          ? 'PAYMENT_VERIFIED'
+          : nextPaymentStatus === 'REJECTED' && order.paymentStatus !== 'REJECTED'
+            ? 'PAYMENT_REJECTED'
+            : nextFulfillment === 'CANCELLED' && order.orderStatus !== 'CANCELLED'
+              ? 'ORDER_CANCELLED'
+              : 'ORDER_UPDATED';
+        await tx.auditLog.create({
+          data: {
+            actorUserId: adminUserId,
+            action,
+            entityType: 'order',
+            entityId: orderId,
+            metadata: {
+              previousFulfillment,
+              nextFulfillment,
+              previousPayment: order.paymentStatus,
+              nextPayment: nextPaymentStatus,
+              refundedAmount: nextRefunded,
+              transactionId: latestPayment?.transactionId ?? null,
+            } as unknown as Prisma.InputJsonValue,
+          },
+        });
+      }
+
       return mapOrderToDto(updated);
-    });
+    }, { isolationLevel: 'ReadCommitted', maxWait: 5000, timeout: 15000 });
   }
 
   async verifyOrRejectPayment(input: {
@@ -1718,7 +1914,7 @@ export class StoreRepository {
     usageLimit?: number;
     expiresAt?: string;
     active?: boolean;
-  }): Promise<Coupon> {
+  }, actorUserId?: string): Promise<Coupon> {
     const cleanCode = String(input.code || '').trim().toUpperCase().slice(0, 60);
     if (!cleanCode) {
       throw new AppError(400, 'Promo code is required.');
@@ -1727,8 +1923,9 @@ export class StoreRepository {
     if (existing) {
       throw new AppError(409, 'Promo code already exists.');
     }
-    const created = await this.prisma.coupon.create({
-      data: {
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.coupon.create({
+        data: {
         code: cleanCode,
         discountType: input.type === 'FIXED' ? 'FIXED' : 'PERCENT',
         discountValue: roundMoney(Number(input.value || 10)),
@@ -1741,7 +1938,13 @@ export class StoreRepository {
         usageCount: 0,
         expiryDate: input.expiresAt ? new Date(input.expiresAt) : null,
         active: input.active ?? true,
-      },
+        },
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, 'COUPON_CREATED', 'coupon', row.id, {
+        code: row.code,
+        type: row.discountType,
+      });
+      return row;
     });
     return mapCouponToDto(created);
   }
@@ -1749,12 +1952,14 @@ export class StoreRepository {
   async updateCoupon(
     id: string,
     input: { active?: boolean; usageLimit?: number; value?: number },
+    actorUserId?: string,
   ): Promise<Coupon> {
     const existing = await this.prisma.coupon.findUnique({ where: { id } });
     if (!existing) throw new AppError(404, 'Promo code not found.');
-    const updated = await this.prisma.coupon.update({
-      where: { id },
-      data: {
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.coupon.update({
+        where: { id },
+        data: {
         active: input.active !== undefined ? Boolean(input.active) : existing.active,
         usageLimit:
           input.usageLimit !== undefined
@@ -1764,14 +1969,22 @@ export class StoreRepository {
           input.value !== undefined
             ? roundMoney(Number(input.value))
             : decimalToNumber(existing.discountValue),
-      },
+        },
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, 'COUPON_UPDATED', 'coupon', id, {
+        fields: Object.keys(input),
+      });
+      return row;
     });
     return mapCouponToDto(updated);
   }
 
-  async deleteCoupon(id: string): Promise<void> {
-    const deleted = await this.prisma.coupon.deleteMany({ where: { id } });
-    if (deleted.count === 0) throw new AppError(404, 'Promo code not found.');
+  async deleteCoupon(id: string, actorUserId?: string): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const deleted = await tx.coupon.deleteMany({ where: { id } });
+      if (deleted.count === 0) throw new AppError(404, 'Promo code not found.');
+      await this.recordAdminMutationTx(tx, actorUserId, 'COUPON_DELETED', 'coupon', id);
+    });
   }
 
   async createAdminReview(
@@ -1809,13 +2022,26 @@ export class StoreRepository {
           authorName: authorName.slice(0, 120),
           rating: ratingNum,
           comment,
-          media: sanitizedMedia as unknown as Prisma.InputJsonValue,
           featuredOnHome: input.featuredOnHome ?? sanitizedMedia.length > 0,
           verifiedPurchase: input.verifiedPurchase ?? true,
           status: statusPrisma,
+          media: {
+            create: sanitizedMedia.map((item, sortOrder) => ({
+              type: item.type === 'video' ? 'VIDEO' : 'IMAGE',
+              url: item.url,
+              publicId: getCloudinaryPublicIdFromUrl(item.url) ?? null,
+              sortOrder,
+            })),
+          },
         },
+        include: { media: { orderBy: { sortOrder: 'asc' } } },
       });
       await this.recomputeProductRatingTx(tx, productId);
+      await this.recordAdminMutationTx(tx, adminUser.uid, 'REVIEW_CREATED', 'review', reviewRow.id, {
+        productId,
+        status: statusPrisma,
+        mediaCount: sanitizedMedia.length,
+      });
       return reviewRow;
     });
 
@@ -1825,6 +2051,7 @@ export class StoreRepository {
   async updateAdminReview(
     id: string,
     input: { status?: 'approved' | 'pending' | 'hidden'; featuredOnHome?: boolean },
+    actorUserId?: string,
   ): Promise<Review> {
     const updated = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.review.findUnique({ where: { id } });
@@ -1848,24 +2075,31 @@ export class StoreRepository {
               ? input.featuredOnHome
               : existing.featuredOnHome,
         },
+        include: { media: { orderBy: { sortOrder: 'asc' } } },
       });
       await this.recomputeProductRatingTx(tx, existing.productId);
+      await this.recordAdminMutationTx(tx, actorUserId, 'REVIEW_UPDATED', 'review', id, {
+        fields: Object.keys(input),
+      });
       return row;
     });
 
     return mapReviewToDto(updated);
   }
 
-  async deleteAdminReview(id: string): Promise<void> {
+  async deleteAdminReview(id: string, actorUserId?: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       const existing = await tx.review.findUnique({ where: { id } });
       if (!existing) throw new AppError(404, 'Review not found.');
       await tx.review.delete({ where: { id } });
       await this.recomputeProductRatingTx(tx, existing.productId);
+      await this.recordAdminMutationTx(tx, actorUserId, 'REVIEW_DELETED', 'review', id, {
+        productId: existing.productId,
+      });
     });
   }
 
-  async updateTagRules(input: Partial<TagRulesSettings>): Promise<StoreSettings> {
+  async updateTagRules(input: Partial<TagRulesSettings>, actorUserId?: string): Promise<StoreSettings> {
     return this.prisma.$transaction(async (tx) => {
       const current = await this.loadSettingsFromDb(tx);
       const nextTagRules = normalizeTagRules(input, current.tagRules);
@@ -1885,11 +2119,14 @@ export class StoreRepository {
         },
       });
       await this.syncProductBadgesWithRulesTx(tx, nextTagRules);
+      await this.recordAdminMutationTx(tx, actorUserId, 'TAG_RULES_CHANGED', 'store_settings', STORE_SETTINGS_KEY, {
+        thresholds: nextTagRules,
+      });
       return nextSettings;
     });
   }
 
-  async updateStoreSettings(input: Partial<StoreSettings>): Promise<StoreSettings> {
+  async updateStoreSettings(input: Partial<StoreSettings>, actorUserId?: string): Promise<StoreSettings> {
     return this.prisma.$transaction(async (tx) => {
       const current = await this.loadSettingsFromDb(tx);
       const nextSettings = normalizeStoreSettings(
@@ -1911,6 +2148,9 @@ export class StoreRepository {
         },
       });
       await this.syncProductBadgesWithRulesTx(tx, normalizeTagRules(nextSettings.tagRules));
+      await this.recordAdminMutationTx(tx, actorUserId, 'STORE_SETTINGS_UPDATED', 'store_settings', STORE_SETTINGS_KEY, {
+        fields: Object.keys(input),
+      });
       return nextSettings;
     });
   }

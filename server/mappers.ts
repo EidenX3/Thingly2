@@ -5,10 +5,15 @@ import type {
   Coupon as PrismaCoupon,
   Order as PrismaOrder,
   OrderItem as PrismaOrderItem,
+  OrderStatusHistory as PrismaOrderStatusHistory,
   Payment as PrismaPayment,
   Prisma,
   Product as PrismaProduct,
+  ProductMedia as PrismaProductMedia,
+  ProductTag as PrismaProductTag,
+  ProductVariant as PrismaProductVariant,
   Review as PrismaReview,
+  ReviewMedia as PrismaReviewMedia,
   User as PrismaUser,
 } from '@prisma/client';
 import { FIXED_CHECKOUT_COUNTRY, normalizeStoreSettings } from '../src/lib/catalog-utils.ts';
@@ -19,6 +24,7 @@ import type {
   Coupon,
   Order,
   OrderItem,
+  OrderStatusHistoryItem,
   OrderShippingAddress,
   PaymentMethod,
   PaymentStatus,
@@ -32,11 +38,6 @@ import type {
 
 export interface ProductSpecsJson {
   specs?: string[];
-  dimensions?: string;
-  tags?: string[];
-  variants?: ProductVariant[];
-  badge?: string;
-  badgeMode?: 'auto' | 'manual' | 'none';
 }
 
 export interface ProductImageMetadataJson {
@@ -103,20 +104,15 @@ export function mapCategoryToDto(cat: PrismaCategory): Category {
 }
 
 export function parseProductSpecs(raw: Prisma.JsonValue): ProductSpecsJson {
+  if (Array.isArray(raw)) {
+    return { specs: raw.map((s) => String(s)) };
+  }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return {};
   }
   const obj = raw as Record<string, unknown>;
   return {
     specs: Array.isArray(obj.specs) ? obj.specs.map((s) => String(s)) : [],
-    dimensions: typeof obj.dimensions === 'string' ? obj.dimensions : 'Standard Studio Size',
-    tags: Array.isArray(obj.tags) ? obj.tags.map((t) => String(t)) : [],
-    variants: Array.isArray(obj.variants) ? (obj.variants as ProductVariant[]) : [],
-    badge: typeof obj.badge === 'string' && obj.badge.trim() ? obj.badge.trim() : undefined,
-    badgeMode:
-      obj.badgeMode === 'auto' || obj.badgeMode === 'manual' || obj.badgeMode === 'none'
-        ? obj.badgeMode
-        : undefined,
   };
 }
 
@@ -136,10 +132,19 @@ export function parseProductImageNames(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-export function mapProductToDto(product: PrismaProduct): Product {
+export type ProductWithRelations = PrismaProduct & {
+  variants?: (PrismaProductVariant & { media?: PrismaProductMedia | null })[];
+  media?: PrismaProductMedia[];
+  productTags?: (PrismaProductTag & { tag: { name: string } })[];
+};
+
+export function mapProductToDto(product: ProductWithRelations): Product {
   const specsJson = parseProductSpecs(product.specifications);
-  const images = Array.isArray(product.images) ? product.images.map((img) => String(img)) : [];
-  const imageNames = parseProductImageNames(product.imageMetadata);
+  const media = [...(product.media ?? [])].sort((a, b) => a.sortOrder - b.sortOrder);
+  const images = media.map((item) => item.url);
+  const imageNames = Object.fromEntries(
+    media.filter((item) => item.displayName.trim()).map((item) => [item.url, item.displayName]),
+  );
 
   return {
     id: product.id,
@@ -147,9 +152,9 @@ export function mapProductToDto(product: PrismaProduct): Product {
     slug: product.slug,
     description: product.description,
     specs: specsJson.specs ?? [],
-    dimensions: specsJson.dimensions ?? 'Standard Studio Size',
+    dimensions: product.dimensions,
     categoryId: product.categoryId,
-    tags: specsJson.tags ?? [],
+    tags: (product.productTags ?? []).map((item) => item.tag.name),
     basePrice: decimalToNumber(product.price),
     compareAtPrice:
       product.compareAtPrice !== null && product.compareAtPrice !== undefined
@@ -160,22 +165,37 @@ export function mapProductToDto(product: PrismaProduct): Product {
     stock: product.stock,
     images,
     imageNames,
-    variants: specsJson.variants ?? [],
+    variants: [...(product.variants ?? [])]
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((variant) => ({
+        id: variant.id,
+        name: variant.name,
+        colorOption: variant.colorOption,
+        plugOption: variant.plugOption,
+        sku: variant.sku,
+        price: decimalToNumber(variant.price),
+        stock: variant.stock,
+        imageUrl: variant.media?.url ?? undefined,
+      })),
     status: product.status === 'ACTIVE' ? 'active' : 'draft',
     rating: decimalToNumber(product.rating),
     reviewCount: product.reviewCount,
     salesCount: product.salesCount,
-    badge: specsJson.badge,
-    badgeMode: specsJson.badgeMode,
+    badge: product.badge ?? undefined,
+    badgeMode: product.badgeMode.toLowerCase() as 'auto' | 'manual' | 'none',
     createdAt: product.createdAt.toISOString(),
     updatedAt: product.updatedAt.toISOString(),
   };
 }
 
-export function mapReviewToDto(review: PrismaReview): Review {
-  const rawMedia = Array.isArray(review.media)
-    ? (review.media as unknown as ReviewMediaItem[])
-    : [];
+export function mapReviewToDto(review: PrismaReview & { media?: PrismaReviewMedia[] }): Review {
+  const rawMedia: ReviewMediaItem[] = [...(review.media ?? [])]
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .map((item) => ({
+      id: item.id,
+      type: item.type === 'VIDEO' ? 'video' : 'image',
+      url: item.url,
+    }));
   const imageUrls = rawMedia.filter((m) => m.type === 'image').map((m) => m.url);
 
   return {
@@ -233,7 +253,11 @@ export function mapOrderItemToDto(item: PrismaOrderItem): OrderItem {
 }
 
 export function mapOrderToDto(
-  order: PrismaOrder & { items: PrismaOrderItem[]; payments?: PrismaPayment[] },
+  order: PrismaOrder & {
+    items: PrismaOrderItem[];
+    payments?: PrismaPayment[];
+    statusHistory?: PrismaOrderStatusHistory[];
+  },
 ): Order {
   const snapshot =
     order.shippingAddressSnapshot &&
@@ -272,8 +296,8 @@ export function mapOrderToDto(
     paymentMethod: order.paymentMethod as PaymentMethod,
     paymentStatus: order.paymentStatus as PaymentStatus,
     fulfillmentStatus: order.orderStatus,
-    bkashNumber: order.bkashNumber ?? latestPayment?.senderPhone ?? undefined,
-    bkashTransactionId: order.transactionId ?? latestPayment?.transactionId ?? undefined,
+    bkashNumber: latestPayment?.senderPhone ?? undefined,
+    bkashTransactionId: latestPayment?.transactionId ?? undefined,
     paymentVerifiedAt: latestPayment?.verifiedAt?.toISOString(),
     paymentVerifiedBy: latestPayment?.verifiedBy ?? undefined,
     paymentNotes: latestPayment?.notes ?? undefined,
@@ -287,6 +311,16 @@ export function mapOrderToDto(
     total: decimalToNumber(order.total),
     refundedAmount: decimalToNumber(order.refundedAmount),
     items: order.items.map(mapOrderItemToDto),
+    statusHistory: order.statusHistory?.map((item): OrderStatusHistoryItem => ({
+      id: item.id,
+      actorUserId: item.actorUserId ?? undefined,
+      previousFulfillmentStatus: item.previousFulfillmentStatus ?? undefined,
+      nextFulfillmentStatus: item.nextFulfillmentStatus ?? undefined,
+      previousPaymentStatus: item.previousPaymentStatus ?? undefined,
+      nextPaymentStatus: item.nextPaymentStatus ?? undefined,
+      note: item.note ?? undefined,
+      createdAt: item.createdAt.toISOString(),
+    })),
     createdAt: order.createdAt.toISOString(),
     updatedAt: order.updatedAt.toISOString(),
   };

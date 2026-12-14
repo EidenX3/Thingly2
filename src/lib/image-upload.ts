@@ -1,4 +1,4 @@
-import { isSafeReviewVideoSource, isSafeUploadedImageDataUrl } from './catalog-utils.ts';
+import { isSafeUploadedImageDataUrl } from './catalog-utils.ts';
 import type { ReviewMediaItem } from './types.ts';
 
 const MAX_VIDEO_BYTES = 8 * 1024 * 1024; // 8MB max per uploaded video
@@ -75,7 +75,6 @@ const ALLOWED_VIDEO_TYPES = new Set([
 
 async function uploadMediaToServer(
   dataUrl: string,
-  mimeType: string,
   authToken: string,
 ): Promise<ReviewMediaItem> {
   const res = await fetch('/api/uploads/review-media', {
@@ -84,7 +83,7 @@ async function uploadMediaToServer(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${authToken}`,
     },
-    body: JSON.stringify({ dataUrl, mimeType }),
+    body: JSON.stringify({ dataUrl }),
   });
   const data = (await res.json().catch(() => ({}))) as {
     media?: ReviewMediaItem;
@@ -101,6 +100,7 @@ export async function readReviewMediaFiles(
   maxItems = 3,
   authToken?: string | null,
 ): Promise<ReviewMediaItem[]> {
+  if (!authToken) throw new Error('Sign in before uploading review photos or videos.');
   const files = Array.from(fileList).slice(0, maxItems);
   const results: ReviewMediaItem[] = [];
 
@@ -120,20 +120,8 @@ export async function readReviewMediaFiles(
         throw new Error(`"${file.name}" exceeds the 8MB video upload limit.`);
       }
       const rawDataUrl = await readFileAsDataUrl(file);
-      const effectiveMime = ALLOWED_VIDEO_TYPES.has(normalizedType) ? normalizedType : 'video/mp4';
-
-      if (authToken) {
-        const uploaded = await uploadMediaToServer(rawDataUrl, effectiveMime, authToken);
-        results.push(uploaded);
-      } else if (isSafeReviewVideoSource(rawDataUrl)) {
-        results.push({
-          id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          type: 'video',
-          url: rawDataUrl,
-        });
-      } else {
-        throw new Error(`"${file.name}" must be MP4 or WebM format.`);
-      }
+      const uploaded = await uploadMediaToServer(rawDataUrl, authToken);
+      results.push(uploaded);
       continue;
     }
 
@@ -155,20 +143,8 @@ export async function readReviewMediaFiles(
       throw new Error(`"${file.name}" format is unsupported. Please use PNG, JPG, or WebP.`);
     }
 
-    if (authToken) {
-      try {
-        const uploaded = await uploadMediaToServer(finalImage, 'image/jpeg', authToken);
-        results.push(uploaded);
-        continue;
-      } catch {
-        // Fallback to inline raster data URL if server upload fails
-      }
-    }
-    results.push({
-      id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      type: 'image',
-      url: finalImage,
-    });
+    const uploaded = await uploadMediaToServer(finalImage, authToken);
+    results.push(uploaded);
   }
 
   return results;

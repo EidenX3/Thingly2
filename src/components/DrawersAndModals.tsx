@@ -27,6 +27,7 @@ export function DrawersAndModals() {
     setAuthModalOpen,
     loginWithEmail,
     registerWithEmail,
+    sendPasswordReset,
     navigate,
     toast,
   } = useStore();
@@ -115,6 +116,19 @@ export function DrawersAndModals() {
       }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    setAuthError(null);
+    setAuthSubmitting(true);
+    try {
+      await sendPasswordReset(email);
+      toast('If an account exists for that address, Firebase will send a password reset link.');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Could not send a password reset email.');
     } finally {
       setAuthSubmitting(false);
     }
@@ -510,6 +524,17 @@ export function DrawersAndModals() {
                   className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
                 />
               </div>
+
+              {authTab === 'signin' && (
+                <button
+                  type="button"
+                  onClick={() => void handlePasswordReset()}
+                  disabled={authSubmitting || !email.trim()}
+                  className="text-xs font-semibold text-[#4F46E5] hover:underline disabled:opacity-50"
+                >
+                  Forgot password? Send a reset link
+                </button>
+              )}
 
               {authError && <p className="text-xs text-red-600">{authError}</p>}
 

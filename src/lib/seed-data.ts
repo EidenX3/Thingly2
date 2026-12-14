@@ -2,7 +2,7 @@ import type { Category, Coupon, Order, Product, Review, StoreSettings } from './
 
 export const INITIAL_STORE_SETTINGS: StoreSettings = {
   announcementEnabled: true,
-  announcementText: 'Free shipping on all orders over ৳50 · Use code THINGLY15 for 15% off · 30-day studio trial',
+  announcementText: 'Free shipping on all orders over ৳5,000 · Use code THINGLY15 for 15% off · 30-day studio trial',
   heroTitle: 'Transform Your Space — Meet the Galaxy Starry Night Lamp',
   heroSubtitle:
     'Architectural ambient lighting, kinetic desk sculptures, and tactile objects curated to make every corner feel intentional.',
@@ -83,7 +83,7 @@ export const INITIAL_STORE_SETTINGS: StoreSettings = {
       {
         id: 'trust-dispatch',
         title: 'Fast Insured Dispatch',
-        description: 'Orders ship within 24 hours; complimentary over ৳50.',
+        description: 'Orders ship within 24 hours; complimentary over ৳5,000.',
       },
       {
         id: 'trust-trial',
@@ -104,9 +104,9 @@ export const INITIAL_STORE_SETTINGS: StoreSettings = {
     viralMinOrders: 320,
     customTagPresets: ['Trending', 'Viral', 'Limited Run', 'Giftable', 'RGB', 'Wireless'],
   },
-  shippingRate: 8.99,
-  freeShippingThreshold: 50,
-  taxRate: 0.08,
+  shippingRate: 80,
+  freeShippingThreshold: 5000,
+  taxRate: 0,
   contactEmail: 'concierge@thingly.store',
   updatedAt: '2026-12-01T10:00:00.000Z',
 };

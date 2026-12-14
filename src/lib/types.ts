@@ -135,6 +135,17 @@ export interface OrderShippingAddress {
   country: string;
 }
 
+export interface OrderStatusHistoryItem {
+  id: string;
+  actorUserId?: string;
+  previousFulfillmentStatus?: FulfillmentStatus;
+  nextFulfillmentStatus?: FulfillmentStatus;
+  previousPaymentStatus?: PaymentStatus;
+  nextPaymentStatus?: PaymentStatus;
+  note?: string;
+  createdAt: string;
+}
+
 export interface Order {
   id: string;
   orderNumber: string;
@@ -161,6 +172,7 @@ export interface Order {
   total: number;
   refundedAmount: number;
   items: OrderItem[];
+  statusHistory?: OrderStatusHistoryItem[];
   createdAt: string;
   updatedAt: string;
 }

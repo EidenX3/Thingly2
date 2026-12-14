@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,24 +7,16 @@ import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
+import { FirebaseConfigurationError, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
 import {
-  buildClearSessionCookieHeader,
-  buildSessionCookieHeader,
-  createSessionToken,
-  parseCookies,
-  SESSION_COOKIE_NAME,
-  verifySessionToken,
-} from './server/auth.ts';
-import {
-  deleteLocalProductMediaFile,
+  deleteCloudinaryMediaAsset,
   getMediaStorageProvider,
-  getSafeContentTypeForUpload,
-  getUploadRootDir,
-  renameLocalProductMediaFile,
+  isCloudinaryConfigured,
   uploadMediaAsset,
 } from './server/media-storage.ts';
 import { checkDatabaseHealth, DatabaseUnavailableError, getPrisma } from './server/prisma.ts';
 import { AppError, StoreRepository } from './server/store-repository.ts';
+import { bodySchemas, paramSchemas, querySchemas, validateBody, validateParams, validateQuery } from './server/validation.ts';
 import type {
   CheckoutPayload,
   FulfillmentStatus,
@@ -40,7 +33,6 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
 interface AuthedRequest extends Request {
   authUser?: UserProfile;
-  authViaCookie?: boolean;
 }
 
 function getRepo(): StoreRepository {
@@ -53,13 +45,6 @@ function asyncHandler(
   return (req: AuthedRequest, res: Response, next: NextFunction) => {
     void fn(req, res, next).catch(next);
   };
-}
-
-function isSecureRequestContext(req: Request): boolean {
-  if (req.secure) return true;
-  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
-  if (proto.includes('https')) return true;
-  return IS_PRODUCTION && (process.env.APP_URL || '').startsWith('https://');
 }
 
 function buildAllowedOrigins(): Set<string> {
@@ -82,34 +67,31 @@ function buildAllowedOrigins(): Set<string> {
   return allowed;
 }
 
-function extractTokenFromRequest(req: AuthedRequest): { token: string; viaCookie: boolean } | null {
+function extractTokenFromRequest(req: AuthedRequest): string | null {
   const header = req.headers.authorization;
   if (header && header.startsWith('Bearer ')) {
     const bearer = header.slice('Bearer '.length).trim();
-    if (bearer) {
-      return { token: bearer, viaCookie: false };
-    }
-  }
-  const cookies = parseCookies(req.headers.cookie);
-  const cookieToken = cookies[SESSION_COOKIE_NAME];
-  if (cookieToken) {
-    return { token: cookieToken, viaCookie: true };
+    if (bearer) return bearer;
   }
   return null;
 }
 
 async function resolveAuthUserFromRequest(req: AuthedRequest): Promise<UserProfile | undefined> {
-  const extracted = extractTokenFromRequest(req);
-  if (!extracted) return undefined;
-
-  const claims = verifySessionToken(extracted.token);
-  if (!claims) return undefined;
-
-  req.authViaCookie = extracted.viaCookie;
+  const token = extractTokenFromRequest(req);
+  if (!token) return undefined;
+  const claims = await verifyFirebaseIdToken(token);
+  if (!claims.email_verified || !claims.email) {
+    throw new AppError(403, 'Verify your email address before using your account.');
+  }
   const repo = getRepo();
-  const user = await repo.getUserById(claims.sub);
-  if (!user) return undefined;
-  return user;
+  const linkedUser = await repo.getUserByFirebaseUid(claims.uid);
+  if (linkedUser) return linkedUser;
+  return repo.syncFirebaseUser({
+    firebaseUid: claims.uid,
+    email: claims.email,
+    fullName: typeof claims.name === 'string' ? claims.name : undefined,
+    photoURL: typeof claims.picture === 'string' ? claims.picture : undefined,
+  });
 }
 
 async function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction) {
@@ -128,23 +110,13 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
       res.status(401).json({ error: 'Authentication required. Please sign in.' });
       return;
     }
-    // Lightweight CSRF check if a state-changing request relies solely on the session cookie
-    if (
-      req.authViaCookie &&
-      !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())
-    ) {
-      const origin = String(req.headers.origin || '').replace(/\/+$/, '');
-      const xrw = String(req.headers['x-requested-with'] || '');
-      const allowedOrigins = buildAllowedOrigins();
-      const originAllowed = !origin || !IS_PRODUCTION || allowedOrigins.has(origin);
-      if (!originAllowed && xrw !== 'fetch') {
-        res.status(403).json({ error: 'Cross-origin session mutation blocked.' });
-        return;
-      }
-    }
     req.authUser = user;
     next();
   } catch (err) {
+    if (err instanceof FirebaseConfigurationError) {
+      res.status(503).json({ error: err.message });
+      return;
+    }
     if (err instanceof DatabaseUnavailableError) {
       res.status(503).json({ error: err.message });
       return;
@@ -153,32 +125,20 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    res.status(401).json({ error: 'Invalid or expired session.' });
+    res.status(401).json({ error: 'Invalid or expired Firebase sign-in. Please sign in again.' });
   }
 }
 
-async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+function requireAdmin(permission: string) {
+  return async (req: AuthedRequest, res: Response, next: NextFunction) => {
   await requireAuth(req, res, () => {
-    if (req.authUser?.role !== 'ADMIN') {
-      res.status(403).json({ error: 'Administrator permissions required.' });
+    if (req.authUser?.role !== 'ADMIN' || !req.authUser.permissions?.includes(permission)) {
+      res.status(403).json({ error: 'Administrator permission required.' });
       return;
     }
     next();
   });
-}
-
-function issueSessionResponse(
-  req: Request,
-  res: Response,
-  user: UserProfile,
-  statusCode = 200,
-) {
-  const token = createSessionToken({ uid: user.uid, role: user.role });
-  const cookieHeader = buildSessionCookieHeader(token, {
-    secureContext: isSecureRequestContext(req),
-  });
-  res.setHeader('Set-Cookie', cookieHeader);
-  res.status(statusCode).json({ user, token });
+  };
 }
 
 export function createApp() {
@@ -217,26 +177,23 @@ export function createApp() {
 
   app.use(express.json({ limit: '15mb' }));
 
-  // Serve locally uploaded Hostinger storage files (/uploads/products/*, /uploads/reviews/*) safely
-  const uploadRootDir = getUploadRootDir();
-  fs.mkdirSync(path.join(uploadRootDir, 'products'), { recursive: true });
-  fs.mkdirSync(path.join(uploadRootDir, 'reviews'), { recursive: true });
-  app.use(
-    '/uploads',
-    express.static(uploadRootDir, {
-      dotfiles: 'deny',
-      index: false,
-      fallthrough: true,
-      maxAge: '30d',
-      setHeaders: (res, filePath) => {
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        const mime = getSafeContentTypeForUpload(filePath);
-        if (mime) {
-          res.setHeader('Content-Type', mime);
-        }
-      },
-    }),
-  );
+  app.use((req, res, next) => {
+    const requestId = crypto.randomUUID();
+    const startedAt = Date.now();
+    res.setHeader('X-Request-Id', requestId);
+    res.on('finish', () => {
+      if (req.path === '/api/health') return;
+      console.info(JSON.stringify({
+        level: 'info',
+        requestId,
+        method: req.method,
+        path: req.path,
+        status: res.statusCode,
+        durationMs: Date.now() - startedAt,
+      }));
+    });
+    next();
+  });
 
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -270,7 +227,7 @@ export function createApp() {
     message: { error: 'Upload rate limit reached. Please wait a few minutes.' },
   });
 
-  // Health check verifying MySQL readiness and local Hostinger storage without exposing secrets
+  // Health/readiness information excludes database credentials and provider secrets.
   app.get(
     '/api/health',
     asyncHandler(async (_req, res) => {
@@ -286,92 +243,29 @@ export function createApp() {
           ...(dbHealth.ok ? {} : { error: dbHealth.error }),
         },
         storageProvider: getMediaStorageProvider(),
+        cloudinaryConfigured: isCloudinaryConfigured(),
+        firebaseAdminConfigured: isFirebaseAdminConfigured(),
       });
     }),
   );
-
-  // Native Email/Password Authentication backed by Hostinger MySQL
-  app.post(
-    '/api/auth/register',
-    authLimiter,
-    asyncHandler(async (req, res) => {
-      const user = await getRepo().registerUser({
-        email: req.body?.email,
-        password: req.body?.password,
-        fullName: req.body?.displayName ?? req.body?.fullName,
-        phone: req.body?.phone,
-      });
-      issueSessionResponse(req, res, user, 201);
-    }),
-  );
-
-  app.post(
-    '/api/auth/login',
-    authLimiter,
-    asyncHandler(async (req, res) => {
-      const user = await getRepo().authenticateUser({
-        email: req.body?.email,
-        password: req.body?.password,
-      });
-      issueSessionResponse(req, res, user, 200);
-    }),
-  );
-
-  app.post('/api/auth/logout', (req, res) => {
-    res.setHeader(
-      'Set-Cookie',
-      buildClearSessionCookieHeader(isSecureRequestContext(req)),
-    );
-    res.json({ ok: true });
-  });
 
   app.get(
     '/api/auth/session',
+    optionalAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
-      try {
-        const user = await resolveAuthUserFromRequest(req);
-        if (!user) {
-          res.json({ user: null, token: null });
-          return;
-        }
-        const token = createSessionToken({ uid: user.uid, role: user.role });
-        res.json({ user, token });
-      } catch {
-        res.json({ user: null, token: null });
+      if (!req.authUser) {
+        res.status(401).json({ error: 'A verified Firebase sign-in is required.' });
+        return;
       }
-    }),
-  );
-
-  app.get(
-    '/api/auth/admin-bootstrap-status',
-    asyncHandler(async (_req, res) => {
-      try {
-        const hasAdmin = await getRepo().hasAnyAdminUser();
-        res.json({ bootstrapAvailable: !hasAdmin });
-      } catch {
-        res.json({ bootstrapAvailable: false });
-      }
-    }),
-  );
-
-  app.post(
-    '/api/auth/claim-admin',
-    authLimiter,
-    asyncHandler(async (req, res) => {
-      const user = await getRepo().claimInitialAdmin({
-        email: req.body?.email,
-        password: req.body?.password,
-        fullName: req.body?.displayName ?? req.body?.fullName,
-        phone: req.body?.phone,
-      });
-      issueSessionResponse(req, res, user, 201);
+      res.json({ user: req.authUser });
     }),
   );
 
   app.post(
     '/api/auth/check-registration',
     authLimiter,
-    asyncHandler(async (req, res) => {
+    validateBody(bodySchemas.registrationCheck),
+    asyncHandler(async (req: AuthedRequest, res) => {
       const result = await getRepo().checkRegistration({
         email: req.body?.email,
         phone: req.body?.phone,
@@ -396,6 +290,7 @@ export function createApp() {
   app.post(
     '/api/coupons/validate',
     checkoutLimiter,
+    validateBody(bodySchemas.couponValidation),
     asyncHandler(async (req, res) => {
       const coupon = await getRepo().validateCoupon({
         code: req.body?.code,
@@ -410,6 +305,7 @@ export function createApp() {
     '/api/checkout',
     checkoutLimiter,
     optionalAuth,
+    validateBody(bodySchemas.checkout),
     asyncHandler(async (req: AuthedRequest, res) => {
       const payload = req.body as CheckoutPayload;
       const result = await getRepo().createOrderCheckout({
@@ -424,6 +320,7 @@ export function createApp() {
   app.post(
     '/api/orders/track',
     trackLimiter,
+    validateBody(bodySchemas.tracking),
     asyncHandler(async (req, res) => {
       const orders = await getRepo().trackOrdersByPhone({
         phone: req.body?.phone,
@@ -437,6 +334,7 @@ export function createApp() {
     '/api/orders/lookup',
     trackLimiter,
     optionalAuth,
+    validateQuery(querySchemas.orderLookup),
     asyncHandler(async (req: AuthedRequest, res) => {
       const order = await getRepo().lookupOrderForViewer({
         orderNumber: String(req.query.orderNumber || ''),
@@ -461,6 +359,7 @@ export function createApp() {
   app.get(
     '/api/account/addresses',
     requireAuth,
+    validateBody(bodySchemas.address),
     asyncHandler(async (req: AuthedRequest, res) => {
       const addresses = await getRepo().getAccountAddresses(req.authUser!.uid);
       res.json({ addresses });
@@ -479,6 +378,7 @@ export function createApp() {
   app.delete(
     '/api/account/addresses/:id',
     requireAuth,
+    validateParams(paramSchemas.id),
     asyncHandler(async (req: AuthedRequest, res) => {
       const addresses = await getRepo().deleteAccountAddress(req.authUser!.uid, req.params.id);
       res.json({ addresses });
@@ -488,25 +388,18 @@ export function createApp() {
   app.put(
     '/api/account/profile',
     requireAuth,
+    validateBody(bodySchemas.profile),
     asyncHandler(async (req: AuthedRequest, res) => {
       const user = await getRepo().updateAccountProfile(req.authUser!.uid, req.body || {});
       res.json({ user });
     }),
   );
 
-  app.put(
-    '/api/account/password',
-    requireAuth,
-    asyncHandler(async (req: AuthedRequest, res) => {
-      await getRepo().changeUserPassword(req.authUser!.uid, req.body || {});
-      res.json({ ok: true });
-    }),
-  );
-
-  // Verified Buyer Reviews & Hostinger Disk Media Upload
+  // Verified Buyer Reviews & Cloudinary Media Upload
   app.post(
     '/api/reviews',
     requireAuth,
+    validateBody(bodySchemas.review),
     asyncHandler(async (req: AuthedRequest, res) => {
       const review = await getRepo().createCustomerReview(req.authUser!, req.body || {});
       res.status(201).json({ review });
@@ -517,6 +410,7 @@ export function createApp() {
     '/api/uploads/review-media',
     uploadLimiter,
     requireAuth,
+    validateBody(bodySchemas.upload),
     asyncHandler(async (req, res) => {
       const dataUrl = String(req.body?.dataUrl || '');
       const uploaded = await uploadMediaAsset({
@@ -537,7 +431,7 @@ export function createApp() {
   // Admin Workspace Routes (Strictly authenticated via signed session + MySQL ADMIN role)
   app.get(
     '/api/admin/overview',
-    requireAdmin,
+    requireAdmin('view_analytics'),
     asyncHandler(async (_req, res) => {
       const overview = await getRepo().getAdminOverview();
       res.json(overview);
@@ -547,7 +441,8 @@ export function createApp() {
   app.post(
     '/api/admin/uploads/product-media',
     uploadLimiter,
-    requireAdmin,
+    requireAdmin('manage_products'),
+    validateBody(bodySchemas.upload),
     asyncHandler(async (req, res) => {
       const uploaded = await uploadMediaAsset({
         dataUrl: String(req.body?.dataUrl || ''),
@@ -561,7 +456,8 @@ export function createApp() {
 
   app.post(
     '/api/admin/media/rename',
-    requireAdmin,
+    requireAdmin('manage_products'),
+    validateBody(bodySchemas.mediaRename),
     asyncHandler(async (req, res) => {
       const currentUrl = String(req.body?.currentUrl || '').trim();
       const newName = String(req.body?.newName || '').trim();
@@ -569,45 +465,52 @@ export function createApp() {
         throw new AppError(400, 'Current image URL and new name are required.');
       }
 
-      const diskResult = await renameLocalProductMediaFile(currentUrl, newName);
-      const result = await getRepo().renameProductMediaLabel({
-        currentUrl: diskResult.oldUrl,
-        newUrl: diskResult.newUrl,
-        newName: diskResult.fileName,
-      });
+      const result = await getRepo().renameProductMediaLabel({ currentUrl, newName, actorUserId: req.authUser!.uid });
       res.json(result);
     }),
   );
 
   app.delete(
     '/api/admin/media',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
+    requireAdmin('manage_products'),
+    validateBody(bodySchemas.mediaDelete),
+    asyncHandler(async (req: AuthedRequest, res) => {
       const targetUrl = String(req.body?.url || '').trim();
-      if (!targetUrl) {
-        throw new AppError(400, 'Image URL is required.');
+      if (!targetUrl) throw new AppError(400, 'Image URL is required.');
+      const media = await getRepo().getProductMediaByUrl(targetUrl);
+      let assetDeleted = false;
+      if (media.publicId && media.referenceCount === 1) {
+        assetDeleted = await deleteCloudinaryMediaAsset(
+          media.publicId,
+          media.mediaType === 'VIDEO' ? 'video' : 'image',
+        );
+        if (!assetDeleted) throw new AppError(502, 'Cloudinary could not remove this media asset.');
       }
-      const deleted = await deleteLocalProductMediaFile(targetUrl);
-      res.json({ ok: true, deleted });
+      await getRepo().deleteProductMediaById(media.id, req.authUser!.uid);
+      res.json({ ok: true, unlinked: true, assetDeleted });
     }),
   );
 
   app.post(
     '/api/admin/products',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      const product = await getRepo().createProduct((req.body || {}) as Record<string, unknown>);
+    requireAdmin('manage_products'),
+    validateBody(bodySchemas.productCreate),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const product = await getRepo().createProduct((req.body || {}) as Record<string, unknown>, req.authUser!.uid);
       res.status(201).json({ product });
     }),
   );
 
   app.put(
     '/api/admin/products/:id',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
+    requireAdmin('manage_products'),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.productUpdate),
+    asyncHandler(async (req: AuthedRequest, res) => {
       const product = await getRepo().updateProduct(
         req.params.id,
         (req.body || {}) as Record<string, unknown>,
+        req.authUser!.uid,
       );
       res.json({ product });
     }),
@@ -615,61 +518,71 @@ export function createApp() {
 
   app.patch(
     '/api/admin/products/:id/stock',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      const product = await getRepo().updateProductStock(req.params.id, req.body || {});
+    requireAdmin('manage_products'),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.productStock),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const product = await getRepo().updateProductStock(req.params.id, req.body || {}, req.authUser!.uid);
       res.json({ product });
     }),
   );
 
   app.delete(
     '/api/admin/products/:id',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      await getRepo().deleteProduct(req.params.id);
+    requireAdmin('manage_products'),
+    validateParams(paramSchemas.id),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      await getRepo().deleteProduct(req.params.id, req.authUser!.uid);
       res.json({ ok: true });
     }),
   );
 
   app.post(
     '/api/admin/products/bulk',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      await getRepo().bulkUpdateProducts(req.body || {});
+    requireAdmin('manage_products'),
+    validateBody(bodySchemas.productBulk),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      await getRepo().bulkUpdateProducts(req.body || {}, req.authUser!.uid);
       res.json({ ok: true });
     }),
   );
 
   app.post(
     '/api/admin/categories',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      const category = await getRepo().createCategory(req.body || {});
+    requireAdmin('manage_categories'),
+    validateBody(bodySchemas.category),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const category = await getRepo().createCategory(req.body || {}, req.authUser!.uid);
       res.status(201).json({ category });
     }),
   );
 
   app.put(
     '/api/admin/categories/:id',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      const category = await getRepo().updateCategory(req.params.id, req.body || {});
+    requireAdmin('manage_categories'),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.categoryUpdate),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const category = await getRepo().updateCategory(req.params.id, req.body || {}, req.authUser!.uid);
       res.json({ category });
     }),
   );
 
   app.delete(
     '/api/admin/categories/:id',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      await getRepo().deleteCategory(req.params.id);
+    requireAdmin('manage_categories'),
+    validateParams(paramSchemas.id),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      await getRepo().deleteCategory(req.params.id, req.authUser!.uid);
       res.json({ ok: true });
     }),
   );
 
   app.put(
     '/api/admin/orders/:id',
-    requireAdmin,
+    requireAdmin('manage_orders'),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.orderUpdate),
     asyncHandler(async (req: AuthedRequest, res) => {
       const order = await getRepo().updateAdminOrder(req.params.id, req.authUser!.uid, {
         fulfillmentStatus: req.body?.fulfillmentStatus as FulfillmentStatus | undefined,
@@ -686,7 +599,9 @@ export function createApp() {
 
   app.post(
     '/api/admin/payments/:orderId/verify',
-    requireAdmin,
+    requireAdmin('verify_payments'),
+    validateParams(paramSchemas.orderId),
+    validateBody(bodySchemas.paymentDecision),
     asyncHandler(async (req: AuthedRequest, res) => {
       const decision = req.body?.decision === 'REJECTED' ? 'REJECTED' : 'PAID';
       const order = await getRepo().verifyOrRejectPayment({
@@ -701,34 +616,39 @@ export function createApp() {
 
   app.post(
     '/api/admin/coupons',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      const coupon = await getRepo().createCoupon(req.body || {});
+    requireAdmin('manage_coupons'),
+    validateBody(bodySchemas.couponCreate),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const coupon = await getRepo().createCoupon(req.body || {}, req.authUser!.uid);
       res.status(201).json({ coupon });
     }),
   );
 
   app.put(
     '/api/admin/coupons/:id',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      const coupon = await getRepo().updateCoupon(req.params.id, req.body || {});
+    requireAdmin('manage_coupons'),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.couponUpdate),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const coupon = await getRepo().updateCoupon(req.params.id, req.body || {}, req.authUser!.uid);
       res.json({ coupon });
     }),
   );
 
   app.delete(
     '/api/admin/coupons/:id',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      await getRepo().deleteCoupon(req.params.id);
+    requireAdmin('manage_coupons'),
+    validateParams(paramSchemas.id),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      await getRepo().deleteCoupon(req.params.id, req.authUser!.uid);
       res.json({ ok: true });
     }),
   );
 
   app.post(
     '/api/admin/reviews',
-    requireAdmin,
+    requireAdmin('manage_reviews'),
+    validateBody(bodySchemas.adminReview),
     asyncHandler(async (req: AuthedRequest, res) => {
       const review = await getRepo().createAdminReview(req.authUser!, req.body || {});
       res.status(201).json({ review });
@@ -737,28 +657,33 @@ export function createApp() {
 
   app.put(
     '/api/admin/reviews/:id',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      const review = await getRepo().updateAdminReview(req.params.id, req.body || {});
+    requireAdmin('manage_reviews'),
+    validateParams(paramSchemas.id),
+    validateBody(bodySchemas.reviewUpdate),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const review = await getRepo().updateAdminReview(req.params.id, req.body || {}, req.authUser!.uid);
       res.json({ review });
     }),
   );
 
   app.delete(
     '/api/admin/reviews/:id',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
-      await getRepo().deleteAdminReview(req.params.id);
+    requireAdmin('manage_reviews'),
+    validateParams(paramSchemas.id),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      await getRepo().deleteAdminReview(req.params.id, req.authUser!.uid);
       res.json({ ok: true });
     }),
   );
 
   app.put(
     '/api/admin/tag-rules',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
+    requireAdmin('manage_settings'),
+    validateBody(bodySchemas.tagRules),
+    asyncHandler(async (req: AuthedRequest, res) => {
       const settings = await getRepo().updateTagRules(
         (req.body || {}) as Partial<TagRulesSettings>,
+        req.authUser!.uid,
       );
       res.json({ settings });
     }),
@@ -766,10 +691,12 @@ export function createApp() {
 
   app.put(
     '/api/admin/settings',
-    requireAdmin,
-    asyncHandler(async (req, res) => {
+    requireAdmin('manage_settings'),
+    validateBody(bodySchemas.settings),
+    asyncHandler(async (req: AuthedRequest, res) => {
       const settings = await getRepo().updateStoreSettings(
         (req.body || {}) as Partial<StoreSettings>,
+        req.authUser!.uid,
       );
       res.json({ settings });
     }),

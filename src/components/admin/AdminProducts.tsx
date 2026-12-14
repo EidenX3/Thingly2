@@ -110,7 +110,7 @@ export function AdminProducts({
     setSku(`TH-OBJ-${Math.floor(100 + Math.random() * 900)}`);
     setStock(15);
     setStatus('active');
-    setImages(['/src/assets/images/product_sunset_lamp_1797063300076.jpg']);
+    setImages(['/products/product_sunset_lamp_1797063300076.jpg']);
     setImageNames({});
     setNewImageUrl('');
     setUploadStemInput('');
@@ -346,8 +346,12 @@ export function AdminProducts({
   const handleAddMediaUrl = () => {
     const trimmed = newImageUrl.trim();
     if (!trimmed) return;
-    if (!isSafeProductImageSource(trimmed)) {
-      toast('Enter a valid image URL (https://..., /src/assets/..., or /uploads/...).', 'error');
+    const persistable =
+      /^https:\/\//i.test(trimmed) ||
+      /^\/products\/[a-z0-9._/-]+$/i.test(trimmed) && !trimmed.includes('..') ||
+      /^svg:[a-z0-9-]+$/i.test(trimmed);
+    if (!isSafeProductImageSource(trimmed) || !persistable) {
+      toast('Use an HTTPS image URL, a Thingly product image, or a studio graphic.', 'error');
       return;
     }
     if (images.includes(trimmed)) {
@@ -392,7 +396,7 @@ export function AdminProducts({
 
   const startRenamingImage = (idx: number, img: string) => {
     setRenamingIdx(idx);
-    if (img.startsWith('/uploads/products/')) {
+    if (/^https:\/\//i.test(img)) {
       const base = img.split('/').pop() || '';
       const stem = base.replace(/\.(png|jpe?g|webp|gif)$/i, '');
       setRenameDraft(stem);
@@ -409,8 +413,7 @@ export function AdminProducts({
       return;
     }
 
-    const isLocalDiskMedia = img.startsWith('/uploads/products/');
-    if (authToken && (isLocalDiskMedia || editing)) {
+    if (authToken && editing && editing.images.includes(img)) {
       setRenamingBusy(true);
       try {
         const result = await renameUploadedProductMedia(img, trimmed, authToken);
@@ -433,13 +436,11 @@ export function AdminProducts({
         toast(oldUrl !== newUrl ? `Renamed file to ${fileName}.` : 'Updated image label.');
         return;
       } catch (err) {
-        if (isLocalDiskMedia) {
-          toast(
-            err instanceof Error ? err.message : 'Could not rename uploaded image file.',
-            'error',
-          );
-          return;
-        }
+        toast(
+          err instanceof Error ? err.message : 'Could not update the media display name.',
+          'error',
+        );
+        return;
       } finally {
         setRenamingBusy(false);
       }
@@ -1259,7 +1260,7 @@ export function AdminProducts({
                         handleAddMediaUrl();
                       }
                     }}
-                    placeholder="Paste image URL (https://..., /src/assets/..., /uploads/...)"
+                    placeholder="Paste an HTTPS image URL or /products/... path"
                     aria-label="New product image URL"
                     className="flex-1 px-3 py-1.5 text-xs border border-gray-300 rounded-lg"
                   />

@@ -30,7 +30,7 @@ export function AdminCategories({
 }: ModuleProps & { categories: Category[] }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [coverImage, setCoverImage] = useState('/src/assets/images/product_sunset_lamp_1797063300076.jpg');
+  const [coverImage, setCoverImage] = useState('/products/product_sunset_lamp_1797063300076.jpg');
   const [seoDescription, setSeoDescription] = useState('');
   const [featured, setFeatured] = useState(true);
   const [uploadingCover, setUploadingCover] = useState(false);
@@ -178,7 +178,7 @@ export function AdminCategories({
               type="text"
               value={coverImage}
               onChange={(e) => setCoverImage(e.target.value)}
-              placeholder="Cover Image Path (/uploads/... or /src/assets/...)"
+              placeholder="HTTPS image URL or /products/... path"
               className="flex-1 min-w-0 px-3 py-2 text-sm border border-gray-300 rounded-lg"
             />
             <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-indigo-700 cursor-pointer shrink-0">
@@ -482,6 +482,29 @@ export function AdminOrders({
                     </div>
                   )}
                 </div>
+              )}
+            </div>
+
+            <div className="border-t border-gray-200 pt-4 space-y-3">
+              <div className="text-sm font-semibold text-gray-900">Order history</div>
+              {selectedOrder.statusHistory?.length ? (
+                <ol className="space-y-3">
+                  {selectedOrder.statusHistory.map((entry) => (
+                    <li key={entry.id} className="border-l-2 border-indigo-200 pl-3 text-xs">
+                      <div className="font-semibold text-gray-800">
+                        {entry.nextFulfillmentStatus || 'Status recorded'}
+                        {entry.nextPaymentStatus ? ` · ${entry.nextPaymentStatus}` : ''}
+                      </div>
+                      <div className="text-gray-500">
+                        {new Date(entry.createdAt).toLocaleString()}
+                        {entry.actorUserId ? ' · Admin action' : ' · System'}
+                      </div>
+                      {entry.note && <p className="text-gray-600 mt-1">{entry.note}</p>}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="text-xs text-gray-500">No status history has been recorded.</p>
               )}
             </div>
 
