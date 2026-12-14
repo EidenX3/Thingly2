@@ -234,7 +234,12 @@ export function createApp() {
         throw new AppError(400, 'Firebase ID token is required.');
       }
 
-      const identity = await verifyFirebaseIdToken(idToken);
+      let identity;
+      try {
+        identity = await verifyFirebaseIdToken(idToken);
+      } catch {
+        throw new AppError(401, 'Invalid or expired Firebase authentication token.');
+      }
       const repo = getRepo();
       const requestedName =
         typeof req.body?.displayName === 'string' && req.body.displayName.trim()

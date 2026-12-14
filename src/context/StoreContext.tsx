@@ -235,31 +235,45 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       fbUser: FirebaseUser,
       overrides?: { displayName?: string; phone?: string; forceRefresh?: boolean },
     ): Promise<UserProfile> => {
-      const idToken = await fbUser.getIdToken(Boolean(overrides?.forceRefresh));
-      const res = await fetch('/api/auth/firebase', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          idToken,
-          displayName: overrides?.displayName || fbUser.displayName || undefined,
-          phone: overrides?.phone || undefined,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        user?: UserProfile;
-        error?: string;
+      const callSyncEndpoint = async (forceRefresh: boolean) => {
+        const idToken = await fbUser.getIdToken(forceRefresh);
+        const res = await fetch('/api/auth/firebase', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            idToken,
+            displayName: overrides?.displayName || fbUser.displayName || undefined,
+            phone: overrides?.phone || undefined,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          user?: UserProfile;
+          error?: string;
+        };
+        return { res, data, idToken };
       };
-      if (!res.ok || !data.user) {
-        throw new Error(data.error || 'Could not verify your account with the server.');
+
+      let attempt = await callSyncEndpoint(Boolean(overrides?.forceRefresh));
+      if (attempt.res.status === 401 && !overrides?.forceRefresh) {
+        attempt = await callSyncEndpoint(true);
       }
+
+      if (!attempt.res.ok || !attempt.data.user) {
+        const err = new Error(
+          attempt.data.error || 'Could not verify your account with the server.',
+        ) as Error & { status?: number };
+        err.status = attempt.res.status;
+        throw err;
+      }
+
       const syncedUser: UserProfile = {
-        ...data.user,
+        ...attempt.data.user,
         emailVerified: fbUser.emailVerified,
       };
-      setAuthToken(idToken);
+      setAuthToken(attempt.idToken);
       setUser(syncedUser);
       return syncedUser;
     },
@@ -286,7 +300,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           await syncFirebaseUserWithBackend(fbUser);
         }
       } catch (err) {
-        console.error('Auth sync error:', err);
+        syncingUidRef.current = null;
+        const status = (err as { status?: number })?.status;
+        if (status === 401) {
+          // Clear stale/revoked browser session cleanly
+          await logOutFirebase().catch(() => {});
+          setUser(null);
+          setAuthToken(null);
+        } else if (status !== 503) {
+          console.warn(
+            'Background auth sync deferred:',
+            err instanceof Error ? err.message : 'Unable to sync session.',
+          );
+        }
       } finally {
         setAuthReady(true);
       }
