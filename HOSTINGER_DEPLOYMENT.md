@@ -94,6 +94,8 @@ Vite variables are embedded in the browser bundle at build time. If you change a
 6. Make sure both DNS names resolve to the Hostinger site, enable SSL, and use the canonical domain configured in `APP_URL` and Firebase authorized domains.
 7. Open `https://thingly.store/api/health`. The response reports database latency/readiness, Firebase Admin configuration, and whether the Hostinger media directory is configured. A healthy HTTP process without `database.ok: true` is not ready for orders.
 
+For a new empty database, run the one-time `npm run build:hostinger-init` build script after Hostinger has created the database. It builds the app, applies committed Prisma migrations, and seeds the initial catalog. After that first initialized build, use `npm run build` for normal releases so seeding does not overwrite later catalog edits.
+
 Hostinger's current Node app workflow supports Git import, build settings, runtime logs, and environment variables; follow its [deployment walkthrough](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/) if hPanel labels differ.
 
 ## 6. Run the schema migration safely
