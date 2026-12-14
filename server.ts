@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type NextFunction, type Response } from 'express';
+import type { Request as ExpressRequest } from 'express-serve-static-core';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { FirebaseConfigurationError, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
@@ -33,7 +34,7 @@ const __dirname = path.dirname(__filename);
 const port = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
-interface AuthedRequest extends express.Request {
+interface AuthedRequest extends ExpressRequest {
   authUser?: UserProfile;
 }
 
@@ -707,7 +708,7 @@ export function createApp() {
   });
 
   // Centralized error handler mapping Prisma / Validation / DB unavailability cleanly
-  app.use((err: unknown, _req: express.Request, res: Response, _next: NextFunction) => {
+  app.use((err: unknown, _req: ExpressRequest, res: Response, _next: NextFunction) => {
     if (err instanceof AppError) {
       res.status(err.statusCode).json({
         error: err.message,
