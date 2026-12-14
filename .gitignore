@@ -3,6 +3,7 @@ build/
 dist/
 coverage/
 storage/
+.hostinger-deploy/
 .DS_Store
 *.log
 .env*
