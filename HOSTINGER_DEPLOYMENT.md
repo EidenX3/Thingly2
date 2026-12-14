@@ -43,8 +43,7 @@ The same format works locally in a private `.env` file. `.env.example` is docume
 ## 3. Configure Hostinger filesystem media storage
 
 1. In Hostinger File Manager or SSH, create a writable directory for uploads **outside the directory replaced by Git deployments**. Keep it in the same hosting account and ensure the Node.js app's user can create, read, and delete files there.
-2. Find that directory's full absolute server path from File Manager/SSH or Hostinger support. Do not guess it from the domain name: Hostinger account paths include an account-specific home directory.
-3. Set `MEDIA_STORAGE_DIR` to that absolute path in the Node.js app's environment variables. The server rejects a relative path or a production path inside the deployed project directory.
+2. Set `MEDIA_STORAGE_DIR` to `~/thingly-media` in the Node.js app's environment variables. The app expands `~` to the Node.js account's home directory, creates the folder when the first upload arrives, and rejects a path inside the deployed project directory. If your Hostinger plan does not expose a writable persistent home directory to the app, ask Hostinger support for the app's persistent path before accepting uploads.
 4. Admin product/category/CMS image uploads and customer/admin review media upload to that directory. The Express app exposes the files through same-origin `/uploads/products/...` and `/uploads/reviews/...` URLs. MySQL stores the URL and storage key, not file bytes.
 5. Include this directory in your independent backup routine. MySQL backups do **not** contain uploaded files. Test restoring the media directory and database together.
 

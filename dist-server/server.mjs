@@ -52,6 +52,7 @@ async function verifyFirebaseIdToken(token) {
 
 // server/media-storage.ts
 import crypto from "node:crypto";
+import os from "node:os";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -443,6 +444,13 @@ var ALLOWED_VIDEO_MIMES = /* @__PURE__ */ new Map([
 var MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 var MAX_VIDEO_BYTES = 8 * 1024 * 1024;
 var STORAGE_FOLDER_PATTERN = /^(products|reviews)\/[a-z0-9][a-z0-9._-]{0,159}\.(png|jpg|webp|gif|mp4|webm|ogg|mov)$/i;
+function resolveConfiguredDirectory(configured) {
+  const expanded = configured === "~" ? os.homedir() : configured.startsWith("~/") || configured.startsWith("~\\") ? path.join(os.homedir(), configured.slice(2)) : configured;
+  if (!path.isAbsolute(expanded)) {
+    throw new Error("MEDIA_STORAGE_DIR must be an absolute path or start with ~/.");
+  }
+  return path.resolve(expanded);
+}
 function isWithinDirectory(parent, candidate) {
   const relative = path.relative(parent, candidate);
   return relative === "" || !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative);
@@ -452,10 +460,7 @@ function getMediaStorageDirectory() {
   if (process.env.NODE_ENV === "production" && !configured) {
     throw new Error("Set MEDIA_STORAGE_DIR to a writable Hostinger folder outside the deploy directory.");
   }
-  if (configured && !path.isAbsolute(configured)) {
-    throw new Error("MEDIA_STORAGE_DIR must be an absolute filesystem path.");
-  }
-  const root = path.resolve(configured || path.join(process.cwd(), "storage", "media"));
+  const root = configured ? resolveConfiguredDirectory(configured) : path.resolve(path.join(process.cwd(), "storage", "media"));
   if (process.env.NODE_ENV === "production" && isWithinDirectory(process.cwd(), root)) {
     throw new Error("MEDIA_STORAGE_DIR must be outside the deploy directory so redeploys do not replace uploads.");
   }
@@ -464,7 +469,12 @@ function getMediaStorageDirectory() {
 function isMediaStorageConfigured() {
   if (process.env.NODE_ENV !== "production") return true;
   const configured = process.env.MEDIA_STORAGE_DIR?.trim();
-  return Boolean(configured && path.isAbsolute(configured) && !isWithinDirectory(process.cwd(), path.resolve(configured)));
+  if (!configured) return false;
+  try {
+    return !isWithinDirectory(process.cwd(), resolveConfiguredDirectory(configured));
+  } catch {
+    return false;
+  }
 }
 function getMediaStorageProvider() {
   return "hostinger-filesystem";
