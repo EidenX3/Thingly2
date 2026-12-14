@@ -17,7 +17,7 @@ import {
   getReviewMediaItems,
   normalizeStoreSettings,
 } from '../../lib/catalog-utils.ts';
-import { readReviewMediaFiles } from '../../lib/image-upload.ts';
+import { uploadProductImageFiles } from '../../lib/image-upload.ts';
 import { INITIAL_STORE_SETTINGS } from '../../lib/seed-data.ts';
 import type {
   HeroSlide,
@@ -243,16 +243,19 @@ export function AdminSectionCms({
   ) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    if (!authToken) {
+      toast('Sign in as an admin to upload slide images.', 'error');
+      return;
+    }
     setUploadingSlideId(slideId);
     try {
-      const items = await readReviewMediaFiles(files, 1, authToken);
-      const img = items.find((m) => m.type === 'image');
-      if (!img) {
+      const results = await uploadProductImageFiles(files, authToken, 'hero-slide');
+      if (!results[0]) {
         toast('Select a valid PNG, JPG, or WebP picture.', 'error');
         return;
       }
-      updateSlide(slideId, { image: img.url });
-      toast('Slide image updated. Click Publish Settings to apply.');
+      updateSlide(slideId, { image: results[0].url });
+      toast('Slide image uploaded. Click Publish Settings to apply.');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not upload slide image.', 'error');
     } finally {

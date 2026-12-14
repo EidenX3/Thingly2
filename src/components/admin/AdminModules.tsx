@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, EyeOff, ImagePlus, Plus, Trash2, X } from 'lucide-react';
 import { formatCurrency, getReviewMediaItems, slugify } from '../../lib/catalog-utils.ts';
-import { readReviewMediaFiles } from '../../lib/image-upload.ts';
+import { readReviewMediaFiles, uploadProductImageFiles } from '../../lib/image-upload.ts';
 import { AdminSectionCms } from './AdminSectionCms.tsx';
 import type {
   Category,
@@ -33,6 +33,29 @@ export function AdminCategories({
   const [coverImage, setCoverImage] = useState('/src/assets/images/product_sunset_lamp_1797063300076.jpg');
   const [seoDescription, setSeoDescription] = useState('');
   const [featured, setFeatured] = useState(true);
+  const [uploadingCover, setUploadingCover] = useState(false);
+
+  const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    if (!authToken) {
+      toast('Sign in as an admin to upload category images.', 'error');
+      return;
+    }
+    setUploadingCover(true);
+    try {
+      const results = await uploadProductImageFiles(files, authToken, name.trim() || 'category');
+      if (results[0]) {
+        setCoverImage(results[0].url);
+        toast(`Uploaded ${results[0].fileName}`);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not upload category image.', 'error');
+    } finally {
+      setUploadingCover(false);
+      e.target.value = '';
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -149,13 +172,29 @@ export function AdminCategories({
           placeholder="Collection description"
           className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
         />
-        <input
-          type="text"
-          value={coverImage}
-          onChange={(e) => setCoverImage(e.target.value)}
-          placeholder="Cover Image Path"
-          className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
-        />
+        <div className="space-y-2">
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={coverImage}
+              onChange={(e) => setCoverImage(e.target.value)}
+              placeholder="Cover Image Path (/uploads/... or /src/assets/...)"
+              className="flex-1 min-w-0 px-3 py-2 text-sm border border-gray-300 rounded-lg"
+            />
+            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-indigo-700 cursor-pointer shrink-0">
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>{uploadingCover ? 'Uploading...' : 'Upload'}</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                disabled={uploadingCover}
+                onChange={(e) => void handleCoverUpload(e)}
+                aria-label="Upload category cover image"
+                className="sr-only"
+              />
+            </label>
+          </div>
+        </div>
         <input
           type="text"
           value={seoDescription}

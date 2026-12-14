@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import type { PrismaClient } from '@prisma/client';
+import { createSessionToken, verifySessionToken } from '../../server/auth.ts';
+import {
+  deleteLocalProductMediaFile,
+  getMediaStorageProvider,
+  renameLocalProductMediaFile,
+  uploadMediaAsset,
+} from '../../server/media-storage.ts';
 import { AppError, StoreRepository } from '../../server/store-repository.ts';
 import { INITIAL_STORE_SETTINGS } from './seed-data.ts';
 import type { CheckoutPayload } from './types.ts';
@@ -128,14 +138,16 @@ function createPrismaHarness(seedTables?: Partial<InMemoryTables>) {
       },
       findMany: async ({ where }: any = {}) =>
         tables.users.filter((u) => matchesWhere(u, where)).map((u) => ({ ...u })),
+      count: async ({ where }: any = {}) =>
+        tables.users.filter((u) => matchesWhere(u, where)).length,
       create: async ({ data, include }: any) => {
         const now = new Date();
         const row = {
           id: data.id || nextId('usr'),
-          firebaseUid: data.firebaseUid,
           email: data.email,
           fullName: data.fullName,
           phone: data.phone ?? null,
+          passwordHash: data.passwordHash ?? null,
           photoURL: data.photoURL ?? null,
           role: data.role || 'CUSTOMER',
           accountStatus: data.accountStatus || 'ACTIVE',
@@ -149,16 +161,29 @@ function createPrismaHarness(seedTables?: Partial<InMemoryTables>) {
         const row = tables.users.find((u) => matchesWhere(u, where));
         if (!row) throw Object.assign(new Error('Not found'), { code: 'P2025' });
         Object.assign(row, {
-          ...(data.firebaseUid !== undefined ? { firebaseUid: data.firebaseUid } : {}),
           ...(data.email !== undefined ? { email: data.email } : {}),
           ...(data.fullName !== undefined ? { fullName: data.fullName } : {}),
           ...(data.phone !== undefined ? { phone: data.phone } : {}),
+          ...(data.passwordHash !== undefined ? { passwordHash: data.passwordHash } : {}),
           ...(data.photoURL !== undefined ? { photoURL: data.photoURL } : {}),
           ...(data.role !== undefined ? { role: data.role } : {}),
           ...(data.accountStatus !== undefined ? { accountStatus: data.accountStatus } : {}),
           updatedAt: new Date(),
         });
         return attachUserRelations(row, include);
+      },
+    },
+    adminPermission: {
+      upsert: async ({ where, create }: any) => {
+        const userId = where?.userId_permission?.userId ?? create.userId;
+        const permission = where?.userId_permission?.permission ?? create.permission;
+        const existing = tables.adminPermissions.find(
+          (p) => p.userId === userId && p.permission === permission,
+        );
+        if (existing) return { ...existing };
+        const row = { id: nextId('perm'), userId, permission, createdAt: new Date() };
+        tables.adminPermissions.push(row);
+        return { ...row };
       },
     },
     address: {
@@ -492,27 +517,96 @@ function buildCheckoutPayload(overrides: Partial<CheckoutPayload> = {}): Checkou
   };
 }
 
-test('Firebase user sync creates CUSTOMER role by default and blocks SUSPENDED accounts', async () => {
+test('Native password auth registers CUSTOMER, checks passwords, blocks SUSPENDED users, and enforces one-time Admin bootstrap', async () => {
   const { prisma, tables } = createPrismaHarness(makeSampleTables());
   const repo = new StoreRepository(prisma);
 
-  const synced = await repo.syncAuthenticatedFirebaseUser({
-    firebaseUid: 'fb-uid-1',
+  const created = await repo.registerUser({
     email: 'Buyer@Example.com',
+    password: 'Password123!',
     fullName: 'Nadia Rahman',
   });
 
-  assert.equal(synced.role, 'CUSTOMER');
-  assert.equal(synced.email, 'buyer@example.com');
-  assert.equal(synced.accountStatus, 'ACTIVE');
+  assert.equal(created.role, 'CUSTOMER');
+  assert.equal(created.email, 'buyer@example.com');
+  assert.equal(created.accountStatus, 'ACTIVE');
 
-  // Suspend user in MySQL and confirm login sync rejects with 403
+  // Duplicate email fails with 409
+  await assert.rejects(
+    () =>
+      repo.registerUser({
+        email: 'buyer@example.com',
+        password: 'AnotherPassword1!',
+        fullName: 'Nadia Duplicate',
+      }),
+    (err: unknown) => err instanceof AppError && err.statusCode === 409,
+  );
+
+  // Wrong password fails with 401; valid password succeeds
+  await assert.rejects(
+    () => repo.authenticateUser({ email: 'buyer@example.com', password: 'WrongPassword!' }),
+    (err: unknown) => err instanceof AppError && err.statusCode === 401,
+  );
+  const signedIn = await repo.authenticateUser({
+    email: 'buyer@example.com',
+    password: 'Password123!',
+  });
+  assert.equal(signedIn.uid, created.uid);
+
+  // Session token round-trip & tamper rejection
+  const token = createSessionToken({ uid: signedIn.uid, role: signedIn.role });
+  const verified = verifySessionToken(token);
+  assert.equal(verified?.sub, signedIn.uid);
+  assert.equal(verified?.role, 'CUSTOMER');
+  assert.equal(verifySessionToken(`${token}tampered`), null);
+
+  // Password change requires current password and updates hash
+  await assert.rejects(
+    () =>
+      repo.changeUserPassword(created.uid, {
+        currentPassword: 'BadCurrentPassword',
+        newPassword: 'UpdatedPassword1!',
+      }),
+    (err: unknown) => err instanceof AppError && err.statusCode === 401,
+  );
+  await repo.changeUserPassword(created.uid, {
+    currentPassword: 'Password123!',
+    newPassword: 'UpdatedPassword1!',
+  });
+  const afterPwChange = await repo.authenticateUser({
+    email: 'buyer@example.com',
+    password: 'UpdatedPassword1!',
+  });
+  assert.equal(afterPwChange.uid, created.uid);
+
+  // Suspend user in MySQL and confirm login rejects with 403
   tables.users[0].accountStatus = 'SUSPENDED';
   await assert.rejects(
     () =>
-      repo.syncAuthenticatedFirebaseUser({
-        firebaseUid: 'fb-uid-1',
+      repo.authenticateUser({
         email: 'buyer@example.com',
+        password: 'UpdatedPassword1!',
+      }),
+    (err: unknown) => err instanceof AppError && err.statusCode === 403,
+  );
+
+  // First-run initial admin claim works once, then locks permanently
+  assert.equal(await repo.hasAnyAdminUser(), false);
+  const firstAdmin = await repo.claimInitialAdmin({
+    email: 'owner@thingly.store',
+    password: 'StrongAdminPassword1!',
+    fullName: 'Thingly Owner',
+  });
+  assert.equal(firstAdmin.role, 'ADMIN');
+  assert.ok((firstAdmin.permissions?.length ?? 0) > 0);
+  assert.equal(await repo.hasAnyAdminUser(), true);
+
+  await assert.rejects(
+    () =>
+      repo.claimInitialAdmin({
+        email: 'attacker@example.com',
+        password: 'StrongAdminPassword2!',
+        fullName: 'Unauthorized Claim',
       }),
     (err: unknown) => err instanceof AppError && err.statusCode === 403,
   );
@@ -522,9 +616,9 @@ test('Server-side checkout pricing ignores tampered client prices, caps coupons,
   const { prisma, tables } = createPrismaHarness(makeSampleTables());
   const repo = new StoreRepository(prisma);
 
-  const user = await repo.syncAuthenticatedFirebaseUser({
-    firebaseUid: 'fb-cust-1',
+  const user = await repo.registerUser({
     email: 'buyer@example.com',
+    password: 'Password123!',
     fullName: 'Nadia Rahman',
   });
 
@@ -608,19 +702,19 @@ test('Payment verification, COD delivery auto-paid, and IDOR / verified-buyer pr
   const { prisma, tables } = createPrismaHarness(makeSampleTables());
   const repo = new StoreRepository(prisma);
 
-  const buyer = await repo.syncAuthenticatedFirebaseUser({
-    firebaseUid: 'fb-buyer',
+  const buyer = await repo.registerUser({
     email: 'buyer@example.com',
+    password: 'Password123!',
     fullName: 'Buyer One',
   });
-  const stranger = await repo.syncAuthenticatedFirebaseUser({
-    firebaseUid: 'fb-stranger',
+  const stranger = await repo.registerUser({
     email: 'stranger@example.com',
+    password: 'Password123!',
     fullName: 'Stranger User',
   });
-  const admin = await repo.syncAuthenticatedFirebaseUser({
-    firebaseUid: 'fb-admin',
+  const admin = await repo.registerUser({
     email: 'admin@thingly.store',
+    password: 'Password123!',
     fullName: 'Admin User',
   });
   tables.users.find((u) => u.id === admin.uid)!.role = 'ADMIN';
@@ -698,7 +792,7 @@ test('Payment verification, COD delivery auto-paid, and IDOR / verified-buyer pr
     comment: 'Super cozy glow in Dhaka apartment!',
     media: [
       { type: 'image', url: 'https://cdn.example.com/setup-photo.jpg' },
-      { type: 'video', url: 'https://res.cloudinary.com/demo/video/upload/setup.mp4' },
+      { type: 'video', url: '/uploads/reviews/setup.mp4' },
     ],
   });
   assert.equal(buyerReview.verifiedPurchase, true);
@@ -719,4 +813,80 @@ test('Payment verification, COD delivery auto-paid, and IDOR / verified-buyer pr
     () => repo.deleteAccountAddress(stranger.uid, savedAddrs[0].id),
     (err: unknown) => err instanceof AppError && err.statusCode === 404,
   );
+});
+
+test('Hostinger local disk media upload validates magic bytes, rejects path traversal, and syncs renamed URLs in MySQL', async () => {
+  const prevUploadDir = process.env.UPLOAD_DIR;
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'thingly-uploads-'));
+  process.env.UPLOAD_DIR = tempRoot;
+
+  try {
+    assert.equal(getMediaStorageProvider(), 'hostinger-disk');
+
+    // Minimal valid 1x1 transparent PNG
+    const validPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const validDataUrl = `data:image/png;base64,${validPngBase64}`;
+
+    // Reject spoofed image bytes
+    const spoofedDataUrl = `data:image/png;base64,${Buffer.from('not-a-real-png-at-all').toString('base64')}`;
+    await assert.rejects(() =>
+      uploadMediaAsset({
+        dataUrl: spoofedDataUrl,
+        folder: 'products',
+        desiredName: 'bad-file',
+        allowedKind: 'image',
+      }),
+    );
+
+    const uploaded = await uploadMediaAsset({
+      dataUrl: validDataUrl,
+      folder: 'products',
+      desiredName: 'Sunset Lamp Front',
+      allowedKind: 'image',
+    });
+
+    assert.match(uploaded.url, /^\/uploads\/products\/sunset-lamp-front-[0-9a-f]+\.png$/);
+    const initialDiskPath = path.join(tempRoot, 'products', uploaded.fileName);
+    assert.equal(fs.existsSync(initialDiskPath), true);
+
+    // Reject path traversal
+    await assert.rejects(() =>
+      renameLocalProductMediaFile('/uploads/products/../../etc/passwd', 'hack'),
+    );
+
+    // Seed repository with uploaded image on both product gallery & variant, then rename on disk + DB
+    const { prisma, tables } = createPrismaHarness(makeSampleTables());
+    const repo = new StoreRepository(prisma);
+    tables.products[0].images = [uploaded.url];
+    tables.products[0].specifications.variants[0].imageUrl = uploaded.url;
+
+    const diskRenamed = await renameLocalProductMediaFile(uploaded.url, 'Amber Sunset Lamp');
+    assert.notEqual(diskRenamed.newUrl, uploaded.url);
+    assert.match(diskRenamed.newUrl, /^\/uploads\/products\/amber-sunset-lamp-[0-9a-f]+\.png$/);
+
+    const dbRenamed = await repo.renameProductMediaLabel({
+      currentUrl: diskRenamed.oldUrl,
+      newUrl: diskRenamed.newUrl,
+      newName: diskRenamed.fileName,
+    });
+    assert.equal(dbRenamed.newUrl, diskRenamed.newUrl);
+    assert.equal(fs.existsSync(initialDiskPath), false);
+    assert.equal(fs.existsSync(path.join(tempRoot, 'products', diskRenamed.fileName)), true);
+
+    assert.equal(tables.products[0].images[0], diskRenamed.newUrl);
+    assert.equal(tables.products[0].specifications.variants[0].imageUrl, diskRenamed.newUrl);
+    assert.equal(tables.products[0].imageMetadata.imageNames[diskRenamed.newUrl], diskRenamed.fileName);
+
+    const deleted = await deleteLocalProductMediaFile(diskRenamed.newUrl);
+    assert.equal(deleted, true);
+    assert.equal(fs.existsSync(path.join(tempRoot, 'products', diskRenamed.fileName)), false);
+  } finally {
+    if (prevUploadDir === undefined) {
+      delete process.env.UPLOAD_DIR;
+    } else {
+      process.env.UPLOAD_DIR = prevUploadDir;
+    }
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
 });

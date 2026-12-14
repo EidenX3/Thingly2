@@ -58,7 +58,6 @@ export function mapUserToProfile(
 ): UserProfile {
   return {
     uid: user.id,
-    firebaseUid: user.firebaseUid,
     email: user.email,
     displayName: user.fullName,
     phone: user.phone ?? undefined,

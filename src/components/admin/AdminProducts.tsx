@@ -409,12 +409,37 @@ export function AdminProducts({
       return;
     }
 
-    if (authToken && editing) {
+    const isLocalDiskMedia = img.startsWith('/uploads/products/');
+    if (authToken && (isLocalDiskMedia || editing)) {
       setRenamingBusy(true);
       try {
-        await renameUploadedProductMedia(img, trimmed, authToken);
-      } catch {
-        // Still update local product form state so Save applies imageNames cleanly
+        const result = await renameUploadedProductMedia(img, trimmed, authToken);
+        const { oldUrl, newUrl, fileName } = result;
+        setImages((prev) => prev.map((u, i) => (i === idx || u === oldUrl ? newUrl : u)));
+        setImageNames((prev) => {
+          const next = { ...prev };
+          if (oldUrl !== newUrl) delete next[oldUrl];
+          next[newUrl] = fileName;
+          return next;
+        });
+        setVariants((prev) =>
+          prev.map((v) => (v.imageUrl === oldUrl ? { ...v, imageUrl: newUrl } : v)),
+        );
+        setRenamingIdx(null);
+        setRenameDraft('');
+        if (editing && oldUrl !== newUrl) {
+          await onChanged();
+        }
+        toast(oldUrl !== newUrl ? `Renamed file to ${fileName}.` : 'Updated image label.');
+        return;
+      } catch (err) {
+        if (isLocalDiskMedia) {
+          toast(
+            err instanceof Error ? err.message : 'Could not rename uploaded image file.',
+            'error',
+          );
+          return;
+        }
       } finally {
         setRenamingBusy(false);
       }

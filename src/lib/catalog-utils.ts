@@ -495,7 +495,7 @@ export function isSafeReviewVideoSource(src: string | undefined | null): boolean
   if (!trimmed || trimmed.length > 12_000_000) return false;
   if (SAFE_VIDEO_DATA_URL_RE.test(trimmed)) return true;
   if (SAFE_UPLOADED_VIDEO_PATH_RE.test(trimmed)) return true;
-  if (/^https?:\/\//i.test(trimmed) && (/\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed) || trimmed.includes('/video/upload/'))) {
+  if (/^https?:\/\//i.test(trimmed) && /\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed)) {
     return true;
   }
   if (trimmed.startsWith('/src/assets/') && /\.(mp4|webm|ogg)$/i.test(trimmed)) return true;

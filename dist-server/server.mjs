@@ -2,105 +2,173 @@
 import "dotenv/config";
 import fs2 from "node:fs";
 import path2 from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
 
-// server/firebase-admin.ts
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import {
-  cert,
-  getApp,
-  getApps,
-  initializeApp
-} from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
-var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
-function readPublicFirebaseProjectId() {
-  if (process.env.FIREBASE_PROJECT_ID?.trim()) {
-    return process.env.FIREBASE_PROJECT_ID.trim();
+// server/auth.ts
+import crypto from "node:crypto";
+var SESSION_COOKIE_NAME = "thingly_session";
+var SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+var ALL_ADMIN_PERMISSIONS = [
+  "manage_products",
+  "manage_categories",
+  "manage_orders",
+  "verify_payments",
+  "manage_customers",
+  "manage_coupons",
+  "manage_reviews",
+  "manage_settings"
+];
+var ephemeralSecret = null;
+function getSessionSecret() {
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return configured;
   }
-  if (process.env.VITE_FIREBASE_PROJECT_ID?.trim()) {
-    return process.env.VITE_FIREBASE_PROJECT_ID.trim();
+  if (!ephemeralSecret) {
+    ephemeralSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralSecret;
+}
+async function hashPassword(password) {
+  const normalized = String(password || "");
+  if (normalized.length < 6 || normalized.length > 200) {
+    throw new Error("Password must be between 6 and 200 characters.");
+  }
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derivedKey = await new Promise((resolve, reject) => {
+    crypto.scrypt(normalized, salt, 64, (err, key) => {
+      if (err) reject(err);
+      else resolve(key);
+    });
+  });
+  return `scrypt$${salt}$${derivedKey.toString("hex")}`;
+}
+async function verifyPassword(password, storedHash) {
+  if (!password || !storedHash || typeof storedHash !== "string") {
+    return false;
+  }
+  const parts = storedHash.split("$");
+  if (parts.length !== 3 || parts[0] !== "scrypt") {
+    return false;
+  }
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex || !/^[0-9a-f]+$/i.test(expectedHex)) {
+    return false;
+  }
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  if (expectedBuf.length !== 64) {
+    return false;
+  }
+  const derivedKey = await new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, (err, key) => {
+      if (err) reject(err);
+      else resolve(key);
+    });
+  });
+  return crypto.timingSafeEqual(derivedKey, expectedBuf);
+}
+function createSessionToken(input, ttlSeconds = SESSION_TTL_SECONDS) {
+  const now = Math.floor(Date.now() / 1e3);
+  const payload = {
+    sub: input.uid,
+    role: input.role,
+    iat: now,
+    exp: now + ttlSeconds
+  };
+  const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const signature = crypto.createHmac("sha256", getSessionSecret()).update(encodedPayload).digest("base64url");
+  return `${encodedPayload}.${signature}`;
+}
+function verifySessionToken(token) {
+  if (!token || typeof token !== "string") return null;
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0 || dotIdx === token.length - 1) return null;
+  const encodedPayload = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  if (!encodedPayload || !providedSig) return null;
+  const expectedSig = crypto.createHmac("sha256", getSessionSecret()).update(encodedPayload).digest("base64url");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  if (providedBuf.length !== expectedBuf.length) {
+    return null;
+  }
+  if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+    return null;
   }
   try {
-    const cfgPath = path.resolve(__dirname, "..", "firebase-applet-config.json");
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-      return parsed.projectId?.trim() || void 0;
-    }
-  } catch {
-  }
-  return void 0;
-}
-function parseServiceAccountFromEnv() {
-  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  if (rawJson) {
-    const jsonText = rawJson.startsWith("{") ? rawJson : Buffer.from(rawJson, "base64").toString("utf8");
-    return JSON.parse(jsonText);
-  }
-  const projectId = process.env.FIREBASE_PROJECT_ID?.trim();
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim();
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n").trim();
-  if (projectId && clientEmail && privateKey) {
-    return {
-      projectId,
-      clientEmail,
-      privateKey
-    };
-  }
-  return null;
-}
-function getFirebaseAdminApp() {
-  if (getApps().length > 0) {
-    return getApp();
-  }
-  const serviceAccount = parseServiceAccountFromEnv();
-  if (serviceAccount) {
-    return initializeApp({
-      credential: cert(serviceAccount),
-      projectId: serviceAccount.projectId || readPublicFirebaseProjectId()
-    });
-  }
-  const projectId = readPublicFirebaseProjectId();
-  if (!projectId) {
-    throw new Error(
-      "Firebase Admin is not configured. Set FIREBASE_PROJECT_ID (or FIREBASE_SERVICE_ACCOUNT_JSON)."
+    const parsed = JSON.parse(
+      Buffer.from(encodedPayload, "base64url").toString("utf8")
     );
+    if (typeof parsed.sub !== "string" || !parsed.sub || parsed.role !== "CUSTOMER" && parsed.role !== "ADMIN" || typeof parsed.exp !== "number") {
+      return null;
+    }
+    const now = Math.floor(Date.now() / 1e3);
+    if (parsed.exp <= now) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
   }
-  return initializeApp({ projectId });
 }
-function getFirebaseAdminAuth() {
-  return getAuth(getFirebaseAdminApp());
+function parseCookies(cookieHeader) {
+  const cookies = {};
+  if (!cookieHeader) return cookies;
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      cookies[key] = decodeURIComponent(val);
+    } catch {
+      cookies[key] = val;
+    }
+  }
+  return cookies;
 }
-async function verifyFirebaseIdToken(idToken) {
-  const token = idToken.trim();
-  if (!token) {
-    throw new Error("Firebase ID token is required.");
+function buildSessionCookieHeader(token, options) {
+  const maxAge = options.maxAgeSeconds ?? SESSION_TTL_SECONDS;
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    `Max-Age=${maxAge}`
+  ];
+  if (options.secureContext) {
+    attrs.push("SameSite=None", "Secure", "Partitioned");
+  } else {
+    attrs.push("SameSite=Lax");
   }
-  const auth = getFirebaseAdminAuth();
-  const decoded = await auth.verifyIdToken(token);
-  const email = typeof decoded.email === "string" ? decoded.email.trim().toLowerCase() : "";
-  if (!email) {
-    throw new Error("Firebase account does not include an email address.");
+  return attrs.join("; ");
+}
+function buildClearSessionCookieHeader(secureContext) {
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    "Path=/",
+    "HttpOnly",
+    "Max-Age=0"
+  ];
+  if (optionsOrFlag(secureContext)) {
+    attrs.push("SameSite=None", "Secure", "Partitioned");
+  } else {
+    attrs.push("SameSite=Lax");
   }
-  return {
-    firebaseUid: decoded.uid,
-    email,
-    emailVerified: Boolean(decoded.email_verified),
-    fullName: typeof decoded.name === "string" && decoded.name.trim() || email.split("@")[0] || "Customer",
-    photoURL: typeof decoded.picture === "string" ? decoded.picture : void 0
-  };
+  return attrs.join("; ");
+}
+function optionsOrFlag(secureContext) {
+  return Boolean(secureContext);
 }
 
 // server/media-storage.ts
-import crypto from "node:crypto";
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import crypto2 from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
 // src/lib/catalog-utils.ts
 function slugify(input) {
@@ -284,7 +352,7 @@ function isSafeReviewVideoSource(src) {
   if (!trimmed || trimmed.length > 12e6) return false;
   if (SAFE_VIDEO_DATA_URL_RE.test(trimmed)) return true;
   if (SAFE_UPLOADED_VIDEO_PATH_RE.test(trimmed)) return true;
-  if (/^https?:\/\//i.test(trimmed) && (/\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed) || trimmed.includes("/video/upload/"))) {
+  if (/^https?:\/\//i.test(trimmed) && /\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed)) {
     return true;
   }
   if (trimmed.startsWith("/src/assets/") && /\.(mp4|webm|ogg)$/i.test(trimmed)) return true;
@@ -485,16 +553,45 @@ var ALLOWED_VIDEO_MIMES = /* @__PURE__ */ new Map([
   ["video/ogg", "ogg"],
   ["video/quicktime", "mov"]
 ]);
+var SAFE_UPLOAD_EXT_MIMES = /* @__PURE__ */ new Map([
+  [".png", "image/png"],
+  [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"],
+  [".webp", "image/webp"],
+  [".gif", "image/gif"],
+  [".mp4", "video/mp4"],
+  [".webm", "video/webm"],
+  [".ogg", "video/ogg"],
+  [".mov", "video/quicktime"]
+]);
 var MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 var MAX_VIDEO_BYTES = 8 * 1024 * 1024;
+var SAFE_UPLOAD_BASENAME_RE = /^[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif|mp4|webm|ogg|mov)$/i;
 function getMediaStorageProvider() {
-  if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
-    return "cloudinary";
+  return "hostinger-disk";
+}
+function getUploadRootDir() {
+  const configured = process.env.UPLOAD_DIR?.trim();
+  return path.resolve(configured || path.join(process.cwd(), "uploads"));
+}
+function getUploadFolderDir(folder) {
+  return path.resolve(getUploadRootDir(), folder);
+}
+function getSafeContentTypeForUpload(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  return SAFE_UPLOAD_EXT_MIMES.get(ext) ?? null;
+}
+function resolveConfinedFilePath(baseDir, fileName) {
+  const cleanName = path.basename(fileName);
+  if (!cleanName || cleanName !== fileName || cleanName.includes("..") || !SAFE_UPLOAD_BASENAME_RE.test(cleanName)) {
+    throw new Error("Invalid upload file path.");
   }
-  if (process.env.STORAGE_S3_BUCKET && process.env.STORAGE_S3_ACCESS_KEY_ID && process.env.STORAGE_S3_SECRET_ACCESS_KEY && process.env.STORAGE_PUBLIC_BASE_URL) {
-    return "s3";
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, cleanName);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    throw new Error("Path traversal rejected.");
   }
-  return "none";
+  return resolvedTarget;
 }
 function validateMagicBytes(buffer, kind) {
   if (buffer.length < 12) return false;
@@ -540,79 +637,76 @@ function parseValidatedMediaDataUrl(dataUrl, allowedKind) {
   }
   throw new Error("Unsupported media format.");
 }
-async function uploadToCloudinary(buffer, mimeType, folder, publicId, resourceType) {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-  const apiKey = process.env.CLOUDINARY_API_KEY;
-  const apiSecret = process.env.CLOUDINARY_API_SECRET;
-  const timestamp = Math.floor(Date.now() / 1e3);
-  const paramsToSign = `folder=${folder}&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
-  const signature = crypto.createHash("sha1").update(paramsToSign).digest("hex");
-  const form = new FormData();
-  form.append("file", `data:${mimeType};base64,${buffer.toString("base64")}`);
-  form.append("folder", folder);
-  form.append("public_id", publicId);
-  form.append("timestamp", String(timestamp));
-  form.append("api_key", apiKey);
-  form.append("signature", signature);
-  const res = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
-    { method: "POST", body: form }
-  );
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || !json.secure_url) {
-    throw new Error(json.error?.message || "Cloudinary upload failed.");
-  }
-  return json.secure_url;
-}
-async function uploadToS3(buffer, mimeType, key) {
-  const bucket = process.env.STORAGE_S3_BUCKET;
-  const region = process.env.STORAGE_S3_REGION || "us-east-1";
-  const endpoint = process.env.STORAGE_S3_ENDPOINT || void 0;
-  const publicBaseUrl = process.env.STORAGE_PUBLIC_BASE_URL.replace(/\/+$/, "");
-  const client = new S3Client({
-    region,
-    endpoint,
-    forcePathStyle: Boolean(endpoint),
-    credentials: {
-      accessKeyId: process.env.STORAGE_S3_ACCESS_KEY_ID,
-      secretAccessKey: process.env.STORAGE_S3_SECRET_ACCESS_KEY
-    }
-  });
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: buffer,
-      ContentType: mimeType,
-      CacheControl: "public, max-age=31536000, immutable"
-    })
-  );
-  return `${publicBaseUrl}/${key.replace(/^\/+/, "")}`;
-}
 async function uploadMediaAsset(options) {
   const parsed = parseValidatedMediaDataUrl(options.dataUrl, options.allowedKind);
   const stem = sanitizeUploadStem(options.desiredName || `${options.folder}-${Date.now()}`);
-  const uniqueSuffix = crypto.randomBytes(4).toString("hex");
-  const publicId = `${stem}-${uniqueSuffix}`;
-  const fileName = `${publicId}.${parsed.ext}`;
-  const provider = getMediaStorageProvider();
-  if (provider === "cloudinary") {
-    const url = await uploadToCloudinary(
-      parsed.buffer,
-      parsed.mimeType,
-      `thingly/${options.folder}`,
-      publicId,
-      parsed.mediaType
-    );
-    return { url, fileName, mediaType: parsed.mediaType };
+  const uniqueSuffix = crypto2.randomBytes(4).toString("hex");
+  const fileName = `${stem}-${uniqueSuffix}.${parsed.ext}`;
+  const targetDir = getUploadFolderDir(options.folder);
+  await fs.promises.mkdir(targetDir, { recursive: true });
+  const targetPath = resolveConfinedFilePath(targetDir, fileName);
+  await fs.promises.writeFile(targetPath, parsed.buffer);
+  return {
+    url: `/uploads/${options.folder}/${fileName}`,
+    fileName,
+    mediaType: parsed.mediaType
+  };
+}
+async function renameLocalProductMediaFile(currentUrl, newStemInput) {
+  const cleanUrl = currentUrl.trim();
+  const cleanStem = sanitizeUploadStem(newStemInput);
+  if (!cleanUrl.startsWith("/uploads/products/")) {
+    return {
+      oldUrl: cleanUrl,
+      newUrl: cleanUrl,
+      fileName: newStemInput.trim().slice(0, 80) || cleanStem
+    };
   }
-  if (provider === "s3") {
-    const url = await uploadToS3(parsed.buffer, parsed.mimeType, `thingly/${options.folder}/${fileName}`);
-    return { url, fileName, mediaType: parsed.mediaType };
+  const rawFileName = cleanUrl.slice("/uploads/products/".length);
+  const productsDir = getUploadFolderDir("products");
+  const oldPath = resolveConfinedFilePath(productsDir, rawFileName);
+  const ext = path.extname(rawFileName).toLowerCase().replace(/^\./, "");
+  if (!ext || !["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) {
+    throw new Error("Unsupported product image extension.");
   }
-  throw new Error(
-    "External object storage is not configured. Configure CLOUDINARY_* or STORAGE_S3_* environment variables, or paste a direct HTTPS image URL."
-  );
+  let exists = false;
+  try {
+    const stat = await fs.promises.stat(oldPath);
+    exists = stat.isFile();
+  } catch {
+    exists = false;
+  }
+  if (!exists) {
+    return {
+      oldUrl: cleanUrl,
+      newUrl: cleanUrl,
+      fileName: newStemInput.trim().slice(0, 80) || rawFileName
+    };
+  }
+  const uniqueSuffix = crypto2.randomBytes(3).toString("hex");
+  const nextFileName = `${cleanStem}-${uniqueSuffix}.${ext}`;
+  const newPath = resolveConfinedFilePath(productsDir, nextFileName);
+  await fs.promises.rename(oldPath, newPath);
+  return {
+    oldUrl: cleanUrl,
+    newUrl: `/uploads/products/${nextFileName}`,
+    fileName: nextFileName
+  };
+}
+async function deleteLocalProductMediaFile(url) {
+  const cleanUrl = url.trim();
+  if (!cleanUrl.startsWith("/uploads/products/")) {
+    return false;
+  }
+  const rawFileName = cleanUrl.slice("/uploads/products/".length);
+  const productsDir = getUploadFolderDir("products");
+  const targetPath = resolveConfinedFilePath(productsDir, rawFileName);
+  try {
+    await fs.promises.unlink(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // server/prisma.ts
@@ -670,7 +764,7 @@ async function checkDatabaseHealth() {
 }
 
 // server/store-repository.ts
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 
 // src/lib/seed-data.ts
 var INITIAL_STORE_SETTINGS = {
@@ -792,7 +886,6 @@ function roundMoney(value) {
 function mapUserToProfile(user) {
   return {
     uid: user.id,
-    firebaseUid: user.firebaseUid,
     email: user.email,
     displayName: user.fullName,
     phone: user.phone ?? void 0,
@@ -1006,7 +1099,7 @@ var AppError = class extends Error {
 };
 var STORE_SETTINGS_KEY = "store_settings";
 function createOrderNumber() {
-  const num = crypto2.randomInt(1e5, 999999);
+  const num = crypto3.randomInt(1e5, 999999);
   return `TH-${num}`;
 }
 var StoreRepository = class {
@@ -1059,74 +1152,163 @@ var StoreRepository = class {
       }
     }
   }
-  async syncAuthenticatedFirebaseUser(input) {
-    const email = input.email.trim().toLowerCase().slice(0, 191);
-    if (!email) {
-      throw new AppError(400, "Verified email address is required.");
+  async registerUser(input) {
+    const email = String(input.email || "").trim().toLowerCase().slice(0, 191);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new AppError(400, "Enter a valid email address.");
     }
-    const fallbackName = email.split("@")[0] || "Customer";
-    const cleanName = (input.fullName || fallbackName).trim().slice(0, 120) || fallbackName;
-    const photoURL = input.photoURL?.trim().slice(0, 512) || null;
-    let user = await this.prisma.user.findUnique({
-      where: { firebaseUid: input.firebaseUid },
+    const password = String(input.password || "");
+    if (password.length < 6 || password.length > 200) {
+      throw new AppError(400, "Password must be at least 6 characters.");
+    }
+    const cleanName = String(input.fullName || "").trim().slice(0, 120);
+    if (cleanName.length < 2) {
+      throw new AppError(400, "Full name must be at least 2 characters.");
+    }
+    const cleanPhone = input.phone ? String(input.phone).trim().slice(0, 32) || null : null;
+    const existing = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true }
+    });
+    if (existing) {
+      throw new AppError(409, "An account with this email already exists. Please sign in.");
+    }
+    const passwordHash = await hashPassword(password);
+    const user = await this.prisma.user.create({
+      data: {
+        email,
+        fullName: cleanName,
+        phone: cleanPhone,
+        passwordHash,
+        role: "CUSTOMER",
+        accountStatus: "ACTIVE"
+      },
+      include: { adminPermissions: true }
+    });
+    return mapUserToProfile(user);
+  }
+  async authenticateUser(input) {
+    const email = String(input.email || "").trim().toLowerCase().slice(0, 191);
+    const password = String(input.password || "");
+    if (!email || !password) {
+      throw new AppError(400, "Email and password are required.");
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { email },
       include: { adminPermissions: true }
     });
     if (!user) {
-      const existingByEmail = await this.prisma.user.findUnique({
-        where: { email },
-        include: { adminPermissions: true }
-      });
-      if (existingByEmail) {
-        if (existingByEmail.accountStatus !== "ACTIVE") {
-          throw new AppError(403, "This account is suspended or disabled.");
-        }
-        user = await this.prisma.user.update({
-          where: { id: existingByEmail.id },
-          data: {
-            firebaseUid: input.firebaseUid,
-            fullName: existingByEmail.fullName || cleanName,
-            photoURL: photoURL ?? existingByEmail.photoURL
-          },
-          include: { adminPermissions: true }
-        });
-      } else {
-        user = await this.prisma.user.create({
-          data: {
-            firebaseUid: input.firebaseUid,
-            email,
-            fullName: cleanName,
-            photoURL,
-            role: "CUSTOMER",
-            accountStatus: "ACTIVE"
-          },
-          include: { adminPermissions: true }
-        });
-      }
-    } else {
-      if (user.accountStatus !== "ACTIVE") {
-        throw new AppError(403, "This account is suspended or disabled.");
-      }
-      const needsUpdate = photoURL && photoURL !== user.photoURL || !user.fullName && cleanName || user.email !== email;
-      if (needsUpdate) {
-        user = await this.prisma.user.update({
-          where: { id: user.id },
-          data: {
-            email,
-            fullName: user.fullName || cleanName,
-            photoURL: photoURL ?? user.photoURL
-          },
-          include: { adminPermissions: true }
-        });
-      }
+      throw new AppError(401, "Invalid email or password.");
+    }
+    if (user.accountStatus !== "ACTIVE") {
+      throw new AppError(403, "This account is suspended or disabled.");
+    }
+    const valid = await verifyPassword(password, user.passwordHash);
+    if (!valid) {
+      throw new AppError(401, "Invalid email or password.");
     }
     return mapUserToProfile(user);
   }
-  async getUserByFirebaseUid(firebaseUid) {
+  async getUserById(userId) {
     const user = await this.prisma.user.findUnique({
-      where: { firebaseUid },
+      where: { id: userId },
       include: { adminPermissions: true }
     });
-    return user ? mapUserToProfile(user) : null;
+    if (!user || user.accountStatus !== "ACTIVE") {
+      return null;
+    }
+    return mapUserToProfile(user);
+  }
+  async changeUserPassword(userId, input) {
+    const currentPassword = String(input.currentPassword || "");
+    const newPassword = String(input.newPassword || "");
+    if (newPassword.length < 6 || newPassword.length > 200) {
+      throw new AppError(400, "New password must be at least 6 characters.");
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, passwordHash: true, accountStatus: true }
+    });
+    if (!user) {
+      throw new AppError(404, "Account not found.");
+    }
+    if (user.accountStatus !== "ACTIVE") {
+      throw new AppError(403, "This account is suspended or disabled.");
+    }
+    if (user.passwordHash) {
+      const matches = await verifyPassword(currentPassword, user.passwordHash);
+      if (!matches) {
+        throw new AppError(401, "Current password is incorrect.");
+      }
+    }
+    const nextHash = await hashPassword(newPassword);
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash: nextHash }
+    });
+  }
+  async hasAnyAdminUser() {
+    const count = await this.prisma.user.count({ where: { role: "ADMIN" } });
+    return count > 0;
+  }
+  async claimInitialAdmin(input) {
+    const email = String(input.email || "").trim().toLowerCase().slice(0, 191);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new AppError(400, "Enter a valid administrator email address.");
+    }
+    const password = String(input.password || "");
+    if (password.length < 8 || password.length > 200) {
+      throw new AppError(400, "Administrator password must be at least 8 characters.");
+    }
+    const cleanName = String(input.fullName || "Thingly Admin").trim().slice(0, 120) || "Thingly Admin";
+    const cleanPhone = input.phone ? String(input.phone).trim().slice(0, 32) || null : null;
+    const passwordHash = await hashPassword(password);
+    return this.prisma.$transaction(async (tx) => {
+      const existingAdmins = await tx.user.count({ where: { role: "ADMIN" } });
+      if (existingAdmins > 0) {
+        throw new AppError(403, "An administrator account already exists. Please sign in.");
+      }
+      const existingUser = await tx.user.findUnique({ where: { email } });
+      const user = existingUser ? await tx.user.update({
+        where: { id: existingUser.id },
+        data: {
+          fullName: cleanName,
+          phone: cleanPhone ?? existingUser.phone,
+          passwordHash,
+          role: "ADMIN",
+          accountStatus: "ACTIVE"
+        }
+      }) : await tx.user.create({
+        data: {
+          email,
+          fullName: cleanName,
+          phone: cleanPhone,
+          passwordHash,
+          role: "ADMIN",
+          accountStatus: "ACTIVE"
+        }
+      });
+      for (const permission of ALL_ADMIN_PERMISSIONS) {
+        await tx.adminPermission.upsert({
+          where: {
+            userId_permission: {
+              userId: user.id,
+              permission
+            }
+          },
+          create: {
+            userId: user.id,
+            permission
+          },
+          update: {}
+        });
+      }
+      const hydrated = await tx.user.findUnique({
+        where: { id: user.id },
+        include: { adminPermissions: true }
+      });
+      return mapUserToProfile(hydrated);
+    });
   }
   async checkRegistration(input) {
     const normalizedEmail = String(input.email || "").trim().toLowerCase();
@@ -1565,7 +1747,7 @@ var StoreRepository = class {
         const clean = rawItem.trim();
         if (isSafeReviewImageSource(clean)) {
           list.push({
-            id: `med-${crypto2.randomBytes(4).toString("hex")}`,
+            id: `med-${crypto3.randomBytes(4).toString("hex")}`,
             type: "image",
             url: clean
           });
@@ -1579,7 +1761,7 @@ var StoreRepository = class {
         const valid = type === "video" ? isSafeReviewVideoSource(cleanUrl) : isSafeReviewImageSource(cleanUrl);
         if (valid) {
           list.push({
-            id: typeof candidate.id === "string" && candidate.id.trim() ? candidate.id.trim().slice(0, 48) : `med-${crypto2.randomBytes(4).toString("hex")}`,
+            id: typeof candidate.id === "string" && candidate.id.trim() ? candidate.id.trim().slice(0, 48) : `med-${crypto3.randomBytes(4).toString("hex")}`,
             type,
             url: cleanUrl
           });
@@ -1754,7 +1936,7 @@ var StoreRepository = class {
     if (!candidateSlug) candidateSlug = `product-${Date.now()}`;
     const existingSlug = await this.prisma.product.findUnique({ where: { slug: candidateSlug } });
     if (existingSlug) {
-      candidateSlug = `${candidateSlug}-${crypto2.randomBytes(2).toString("hex")}`;
+      candidateSlug = `${candidateSlug}-${crypto3.randomBytes(2).toString("hex")}`;
     }
     const created = await this.prisma.product.create({
       data: {
@@ -1950,6 +2132,7 @@ var StoreRepository = class {
   }
   async renameProductMediaLabel(input) {
     const cleanUrl = input.currentUrl.trim();
+    const nextUrl = (input.newUrl || cleanUrl).trim();
     const cleanName = input.newName.trim().slice(0, 80);
     if (!cleanUrl || !cleanName) {
       throw new AppError(400, "Current image URL and new name are required.");
@@ -1958,21 +2141,47 @@ var StoreRepository = class {
       const products = await tx.product.findMany();
       for (const row of products) {
         const imgs = Array.isArray(row.images) ? row.images.map(String) : [];
-        if (imgs.includes(cleanUrl)) {
-          const imageNames = parseProductImageNames(row.imageMetadata) ?? {};
-          imageNames[cleanUrl] = cleanName;
-          await tx.product.update({
-            where: { id: row.id },
-            data: {
-              imageMetadata: { imageNames }
+        const specs = parseProductSpecs(row.specifications);
+        const variants = (specs.variants ?? []).map((v) => ({ ...v }));
+        const hasInImages = imgs.includes(cleanUrl);
+        const hasInVariants = variants.some((v) => v.imageUrl === cleanUrl);
+        if (!hasInImages && !hasInVariants) continue;
+        const updatedImages = imgs.map((u) => u === cleanUrl ? nextUrl : u);
+        const imageNames = { ...parseProductImageNames(row.imageMetadata) ?? {} };
+        if (nextUrl !== cleanUrl) {
+          delete imageNames[cleanUrl];
+        }
+        imageNames[nextUrl] = cleanName;
+        const updatedVariants = variants.map(
+          (v) => v.imageUrl === cleanUrl ? { ...v, imageUrl: nextUrl } : v
+        );
+        await tx.product.update({
+          where: { id: row.id },
+          data: {
+            images: updatedImages,
+            imageMetadata: { imageNames },
+            specifications: {
+              ...specs,
+              variants: updatedVariants
             }
-          });
+          }
+        });
+      }
+      if (nextUrl !== cleanUrl) {
+        const categories = await tx.category.findMany();
+        for (const cat of categories) {
+          if (cat.image === cleanUrl) {
+            await tx.category.update({
+              where: { id: cat.id },
+              data: { image: nextUrl }
+            });
+          }
         }
       }
     });
     return {
       oldUrl: cleanUrl,
-      newUrl: cleanUrl,
+      newUrl: nextUrl,
       fileName: cleanName
     };
   }
@@ -1984,7 +2193,7 @@ var StoreRepository = class {
     const maxSort = await this.prisma.category.aggregate({ _max: { sortOrder: true } });
     let slug = slugify(String(input.slug || name));
     const dup = await this.prisma.category.findUnique({ where: { slug } });
-    if (dup) slug = `${slug}-${crypto2.randomBytes(2).toString("hex")}`;
+    if (dup) slug = `${slug}-${crypto3.randomBytes(2).toString("hex")}`;
     const coverImage = typeof input.coverImage === "string" && isSafeProductImageSource(input.coverImage) ? input.coverImage.trim() : "/src/assets/images/product_sunset_lamp_1797063300076.jpg";
     const created = await this.prisma.category.create({
       data: {
@@ -2291,9 +2500,9 @@ var StoreRepository = class {
 };
 
 // server.ts
-var __filename2 = fileURLToPath2(import.meta.url);
-var __dirname2 = path2.dirname(__filename2);
-var PORT = Number(process.env.PORT || 3e3);
+var __filename = fileURLToPath(import.meta.url);
+var __dirname = path2.dirname(__filename);
+var port = Number(process.env.PORT) || 3e3;
 var IS_PRODUCTION = process.env.NODE_ENV === "production";
 function getRepo() {
   return new StoreRepository(getPrisma());
@@ -2302,6 +2511,12 @@ function asyncHandler(fn) {
   return (req, res, next) => {
     void fn(req, res, next).catch(next);
   };
+}
+function isSecureRequestContext(req) {
+  if (req.secure) return true;
+  const proto = String(req.headers["x-forwarded-proto"] || "").toLowerCase();
+  if (proto.includes("https")) return true;
+  return IS_PRODUCTION && (process.env.APP_URL || "").startsWith("https://");
 }
 function buildAllowedOrigins() {
   const allowed = /* @__PURE__ */ new Set();
@@ -2315,35 +2530,38 @@ function buildAllowedOrigins() {
     allowed.add(appUrl);
   }
   if (!IS_PRODUCTION) {
-    allowed.add(`http://localhost:${PORT}`);
-    allowed.add(`http://127.0.0.1:${PORT}`);
+    allowed.add(`http://localhost:${port}`);
+    allowed.add(`http://127.0.0.1:${port}`);
     allowed.add("http://localhost:3000");
     allowed.add("http://127.0.0.1:3000");
   }
   return allowed;
 }
-async function resolveAuthUserFromRequest(req) {
+function extractTokenFromRequest(req) {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith("Bearer ")) {
-    return void 0;
-  }
-  const idToken = header.slice("Bearer ".length).trim();
-  if (!idToken) return void 0;
-  const identity = await verifyFirebaseIdToken(idToken);
-  const repo = getRepo();
-  const existing = await repo.getUserByFirebaseUid(identity.firebaseUid);
-  if (existing) {
-    if (existing.accountStatus && existing.accountStatus !== "ACTIVE") {
-      throw new AppError(403, "Account is suspended or disabled.");
+  if (header && header.startsWith("Bearer ")) {
+    const bearer = header.slice("Bearer ".length).trim();
+    if (bearer) {
+      return { token: bearer, viaCookie: false };
     }
-    return existing;
   }
-  return repo.syncAuthenticatedFirebaseUser({
-    firebaseUid: identity.firebaseUid,
-    email: identity.email,
-    fullName: identity.fullName,
-    photoURL: identity.photoURL
-  });
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    return { token: cookieToken, viaCookie: true };
+  }
+  return null;
+}
+async function resolveAuthUserFromRequest(req) {
+  const extracted = extractTokenFromRequest(req);
+  if (!extracted) return void 0;
+  const claims = verifySessionToken(extracted.token);
+  if (!claims) return void 0;
+  req.authViaCookie = extracted.viaCookie;
+  const repo = getRepo();
+  const user = await repo.getUserById(claims.sub);
+  if (!user) return void 0;
+  return user;
 }
 async function optionalAuth(req, _res, next) {
   try {
@@ -2355,15 +2573,20 @@ async function optionalAuth(req, _res, next) {
 }
 async function requireAuth(req, res, next) {
   try {
-    const header = req.headers.authorization;
-    if (!header || !header.startsWith("Bearer ")) {
-      res.status(401).json({ error: "Authentication required." });
-      return;
-    }
     const user = await resolveAuthUserFromRequest(req);
     if (!user) {
-      res.status(401).json({ error: "Authentication required." });
+      res.status(401).json({ error: "Authentication required. Please sign in." });
       return;
+    }
+    if (req.authViaCookie && !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) {
+      const origin = String(req.headers.origin || "").replace(/\/+$/, "");
+      const xrw = String(req.headers["x-requested-with"] || "");
+      const allowedOrigins = buildAllowedOrigins();
+      const originAllowed = !origin || !IS_PRODUCTION || allowedOrigins.has(origin);
+      if (!originAllowed && xrw !== "fetch") {
+        res.status(403).json({ error: "Cross-origin session mutation blocked." });
+        return;
+      }
     }
     req.authUser = user;
     next();
@@ -2376,7 +2599,7 @@ async function requireAuth(req, res, next) {
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    res.status(401).json({ error: "Invalid or expired Firebase authentication token." });
+    res.status(401).json({ error: "Invalid or expired session." });
   }
 }
 async function requireAdmin(req, res, next) {
@@ -2388,19 +2611,27 @@ async function requireAdmin(req, res, next) {
     next();
   });
 }
+function issueSessionResponse(req, res, user, statusCode = 200) {
+  const token = createSessionToken({ uid: user.uid, role: user.role });
+  const cookieHeader = buildSessionCookieHeader(token, {
+    secureContext: isSecureRequestContext(req)
+  });
+  res.setHeader("Set-Cookie", cookieHeader);
+  res.status(statusCode).json({ user, token });
+}
 function createApp() {
-  const app = express();
-  app.set("trust proxy", 1);
-  app.use(
+  const app2 = express();
+  app2.set("trust proxy", 1);
+  app2.use(
     helmet({
-      // Allow embedded AI Studio preview iframe while keeping core HTTP hardening enabled
+      // Allow embedded preview iframe while keeping core HTTP hardening enabled
       contentSecurityPolicy: false,
       frameguard: false,
       crossOriginResourcePolicy: { policy: "cross-origin" }
     })
   );
   const allowedOrigins = buildAllowedOrigins();
-  app.use(
+  app2.use(
     cors({
       origin: (origin, callback) => {
         if (!origin) {
@@ -2416,10 +2647,29 @@ function createApp() {
       },
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization"]
+      allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"]
     })
   );
-  app.use(express.json({ limit: "15mb" }));
+  app2.use(express.json({ limit: "15mb" }));
+  const uploadRootDir = getUploadRootDir();
+  fs2.mkdirSync(path2.join(uploadRootDir, "products"), { recursive: true });
+  fs2.mkdirSync(path2.join(uploadRootDir, "reviews"), { recursive: true });
+  app2.use(
+    "/uploads",
+    express.static(uploadRootDir, {
+      dotfiles: "deny",
+      index: false,
+      fallthrough: true,
+      maxAge: "30d",
+      setHeaders: (res, filePath) => {
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        const mime = getSafeContentTypeForUpload(filePath);
+        if (mime) {
+          res.setHeader("Content-Type", mime);
+        }
+      }
+    })
+  );
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1e3,
     max: 40,
@@ -2448,7 +2698,7 @@ function createApp() {
     legacyHeaders: false,
     message: { error: "Upload rate limit reached. Please wait a few minutes." }
   });
-  app.get(
+  app2.get(
     "/api/health",
     asyncHandler(async (_req, res) => {
       const dbHealth = await checkDatabaseHealth();
@@ -2466,43 +2716,78 @@ function createApp() {
       });
     })
   );
-  app.post(
-    "/api/auth/firebase",
+  app2.post(
+    "/api/auth/register",
     authLimiter,
     asyncHandler(async (req, res) => {
-      const bearer = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice("Bearer ".length).trim() : "";
-      const bodyToken = typeof req.body?.idToken === "string" ? req.body.idToken.trim() : "";
-      const idToken = bodyToken || bearer;
-      if (!idToken) {
-        throw new AppError(400, "Firebase ID token is required.");
-      }
-      let identity;
-      try {
-        identity = await verifyFirebaseIdToken(idToken);
-      } catch {
-        throw new AppError(401, "Invalid or expired Firebase authentication token.");
-      }
-      const repo = getRepo();
-      const requestedName = typeof req.body?.displayName === "string" && req.body.displayName.trim() ? req.body.displayName.trim() : identity.fullName;
-      const user = await repo.syncAuthenticatedFirebaseUser({
-        firebaseUid: identity.firebaseUid,
-        email: identity.email,
-        fullName: requestedName,
-        photoURL: identity.photoURL
+      const user = await getRepo().registerUser({
+        email: req.body?.email,
+        password: req.body?.password,
+        fullName: req.body?.displayName ?? req.body?.fullName,
+        phone: req.body?.phone
       });
-      const phoneFromSignup = typeof req.body?.phone === "string" ? req.body.phone.trim() : "";
-      if (phoneFromSignup && !user.phone) {
-        const updated = await repo.updateAccountProfile(user.uid, {
-          displayName: user.displayName,
-          phone: phoneFromSignup
-        });
-        res.json({ user: updated });
-        return;
-      }
-      res.json({ user });
+      issueSessionResponse(req, res, user, 201);
     })
   );
-  app.post(
+  app2.post(
+    "/api/auth/login",
+    authLimiter,
+    asyncHandler(async (req, res) => {
+      const user = await getRepo().authenticateUser({
+        email: req.body?.email,
+        password: req.body?.password
+      });
+      issueSessionResponse(req, res, user, 200);
+    })
+  );
+  app2.post("/api/auth/logout", (req, res) => {
+    res.setHeader(
+      "Set-Cookie",
+      buildClearSessionCookieHeader(isSecureRequestContext(req))
+    );
+    res.json({ ok: true });
+  });
+  app2.get(
+    "/api/auth/session",
+    asyncHandler(async (req, res) => {
+      try {
+        const user = await resolveAuthUserFromRequest(req);
+        if (!user) {
+          res.json({ user: null, token: null });
+          return;
+        }
+        const token = createSessionToken({ uid: user.uid, role: user.role });
+        res.json({ user, token });
+      } catch {
+        res.json({ user: null, token: null });
+      }
+    })
+  );
+  app2.get(
+    "/api/auth/admin-bootstrap-status",
+    asyncHandler(async (_req, res) => {
+      try {
+        const hasAdmin = await getRepo().hasAnyAdminUser();
+        res.json({ bootstrapAvailable: !hasAdmin });
+      } catch {
+        res.json({ bootstrapAvailable: false });
+      }
+    })
+  );
+  app2.post(
+    "/api/auth/claim-admin",
+    authLimiter,
+    asyncHandler(async (req, res) => {
+      const user = await getRepo().claimInitialAdmin({
+        email: req.body?.email,
+        password: req.body?.password,
+        fullName: req.body?.displayName ?? req.body?.fullName,
+        phone: req.body?.phone
+      });
+      issueSessionResponse(req, res, user, 201);
+    })
+  );
+  app2.post(
     "/api/auth/check-registration",
     authLimiter,
     asyncHandler(async (req, res) => {
@@ -2513,17 +2798,17 @@ function createApp() {
       res.json(result);
     })
   );
-  app.get("/api/auth/me", requireAuth, (req, res) => {
+  app2.get("/api/auth/me", requireAuth, (req, res) => {
     res.json({ user: req.authUser });
   });
-  app.get(
+  app2.get(
     "/api/storefront",
     asyncHandler(async (_req, res) => {
       const data = await getRepo().getStorefrontData();
       res.json(data);
     })
   );
-  app.post(
+  app2.post(
     "/api/coupons/validate",
     checkoutLimiter,
     asyncHandler(async (req, res) => {
@@ -2534,7 +2819,7 @@ function createApp() {
       res.json({ coupon });
     })
   );
-  app.post(
+  app2.post(
     "/api/checkout",
     checkoutLimiter,
     optionalAuth,
@@ -2547,7 +2832,7 @@ function createApp() {
       res.status(result.idempotentReplay ? 200 : 201).json(result);
     })
   );
-  app.post(
+  app2.post(
     "/api/orders/track",
     trackLimiter,
     asyncHandler(async (req, res) => {
@@ -2558,7 +2843,7 @@ function createApp() {
       res.json({ orders });
     })
   );
-  app.get(
+  app2.get(
     "/api/orders/lookup",
     trackLimiter,
     optionalAuth,
@@ -2572,7 +2857,7 @@ function createApp() {
       res.json({ order });
     })
   );
-  app.get(
+  app2.get(
     "/api/account/orders",
     requireAuth,
     asyncHandler(async (req, res) => {
@@ -2580,7 +2865,7 @@ function createApp() {
       res.json({ orders });
     })
   );
-  app.get(
+  app2.get(
     "/api/account/addresses",
     requireAuth,
     asyncHandler(async (req, res) => {
@@ -2588,7 +2873,7 @@ function createApp() {
       res.json({ addresses });
     })
   );
-  app.post(
+  app2.post(
     "/api/account/addresses",
     requireAuth,
     asyncHandler(async (req, res) => {
@@ -2596,7 +2881,7 @@ function createApp() {
       res.status(201).json({ addresses });
     })
   );
-  app.delete(
+  app2.delete(
     "/api/account/addresses/:id",
     requireAuth,
     asyncHandler(async (req, res) => {
@@ -2604,7 +2889,7 @@ function createApp() {
       res.json({ addresses });
     })
   );
-  app.put(
+  app2.put(
     "/api/account/profile",
     requireAuth,
     asyncHandler(async (req, res) => {
@@ -2612,7 +2897,15 @@ function createApp() {
       res.json({ user });
     })
   );
-  app.post(
+  app2.put(
+    "/api/account/password",
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      await getRepo().changeUserPassword(req.authUser.uid, req.body || {});
+      res.json({ ok: true });
+    })
+  );
+  app2.post(
     "/api/reviews",
     requireAuth,
     asyncHandler(async (req, res) => {
@@ -2620,7 +2913,7 @@ function createApp() {
       res.status(201).json({ review });
     })
   );
-  app.post(
+  app2.post(
     "/api/uploads/review-media",
     uploadLimiter,
     requireAuth,
@@ -2640,7 +2933,7 @@ function createApp() {
       });
     })
   );
-  app.get(
+  app2.get(
     "/api/admin/overview",
     requireAdmin,
     asyncHandler(async (_req, res) => {
@@ -2648,7 +2941,7 @@ function createApp() {
       res.json(overview);
     })
   );
-  app.post(
+  app2.post(
     "/api/admin/uploads/product-media",
     uploadLimiter,
     requireAdmin,
@@ -2662,18 +2955,37 @@ function createApp() {
       res.status(201).json({ url: uploaded.url, fileName: uploaded.fileName });
     })
   );
-  app.post(
+  app2.post(
     "/api/admin/media/rename",
     requireAdmin,
     asyncHandler(async (req, res) => {
+      const currentUrl = String(req.body?.currentUrl || "").trim();
+      const newName = String(req.body?.newName || "").trim();
+      if (!currentUrl || !newName) {
+        throw new AppError(400, "Current image URL and new name are required.");
+      }
+      const diskResult = await renameLocalProductMediaFile(currentUrl, newName);
       const result = await getRepo().renameProductMediaLabel({
-        currentUrl: String(req.body?.currentUrl || ""),
-        newName: String(req.body?.newName || "")
+        currentUrl: diskResult.oldUrl,
+        newUrl: diskResult.newUrl,
+        newName: diskResult.fileName
       });
       res.json(result);
     })
   );
-  app.post(
+  app2.delete(
+    "/api/admin/media",
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const targetUrl = String(req.body?.url || "").trim();
+      if (!targetUrl) {
+        throw new AppError(400, "Image URL is required.");
+      }
+      const deleted = await deleteLocalProductMediaFile(targetUrl);
+      res.json({ ok: true, deleted });
+    })
+  );
+  app2.post(
     "/api/admin/products",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2681,7 +2993,7 @@ function createApp() {
       res.status(201).json({ product });
     })
   );
-  app.put(
+  app2.put(
     "/api/admin/products/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2692,7 +3004,7 @@ function createApp() {
       res.json({ product });
     })
   );
-  app.patch(
+  app2.patch(
     "/api/admin/products/:id/stock",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2700,7 +3012,7 @@ function createApp() {
       res.json({ product });
     })
   );
-  app.delete(
+  app2.delete(
     "/api/admin/products/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2708,7 +3020,7 @@ function createApp() {
       res.json({ ok: true });
     })
   );
-  app.post(
+  app2.post(
     "/api/admin/products/bulk",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2716,7 +3028,7 @@ function createApp() {
       res.json({ ok: true });
     })
   );
-  app.post(
+  app2.post(
     "/api/admin/categories",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2724,7 +3036,7 @@ function createApp() {
       res.status(201).json({ category });
     })
   );
-  app.put(
+  app2.put(
     "/api/admin/categories/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2732,7 +3044,7 @@ function createApp() {
       res.json({ category });
     })
   );
-  app.delete(
+  app2.delete(
     "/api/admin/categories/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2740,7 +3052,7 @@ function createApp() {
       res.json({ ok: true });
     })
   );
-  app.put(
+  app2.put(
     "/api/admin/orders/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2755,7 +3067,7 @@ function createApp() {
       res.json({ order });
     })
   );
-  app.post(
+  app2.post(
     "/api/admin/payments/:orderId/verify",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2769,7 +3081,7 @@ function createApp() {
       res.json({ order });
     })
   );
-  app.post(
+  app2.post(
     "/api/admin/coupons",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2777,7 +3089,7 @@ function createApp() {
       res.status(201).json({ coupon });
     })
   );
-  app.put(
+  app2.put(
     "/api/admin/coupons/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2785,7 +3097,7 @@ function createApp() {
       res.json({ coupon });
     })
   );
-  app.delete(
+  app2.delete(
     "/api/admin/coupons/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2793,7 +3105,7 @@ function createApp() {
       res.json({ ok: true });
     })
   );
-  app.post(
+  app2.post(
     "/api/admin/reviews",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2801,7 +3113,7 @@ function createApp() {
       res.status(201).json({ review });
     })
   );
-  app.put(
+  app2.put(
     "/api/admin/reviews/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2809,7 +3121,7 @@ function createApp() {
       res.json({ review });
     })
   );
-  app.delete(
+  app2.delete(
     "/api/admin/reviews/:id",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2817,7 +3129,7 @@ function createApp() {
       res.json({ ok: true });
     })
   );
-  app.put(
+  app2.put(
     "/api/admin/tag-rules",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2827,7 +3139,7 @@ function createApp() {
       res.json({ settings });
     })
   );
-  app.put(
+  app2.put(
     "/api/admin/settings",
     requireAdmin,
     asyncHandler(async (req, res) => {
@@ -2837,10 +3149,10 @@ function createApp() {
       res.json({ settings });
     })
   );
-  app.all("/api/*", (_req, res) => {
+  app2.all("/api/*", (_req, res) => {
     res.status(404).json({ error: "API endpoint not found." });
   });
-  app.use((err, _req, res, _next) => {
+  app2.use((err, _req, res, _next) => {
     if (err instanceof AppError) {
       res.status(err.statusCode).json({
         error: err.message,
@@ -2874,37 +3186,61 @@ function createApp() {
     }
     res.status(500).json({ error: "Internal server error." });
   });
-  return app;
+  return app2;
 }
-async function startServer() {
-  const app = createApp();
-  if (!IS_PRODUCTION) {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
+function attachFrontendRoutes(app2) {
+  const distDir = fs2.existsSync(path2.resolve(__dirname, "dist")) ? path2.resolve(__dirname, "dist") : path2.resolve(__dirname, "..", "dist");
+  const serveBuiltDist = (res) => {
+    const indexFile = path2.join(distDir, "index.html");
+    if (fs2.existsSync(indexFile)) {
+      res.sendFile(indexFile);
+    } else {
+      res.status(500).send("Production build missing dist/index.html. Run npm run build.");
+    }
+  };
+  if (IS_PRODUCTION) {
+    app2.use(express.static(distDir, { index: false }));
+    app2.get("*", (_req, res) => serveBuiltDist(res));
+    return;
+  }
+  let viteMiddleware = null;
+  let viteFailed = false;
+  const viteReady = import("vite").then(
+    ({ createServer: createViteServer }) => createViteServer({
       server: { middlewareMode: true },
       appType: "spa"
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = fs2.existsSync(path2.resolve(__dirname2, "dist")) ? path2.resolve(__dirname2, "dist") : path2.resolve(__dirname2, "..", "dist");
-    app.use(express.static(distDir, { index: false }));
-    app.get("*", (_req, res) => {
-      const indexFile = path2.join(distDir, "index.html");
-      if (fs2.existsSync(indexFile)) {
-        res.sendFile(indexFile);
+    })
+  ).then((vite) => {
+    viteMiddleware = vite.middlewares;
+    return vite;
+  }).catch(() => {
+    viteFailed = true;
+    return null;
+  });
+  const staticFallback = express.static(distDir, { index: false });
+  app2.use((req, res, next) => {
+    if (viteMiddleware) {
+      viteMiddleware(req, res, next);
+      return;
+    }
+    if (viteFailed) {
+      staticFallback(req, res, () => serveBuiltDist(res));
+      return;
+    }
+    void viteReady.then((vite) => {
+      if (vite) {
+        vite.middlewares(req, res, next);
       } else {
-        res.status(500).send("Production build missing dist/index.html. Run npm run build.");
+        staticFallback(req, res, () => serveBuiltDist(res));
       }
-    });
-  }
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Thingly server running on http://0.0.0.0:${PORT} (${IS_PRODUCTION ? "production" : "development"})`);
+    }).catch(next);
   });
 }
-var isEntrypoint = process.argv[1] && (path2.resolve(process.argv[1]) === path2.resolve(__filename2) || process.argv[1].endsWith("server.mjs"));
-if (isEntrypoint) {
-  void startServer();
-}
+var app = createApp();
+attachFrontendRoutes(app);
+app.listen(port, "0.0.0.0", () => {
+  console.log(`Server listening on port ${port} (${IS_PRODUCTION ? "production" : "development"})`);
+});
 export {
   createApp
 };

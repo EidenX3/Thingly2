@@ -65,9 +65,9 @@ enum ReviewStatus {
 
 model User {
   id               String            @id @default(cuid())
-  firebaseUid      String            @unique @db.VarChar(128)
   fullName         String            @db.VarChar(120)
   email            String            @unique @db.VarChar(191)
+  passwordHash     String?           @db.VarChar(255)
   phone            String?           @db.VarChar(32)
   photoURL         String?           @db.VarChar(512)
   role             UserRole          @default(CUSTOMER)

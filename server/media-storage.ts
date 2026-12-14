@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import fs from 'node:fs';
+import path from 'node:path';
 import { sanitizeUploadStem } from '../src/lib/catalog-utils.ts';
 
 const ALLOWED_IMAGE_MIMES = new Map<string, string>([
@@ -17,28 +18,58 @@ const ALLOWED_VIDEO_MIMES = new Map<string, string>([
   ['video/quicktime', 'mov'],
 ]);
 
+const SAFE_UPLOAD_EXT_MIMES = new Map<string, string>([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+  ['.mp4', 'video/mp4'],
+  ['.webm', 'video/webm'],
+  ['.ogg', 'video/ogg'],
+  ['.mov', 'video/quicktime'],
+]);
+
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 8 * 1024 * 1024;
+const SAFE_UPLOAD_BASENAME_RE = /^[A-Za-z0-9._-]+\.(png|jpe?g|webp|gif|mp4|webm|ogg|mov)$/i;
 
-export type MediaStorageProvider = 'cloudinary' | 's3' | 'none';
+export type MediaStorageProvider = 'hostinger-disk';
 
 export function getMediaStorageProvider(): MediaStorageProvider {
+  return 'hostinger-disk';
+}
+
+export function getUploadRootDir(): string {
+  const configured = process.env.UPLOAD_DIR?.trim();
+  return path.resolve(configured || path.join(process.cwd(), 'uploads'));
+}
+
+export function getUploadFolderDir(folder: 'products' | 'reviews'): string {
+  return path.resolve(getUploadRootDir(), folder);
+}
+
+export function getSafeContentTypeForUpload(filePath: string): string | null {
+  const ext = path.extname(filePath).toLowerCase();
+  return SAFE_UPLOAD_EXT_MIMES.get(ext) ?? null;
+}
+
+function resolveConfinedFilePath(baseDir: string, fileName: string): string {
+  const cleanName = path.basename(fileName);
   if (
-    process.env.CLOUDINARY_CLOUD_NAME &&
-    process.env.CLOUDINARY_API_KEY &&
-    process.env.CLOUDINARY_API_SECRET
+    !cleanName ||
+    cleanName !== fileName ||
+    cleanName.includes('..') ||
+    !SAFE_UPLOAD_BASENAME_RE.test(cleanName)
   ) {
-    return 'cloudinary';
+    throw new Error('Invalid upload file path.');
   }
-  if (
-    process.env.STORAGE_S3_BUCKET &&
-    process.env.STORAGE_S3_ACCESS_KEY_ID &&
-    process.env.STORAGE_S3_SECRET_ACCESS_KEY &&
-    process.env.STORAGE_PUBLIC_BASE_URL
-  ) {
-    return 's3';
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, cleanName);
+  if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    throw new Error('Path traversal rejected.');
   }
-  return 'none';
+  return resolvedTarget;
 }
 
 function validateMagicBytes(buffer: Buffer, kind: 'image' | 'video'): boolean {
@@ -106,77 +137,6 @@ export function parseValidatedMediaDataUrl(
   throw new Error('Unsupported media format.');
 }
 
-async function uploadToCloudinary(
-  buffer: Buffer,
-  mimeType: string,
-  folder: string,
-  publicId: string,
-  resourceType: 'image' | 'video',
-): Promise<string> {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME!;
-  const apiKey = process.env.CLOUDINARY_API_KEY!;
-  const apiSecret = process.env.CLOUDINARY_API_SECRET!;
-  const timestamp = Math.floor(Date.now() / 1000);
-
-  const paramsToSign = `folder=${folder}&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
-  const signature = crypto.createHash('sha1').update(paramsToSign).digest('hex');
-
-  const form = new FormData();
-  form.append('file', `data:${mimeType};base64,${buffer.toString('base64')}`);
-  form.append('folder', folder);
-  form.append('public_id', publicId);
-  form.append('timestamp', String(timestamp));
-  form.append('api_key', apiKey);
-  form.append('signature', signature);
-
-  const res = await fetch(
-    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
-    { method: 'POST', body: form },
-  );
-
-  const json = (await res.json().catch(() => ({}))) as {
-    secure_url?: string;
-    error?: { message?: string };
-  };
-  if (!res.ok || !json.secure_url) {
-    throw new Error(json.error?.message || 'Cloudinary upload failed.');
-  }
-  return json.secure_url;
-}
-
-async function uploadToS3(
-  buffer: Buffer,
-  mimeType: string,
-  key: string,
-): Promise<string> {
-  const bucket = process.env.STORAGE_S3_BUCKET!;
-  const region = process.env.STORAGE_S3_REGION || 'us-east-1';
-  const endpoint = process.env.STORAGE_S3_ENDPOINT || undefined;
-  const publicBaseUrl = process.env.STORAGE_PUBLIC_BASE_URL!.replace(/\/+$/, '');
-
-  const client = new S3Client({
-    region,
-    endpoint,
-    forcePathStyle: Boolean(endpoint),
-    credentials: {
-      accessKeyId: process.env.STORAGE_S3_ACCESS_KEY_ID!,
-      secretAccessKey: process.env.STORAGE_S3_SECRET_ACCESS_KEY!,
-    },
-  });
-
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: buffer,
-      ContentType: mimeType,
-      CacheControl: 'public, max-age=31536000, immutable',
-    }),
-  );
-
-  return `${publicBaseUrl}/${key.replace(/^\/+/, '')}`;
-}
-
 export async function uploadMediaAsset(options: {
   dataUrl: string;
   folder: 'products' | 'reviews';
@@ -186,27 +146,84 @@ export async function uploadMediaAsset(options: {
   const parsed = parseValidatedMediaDataUrl(options.dataUrl, options.allowedKind);
   const stem = sanitizeUploadStem(options.desiredName || `${options.folder}-${Date.now()}`);
   const uniqueSuffix = crypto.randomBytes(4).toString('hex');
-  const publicId = `${stem}-${uniqueSuffix}`;
-  const fileName = `${publicId}.${parsed.ext}`;
+  const fileName = `${stem}-${uniqueSuffix}.${parsed.ext}`;
 
-  const provider = getMediaStorageProvider();
-  if (provider === 'cloudinary') {
-    const url = await uploadToCloudinary(
-      parsed.buffer,
-      parsed.mimeType,
-      `thingly/${options.folder}`,
-      publicId,
-      parsed.mediaType,
-    );
-    return { url, fileName, mediaType: parsed.mediaType };
+  const targetDir = getUploadFolderDir(options.folder);
+  await fs.promises.mkdir(targetDir, { recursive: true });
+  const targetPath = resolveConfinedFilePath(targetDir, fileName);
+  await fs.promises.writeFile(targetPath, parsed.buffer);
+
+  return {
+    url: `/uploads/${options.folder}/${fileName}`,
+    fileName,
+    mediaType: parsed.mediaType,
+  };
+}
+
+export async function renameLocalProductMediaFile(
+  currentUrl: string,
+  newStemInput: string,
+): Promise<{ oldUrl: string; newUrl: string; fileName: string }> {
+  const cleanUrl = currentUrl.trim();
+  const cleanStem = sanitizeUploadStem(newStemInput);
+
+  if (!cleanUrl.startsWith('/uploads/products/')) {
+    return {
+      oldUrl: cleanUrl,
+      newUrl: cleanUrl,
+      fileName: newStemInput.trim().slice(0, 80) || cleanStem,
+    };
   }
 
-  if (provider === 's3') {
-    const url = await uploadToS3(parsed.buffer, parsed.mimeType, `thingly/${options.folder}/${fileName}`);
-    return { url, fileName, mediaType: parsed.mediaType };
+  const rawFileName = cleanUrl.slice('/uploads/products/'.length);
+  const productsDir = getUploadFolderDir('products');
+  const oldPath = resolveConfinedFilePath(productsDir, rawFileName);
+  const ext = path.extname(rawFileName).toLowerCase().replace(/^\./, '');
+  if (!ext || !['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) {
+    throw new Error('Unsupported product image extension.');
   }
 
-  throw new Error(
-    'External object storage is not configured. Configure CLOUDINARY_* or STORAGE_S3_* environment variables, or paste a direct HTTPS image URL.',
-  );
+  let exists = false;
+  try {
+    const stat = await fs.promises.stat(oldPath);
+    exists = stat.isFile();
+  } catch {
+    exists = false;
+  }
+
+  if (!exists) {
+    return {
+      oldUrl: cleanUrl,
+      newUrl: cleanUrl,
+      fileName: newStemInput.trim().slice(0, 80) || rawFileName,
+    };
+  }
+
+  const uniqueSuffix = crypto.randomBytes(3).toString('hex');
+  const nextFileName = `${cleanStem}-${uniqueSuffix}.${ext}`;
+  const newPath = resolveConfinedFilePath(productsDir, nextFileName);
+
+  await fs.promises.rename(oldPath, newPath);
+
+  return {
+    oldUrl: cleanUrl,
+    newUrl: `/uploads/products/${nextFileName}`,
+    fileName: nextFileName,
+  };
+}
+
+export async function deleteLocalProductMediaFile(url: string): Promise<boolean> {
+  const cleanUrl = url.trim();
+  if (!cleanUrl.startsWith('/uploads/products/')) {
+    return false;
+  }
+  const rawFileName = cleanUrl.slice('/uploads/products/'.length);
+  const productsDir = getUploadFolderDir('products');
+  const targetPath = resolveConfinedFilePath(productsDir, rawFileName);
+  try {
+    await fs.promises.unlink(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
 }

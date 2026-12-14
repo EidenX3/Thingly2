@@ -37,6 +37,11 @@ import type {
   UserProfile,
 } from '../src/lib/types.ts';
 import {
+  ALL_ADMIN_PERMISSIONS,
+  hashPassword,
+  verifyPassword,
+} from './auth.ts';
+import {
   decimalToNumber,
   mapAddressToDto,
   mapCategoryToDto,
@@ -131,86 +136,198 @@ export class StoreRepository {
     }
   }
 
-  async syncAuthenticatedFirebaseUser(input: {
-    firebaseUid: string;
-    email: string;
-    fullName?: string | null;
-    photoURL?: string | null;
+  async registerUser(input: {
+    email?: string;
+    password?: string;
+    fullName?: string;
+    phone?: string;
   }): Promise<UserProfile> {
-    const email = input.email.trim().toLowerCase().slice(0, 191);
-    if (!email) {
-      throw new AppError(400, 'Verified email address is required.');
+    const email = String(input.email || '').trim().toLowerCase().slice(0, 191);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new AppError(400, 'Enter a valid email address.');
     }
-    const fallbackName = email.split('@')[0] || 'Customer';
-    const cleanName = (input.fullName || fallbackName).trim().slice(0, 120) || fallbackName;
-    const photoURL = input.photoURL?.trim().slice(0, 512) || null;
+    const password = String(input.password || '');
+    if (password.length < 6 || password.length > 200) {
+      throw new AppError(400, 'Password must be at least 6 characters.');
+    }
+    const cleanName = String(input.fullName || '').trim().slice(0, 120);
+    if (cleanName.length < 2) {
+      throw new AppError(400, 'Full name must be at least 2 characters.');
+    }
+    const cleanPhone = input.phone ? String(input.phone).trim().slice(0, 32) || null : null;
 
-    let user = await this.prisma.user.findUnique({
-      where: { firebaseUid: input.firebaseUid },
+    const existing = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new AppError(409, 'An account with this email already exists. Please sign in.');
+    }
+
+    const passwordHash = await hashPassword(password);
+    const user = await this.prisma.user.create({
+      data: {
+        email,
+        fullName: cleanName,
+        phone: cleanPhone,
+        passwordHash,
+        role: 'CUSTOMER',
+        accountStatus: 'ACTIVE',
+      },
       include: { adminPermissions: true },
     });
 
+    return mapUserToProfile(user);
+  }
+
+  async authenticateUser(input: {
+    email?: string;
+    password?: string;
+  }): Promise<UserProfile> {
+    const email = String(input.email || '').trim().toLowerCase().slice(0, 191);
+    const password = String(input.password || '');
+    if (!email || !password) {
+      throw new AppError(400, 'Email and password are required.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      include: { adminPermissions: true },
+    });
     if (!user) {
-      const existingByEmail = await this.prisma.user.findUnique({
-        where: { email },
-        include: { adminPermissions: true },
-      });
-      if (existingByEmail) {
-        if (existingByEmail.accountStatus !== 'ACTIVE') {
-          throw new AppError(403, 'This account is suspended or disabled.');
-        }
-        user = await this.prisma.user.update({
-          where: { id: existingByEmail.id },
-          data: {
-            firebaseUid: input.firebaseUid,
-            fullName: existingByEmail.fullName || cleanName,
-            photoURL: photoURL ?? existingByEmail.photoURL,
-          },
-          include: { adminPermissions: true },
-        });
-      } else {
-        user = await this.prisma.user.create({
-          data: {
-            firebaseUid: input.firebaseUid,
-            email,
-            fullName: cleanName,
-            photoURL,
-            role: 'CUSTOMER',
-            accountStatus: 'ACTIVE',
-          },
-          include: { adminPermissions: true },
-        });
-      }
-    } else {
-      if (user.accountStatus !== 'ACTIVE') {
-        throw new AppError(403, 'This account is suspended or disabled.');
-      }
-      const needsUpdate =
-        (photoURL && photoURL !== user.photoURL) ||
-        (!user.fullName && cleanName) ||
-        user.email !== email;
-      if (needsUpdate) {
-        user = await this.prisma.user.update({
-          where: { id: user.id },
-          data: {
-            email,
-            fullName: user.fullName || cleanName,
-            photoURL: photoURL ?? user.photoURL,
-          },
-          include: { adminPermissions: true },
-        });
-      }
+      throw new AppError(401, 'Invalid email or password.');
+    }
+    if (user.accountStatus !== 'ACTIVE') {
+      throw new AppError(403, 'This account is suspended or disabled.');
+    }
+
+    const valid = await verifyPassword(password, user.passwordHash);
+    if (!valid) {
+      throw new AppError(401, 'Invalid email or password.');
     }
 
     return mapUserToProfile(user);
   }
 
-  async getUserByFirebaseUid(firebaseUid: string): Promise<UserProfile | null> {
+  async getUserById(userId: string): Promise<UserProfile | null> {
     const user = await this.prisma.user.findUnique({
-      where: { firebaseUid },
+      where: { id: userId },
       include: { adminPermissions: true },
     });
-    return user ? mapUserToProfile(user) : null;
+    if (!user || user.accountStatus !== 'ACTIVE') {
+      return null;
+    }
+    return mapUserToProfile(user);
+  }
+
+  async changeUserPassword(
+    userId: string,
+    input: { currentPassword?: string; newPassword?: string },
+  ): Promise<void> {
+    const currentPassword = String(input.currentPassword || '');
+    const newPassword = String(input.newPassword || '');
+    if (newPassword.length < 6 || newPassword.length > 200) {
+      throw new AppError(400, 'New password must be at least 6 characters.');
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, passwordHash: true, accountStatus: true },
+    });
+    if (!user) {
+      throw new AppError(404, 'Account not found.');
+    }
+    if (user.accountStatus !== 'ACTIVE') {
+      throw new AppError(403, 'This account is suspended or disabled.');
+    }
+    if (user.passwordHash) {
+      const matches = await verifyPassword(currentPassword, user.passwordHash);
+      if (!matches) {
+        throw new AppError(401, 'Current password is incorrect.');
+      }
+    }
+
+    const nextHash = await hashPassword(newPassword);
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { passwordHash: nextHash },
+    });
+  }
+
+  async hasAnyAdminUser(): Promise<boolean> {
+    const count = await this.prisma.user.count({ where: { role: 'ADMIN' } });
+    return count > 0;
+  }
+
+  async claimInitialAdmin(input: {
+    email?: string;
+    password?: string;
+    fullName?: string;
+    phone?: string;
+  }): Promise<UserProfile> {
+    const email = String(input.email || '').trim().toLowerCase().slice(0, 191);
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new AppError(400, 'Enter a valid administrator email address.');
+    }
+    const password = String(input.password || '');
+    if (password.length < 8 || password.length > 200) {
+      throw new AppError(400, 'Administrator password must be at least 8 characters.');
+    }
+    const cleanName = String(input.fullName || 'Thingly Admin').trim().slice(0, 120) || 'Thingly Admin';
+    const cleanPhone = input.phone ? String(input.phone).trim().slice(0, 32) || null : null;
+    const passwordHash = await hashPassword(password);
+
+    return this.prisma.$transaction(async (tx) => {
+      const existingAdmins = await tx.user.count({ where: { role: 'ADMIN' } });
+      if (existingAdmins > 0) {
+        throw new AppError(403, 'An administrator account already exists. Please sign in.');
+      }
+
+      const existingUser = await tx.user.findUnique({ where: { email } });
+      const user = existingUser
+        ? await tx.user.update({
+            where: { id: existingUser.id },
+            data: {
+              fullName: cleanName,
+              phone: cleanPhone ?? existingUser.phone,
+              passwordHash,
+              role: 'ADMIN',
+              accountStatus: 'ACTIVE',
+            },
+          })
+        : await tx.user.create({
+            data: {
+              email,
+              fullName: cleanName,
+              phone: cleanPhone,
+              passwordHash,
+              role: 'ADMIN',
+              accountStatus: 'ACTIVE',
+            },
+          });
+
+      for (const permission of ALL_ADMIN_PERMISSIONS) {
+        await tx.adminPermission.upsert({
+          where: {
+            userId_permission: {
+              userId: user.id,
+              permission,
+            },
+          },
+          create: {
+            userId: user.id,
+            permission,
+          },
+          update: {},
+        });
+      }
+
+      const hydrated = await tx.user.findUnique({
+        where: { id: user.id },
+        include: { adminPermissions: true },
+      });
+      return mapUserToProfile(hydrated!);
+    });
   }
 
   async checkRegistration(input: { email?: string; phone?: string }): Promise<{
@@ -1281,8 +1398,10 @@ export class StoreRepository {
   async renameProductMediaLabel(input: {
     currentUrl: string;
     newName: string;
+    newUrl?: string;
   }): Promise<{ oldUrl: string; newUrl: string; fileName: string }> {
     const cleanUrl = input.currentUrl.trim();
+    const nextUrl = (input.newUrl || cleanUrl).trim();
     const cleanName = input.newName.trim().slice(0, 80);
     if (!cleanUrl || !cleanName) {
       throw new AppError(400, 'Current image URL and new name are required.');
@@ -1292,22 +1411,52 @@ export class StoreRepository {
       const products = await tx.product.findMany();
       for (const row of products) {
         const imgs = Array.isArray(row.images) ? row.images.map(String) : [];
-        if (imgs.includes(cleanUrl)) {
-          const imageNames = parseProductImageNames(row.imageMetadata) ?? {};
-          imageNames[cleanUrl] = cleanName;
-          await tx.product.update({
-            where: { id: row.id },
-            data: {
-              imageMetadata: { imageNames } as unknown as Prisma.InputJsonValue,
-            },
-          });
+        const specs = parseProductSpecs(row.specifications);
+        const variants = (specs.variants ?? []).map((v) => ({ ...v }));
+        const hasInImages = imgs.includes(cleanUrl);
+        const hasInVariants = variants.some((v) => v.imageUrl === cleanUrl);
+        if (!hasInImages && !hasInVariants) continue;
+
+        const updatedImages = imgs.map((u) => (u === cleanUrl ? nextUrl : u));
+        const imageNames = { ...(parseProductImageNames(row.imageMetadata) ?? {}) };
+        if (nextUrl !== cleanUrl) {
+          delete imageNames[cleanUrl];
+        }
+        imageNames[nextUrl] = cleanName;
+
+        const updatedVariants = variants.map((v) =>
+          v.imageUrl === cleanUrl ? { ...v, imageUrl: nextUrl } : v,
+        );
+
+        await tx.product.update({
+          where: { id: row.id },
+          data: {
+            images: updatedImages as unknown as Prisma.InputJsonValue,
+            imageMetadata: { imageNames } as unknown as Prisma.InputJsonValue,
+            specifications: {
+              ...specs,
+              variants: updatedVariants,
+            } as unknown as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      if (nextUrl !== cleanUrl) {
+        const categories = await tx.category.findMany();
+        for (const cat of categories) {
+          if (cat.image === cleanUrl) {
+            await tx.category.update({
+              where: { id: cat.id },
+              data: { image: nextUrl },
+            });
+          }
         }
       }
     });
 
     return {
       oldUrl: cleanUrl,
-      newUrl: cleanUrl,
+      newUrl: nextUrl,
       fileName: cleanName,
     };
   }

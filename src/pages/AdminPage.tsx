@@ -45,6 +45,7 @@ export function AdminPage() {
     user,
     authToken,
     setAuthModalOpen,
+    claimInitialAdmin,
     logout,
     adminOverview,
     loadingAdmin,
@@ -55,6 +56,13 @@ export function AdminPage() {
 
   const [collapsed, setCollapsed] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [bootstrapAvailable, setBootstrapAvailable] = useState(false);
+  const [bootstrapChecking, setBootstrapChecking] = useState(false);
+  const [bootName, setBootName] = useState('');
+  const [bootEmail, setBootEmail] = useState('');
+  const [bootPassword, setBootPassword] = useState('');
+  const [bootBusy, setBootBusy] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
 
   const products = adminOverview?.products ?? [];
   const categories = adminOverview?.categories ?? [];
@@ -92,9 +100,53 @@ export function AdminPage() {
     }
   }, [refreshAdminOverview, user?.role, authToken]);
 
+  useEffect(() => {
+    if (user) {
+      setBootstrapAvailable(false);
+      return;
+    }
+    let cancelled = false;
+    setBootstrapChecking(true);
+    fetch('/api/auth/admin-bootstrap-status')
+      .then((res) => res.json())
+      .then((data: { bootstrapAvailable?: boolean }) => {
+        if (!cancelled) {
+          setBootstrapAvailable(Boolean(data.bootstrapAvailable));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBootstrapAvailable(false);
+      })
+      .finally(() => {
+        if (!cancelled) setBootstrapChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
   const handleLogout = async () => {
     await logout();
     navigate('/');
+  };
+
+  const handleClaimAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBootError(null);
+    setBootBusy(true);
+    try {
+      await claimInitialAdmin({
+        displayName: bootName.trim(),
+        email: bootEmail.trim(),
+        password: bootPassword,
+      });
+      setBootstrapAvailable(false);
+      toast('Administrator account created and signed in.');
+    } catch (err) {
+      setBootError(err instanceof Error ? err.message : 'Could not create administrator account.');
+    } finally {
+      setBootBusy(false);
+    }
   };
 
   // Strict RBAC Protection Gate
@@ -104,39 +156,114 @@ export function AdminPage() {
         <div className="max-w-md w-full bg-white border border-gray-200 rounded-2xl p-8 text-center space-y-4">
           <ShieldAlert className="w-10 h-10 text-[#4F46E5] mx-auto" />
           <h1 className="font-display text-2xl font-bold text-gray-900">
-            Administrator Access Required
+            {bootstrapAvailable && !user
+              ? 'Initialize First Administrator'
+              : 'Administrator Access Required'}
           </h1>
           <p className="text-sm text-gray-600">
             {user
               ? `Signed in as ${user.email} (${user.role}). Only administrators can access the Admin Panel.`
-              : 'Sign in with an administrator account to access Thingly Admin Panel.'}
+              : bootstrapAvailable
+                ? 'No administrator account exists yet. Create the primary store administrator account below.'
+                : 'Sign in with your administrator email and password to access Thingly Admin Panel.'}
           </p>
-          <div className="flex flex-col sm:flex-row gap-3 pt-2 justify-center">
-            {user ? (
+
+          {!user && bootstrapAvailable ? (
+            <form onSubmit={handleClaimAdmin} className="space-y-3 text-left pt-2">
+              {bootError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                  {bootError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  value={bootName}
+                  onChange={(e) => setBootName(e.target.value)}
+                  placeholder="Store Owner"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">Admin Email</label>
+                <input
+                  type="email"
+                  required
+                  value={bootEmail}
+                  onChange={(e) => setBootEmail(e.target.value)}
+                  placeholder="admin@thingly.store"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-1">
+                  Password (min 8 chars)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={bootPassword}
+                  onChange={(e) => setBootPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={bootBusy}
+                className="w-full py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {bootBusy ? 'Creating Admin...' : 'Create Administrator Account'}
+              </button>
+              <div className="flex items-center justify-between pt-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="text-[#4F46E5] font-medium hover:underline"
+                >
+                  Already have an admin account? Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/')}
+                  className="text-gray-600 hover:underline"
+                >
+                  Storefront
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="flex flex-col sm:flex-row gap-3 pt-2 justify-center">
+              {user ? (
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="px-5 py-2.5 rounded-lg border border-red-200 text-sm font-medium text-red-600 hover:bg-red-50"
+                >
+                  Log Out
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={bootstrapChecking}
+                  onClick={() => setAuthModalOpen(true)}
+                  className="px-5 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {bootstrapChecking ? 'Checking Setup...' : 'Admin Sign In'}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void handleLogout()}
-                className="px-5 py-2.5 rounded-lg border border-red-200 text-sm font-medium text-red-600 hover:bg-red-50"
+                onClick={() => navigate('/')}
+                className="px-5 py-2.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50"
               >
-                Log Out
+                Return to Storefront
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(true)}
-                className="px-5 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700"
-              >
-                Admin Sign In
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="px-5 py-2.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50"
-            >
-              Return to Storefront
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       </main>
     );

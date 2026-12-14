@@ -4,21 +4,9 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { onIdTokenChanged, type User as FirebaseUser } from 'firebase/auth';
-import {
-  auth,
-  getFirebaseErrorMessage,
-  logOutFirebase,
-  registerWithEmailPassword,
-  resendVerificationEmail,
-  sendPasswordReset,
-  signInWithEmail,
-  signInWithGoogle,
-} from '../lib/firebase.ts';
 import {
   normalizeStoreSettings,
   pushRecentlyViewedProduct,
@@ -95,9 +83,12 @@ interface StoreContextValue {
     displayName: string,
     phone?: string,
   ) => Promise<UserProfile>;
-  loginWithGoogle: () => Promise<UserProfile>;
-  requestPasswordReset: (email: string) => Promise<void>;
-  resendEmailVerification: () => Promise<void>;
+  claimInitialAdmin: (input: {
+    email: string;
+    password: string;
+    displayName: string;
+    phone?: string;
+  }) => Promise<UserProfile>;
   logout: () => Promise<void>;
   updateLocalUser: (user: UserProfile) => void;
 
@@ -174,7 +165,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [loadingAdmin, setLoadingAdmin] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const syncingUidRef = useRef<string | null>(null);
 
   const toast = useCallback((text: string, tone: 'success' | 'error' | 'info' = 'success') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -230,122 +220,51 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void refreshStorefront();
   }, [refreshStorefront]);
 
-  const syncFirebaseUserWithBackend = useCallback(
-    async (
-      fbUser: FirebaseUser,
-      overrides?: { displayName?: string; phone?: string; forceRefresh?: boolean },
-    ): Promise<UserProfile> => {
-      const callSyncEndpoint = async (forceRefresh: boolean) => {
-        const idToken = await fbUser.getIdToken(forceRefresh);
-        const res = await fetch('/api/auth/firebase', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`,
-          },
-          body: JSON.stringify({
-            idToken,
-            displayName: overrides?.displayName || fbUser.displayName || undefined,
-            phone: overrides?.phone || undefined,
-          }),
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          user?: UserProfile;
-          error?: string;
-        };
-        return { res, data, idToken };
-      };
-
-      let attempt = await callSyncEndpoint(Boolean(overrides?.forceRefresh));
-      if (attempt.res.status === 401 && !overrides?.forceRefresh) {
-        attempt = await callSyncEndpoint(true);
-      }
-
-      if (!attempt.res.ok || !attempt.data.user) {
-        const err = new Error(
-          attempt.data.error || 'Could not verify your account with the server.',
-        ) as Error & { status?: number };
-        err.status = attempt.res.status;
-        throw err;
-      }
-
-      const syncedUser: UserProfile = {
-        ...attempt.data.user,
-        emailVerified: fbUser.emailVerified,
-      };
-      setAuthToken(attempt.idToken);
-      setUser(syncedUser);
-      return syncedUser;
-    },
-    [],
-  );
-
-  // Firebase Authentication is the sole identity provider; MySQL stores authoritative role & profile
+  // Restore signed HttpOnly session cookie into in-memory auth state on page load
   useEffect(() => {
-    const unsub = onIdTokenChanged(auth, async (fbUser) => {
-      if (!fbUser) {
-        syncingUidRef.current = null;
-        setUser(null);
-        setAuthToken(null);
-        setAdminOverview(null);
-        setAuthReady(true);
-        return;
-      }
-
+    let cancelled = false;
+    async function restoreSession() {
       try {
-        const freshToken = await fbUser.getIdToken();
-        setAuthToken(freshToken);
-        if (syncingUidRef.current !== fbUser.uid) {
-          syncingUidRef.current = fbUser.uid;
-          await syncFirebaseUserWithBackend(fbUser);
-        }
-      } catch (err) {
-        syncingUidRef.current = null;
-        const status = (err as { status?: number })?.status;
-        if (status === 401) {
-          // Clear stale/revoked browser session cleanly
-          await logOutFirebase().catch(() => {});
+        const res = await fetch('/api/auth/session', { credentials: 'include' });
+        const data = (await res.json().catch(() => ({}))) as {
+          user?: UserProfile | null;
+          token?: string | null;
+        };
+        if (cancelled) return;
+        if (res.ok && data.user && data.token) {
+          setUser(data.user);
+          setAuthToken(data.token);
+        } else {
           setUser(null);
           setAuthToken(null);
-        } else if (status !== 503) {
-          console.warn(
-            'Background auth sync deferred:',
-            err instanceof Error ? err.message : 'Unable to sync session.',
-          );
+        }
+      } catch {
+        if (!cancelled) {
+          setUser(null);
+          setAuthToken(null);
         }
       } finally {
-        setAuthReady(true);
+        if (!cancelled) setAuthReady(true);
       }
-    });
-    return unsub;
-  }, [syncFirebaseUserWithBackend]);
+    }
+    void restoreSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const refreshAdminOverview = useCallback(async () => {
     if (!user || user.role !== 'ADMIN') return;
     setLoadingAdmin(true);
     setAdminError(null);
     try {
-      let token = authToken;
-      if (auth.currentUser) {
-        token = await auth.currentUser.getIdToken();
-        setAuthToken(token);
-      }
-      if (!token) {
-        setAdminError('Admin authentication token is unavailable. Please sign in again.');
-        return;
-      }
-
-      let res = await fetch('/api/admin/overview', {
-        headers: { Authorization: `Bearer ${token}` },
+      const headers: HeadersInit = authToken
+        ? { Authorization: `Bearer ${authToken}` }
+        : {};
+      const res = await fetch('/api/admin/overview', {
+        headers,
+        credentials: 'include',
       });
-
-      if (res.status === 401 && auth.currentUser) {
-        const refreshed = await auth.currentUser.getIdToken(true);
-        setAuthToken(refreshed);
-        res = await fetch('/api/admin/overview', {
-          headers: { Authorization: `Bearer ${refreshed}` },
-        });
-      }
 
       if (!res.ok) {
         const errData = (await res.json().catch(() => ({}))) as { error?: string };
@@ -476,18 +395,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const loginWithEmail = useCallback(
     async (email: string, password: string): Promise<UserProfile> => {
-      try {
-        const cred = await signInWithEmail(email, password);
-        const profile = await syncFirebaseUserWithBackend(cred.user, { forceRefresh: true });
-        syncingUidRef.current = cred.user.uid;
-        setAuthModalOpen(false);
-        toast(`Welcome back, ${profile.displayName}.`);
-        return profile;
-      } catch (err) {
-        throw new Error(getFirebaseErrorMessage(err, 'Sign in failed.'));
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ email, password }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        user?: UserProfile;
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.user || !data.token) {
+        throw new Error(data.error || 'Sign in failed.');
       }
+      setUser(data.user);
+      setAuthToken(data.token);
+      setAuthModalOpen(false);
+      toast(`Welcome back, ${data.user.displayName}.`);
+      return data.user;
     },
-    [syncFirebaseUserWithBackend, toast],
+    [toast],
   );
 
   const registerWithEmail = useCallback(
@@ -497,67 +425,68 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       displayName: string,
       phone?: string,
     ): Promise<UserProfile> => {
-      try {
-        const cred = await registerWithEmailPassword(email, password, displayName);
-        const profile = await syncFirebaseUserWithBackend(cred.user, {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          email,
+          password,
           displayName: displayName.trim(),
-          phone: phone?.trim(),
-          forceRefresh: true,
-        });
-        syncingUidRef.current = cred.user.uid;
-        setAuthModalOpen(false);
-        toast(`Account created for ${profile.displayName}. Check your inbox to verify your email.`);
-        return profile;
-      } catch (err) {
-        throw new Error(getFirebaseErrorMessage(err, 'Account registration failed.'));
+          phone: phone?.trim() || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        user?: UserProfile;
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.user || !data.token) {
+        throw new Error(data.error || 'Account registration failed.');
       }
-    },
-    [syncFirebaseUserWithBackend, toast],
-  );
-
-  const loginWithGoogle = useCallback(async (): Promise<UserProfile> => {
-    try {
-      const result = await signInWithGoogle();
-      if (!result.user.email) {
-        throw new Error('Google account email is unavailable.');
-      }
-      const profile = await syncFirebaseUserWithBackend(result.user, { forceRefresh: true });
-      syncingUidRef.current = result.user.uid;
+      setUser(data.user);
+      setAuthToken(data.token);
       setAuthModalOpen(false);
-      toast(`Signed in as ${profile.displayName}.`);
-      return profile;
-    } catch (err) {
-      throw new Error(getFirebaseErrorMessage(err, 'Google sign-in failed.'));
-    }
-  }, [syncFirebaseUserWithBackend, toast]);
-
-  const requestPasswordReset = useCallback(
-    async (email: string): Promise<void> => {
-      try {
-        await sendPasswordReset(email);
-        toast(`Password reset link sent to ${email.trim()}.`);
-      } catch (err) {
-        throw new Error(getFirebaseErrorMessage(err, 'Could not send password reset email.'));
-      }
+      toast(`Account created for ${data.user.displayName}.`);
+      return data.user;
     },
     [toast],
   );
 
-  const resendEmailVerification = useCallback(async (): Promise<void> => {
-    if (!auth.currentUser) {
-      throw new Error('Sign in first to resend your verification email.');
-    }
-    try {
-      await resendVerificationEmail(auth.currentUser);
-      toast(`Verification link sent to ${auth.currentUser.email}.`);
-    } catch (err) {
-      throw new Error(getFirebaseErrorMessage(err, 'Could not resend verification email.'));
-    }
-  }, [toast]);
+  const claimInitialAdmin = useCallback(
+    async (input: {
+      email: string;
+      password: string;
+      displayName: string;
+      phone?: string;
+    }): Promise<UserProfile> => {
+      const res = await fetch('/api/auth/claim-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(input),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        user?: UserProfile;
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.user || !data.token) {
+        throw new Error(data.error || 'Could not initialize administrator account.');
+      }
+      setUser(data.user);
+      setAuthToken(data.token);
+      toast(`Administrator access activated for ${data.user.email}.`);
+      return data.user;
+    },
+    [toast],
+  );
 
   const logout = useCallback(async () => {
-    await logOutFirebase();
-    syncingUidRef.current = null;
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    }).catch(() => {});
     setUser(null);
     setAuthToken(null);
     setAdminOverview(null);
@@ -602,9 +531,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     authReady,
     loginWithEmail,
     registerWithEmail,
-    loginWithGoogle,
-    requestPasswordReset,
-    resendEmailVerification,
+    claimInitialAdmin,
     logout,
     updateLocalUser: setUser,
     lastOrder,

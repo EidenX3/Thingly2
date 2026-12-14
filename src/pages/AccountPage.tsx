@@ -14,7 +14,6 @@ import {
 import { useStore } from '../context/StoreContext.tsx';
 import { FIXED_CHECKOUT_COUNTRY, formatCurrency } from '../lib/catalog-utils.ts';
 import { readReviewMediaFiles } from '../lib/image-upload.ts';
-import { updateFirebaseDisplayName } from '../lib/firebase.ts';
 import type { Address, FulfillmentStatus, Order, ReviewMediaItem } from '../lib/types.ts';
 
 const TIMELINE: FulfillmentStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED'];
@@ -27,7 +26,6 @@ export function AccountPage() {
     reviews,
     refreshStorefront,
     setAuthModalOpen,
-    resendEmailVerification,
     logout,
     updateLocalUser,
     navigate,
@@ -63,6 +61,10 @@ export function AccountPage() {
   // Profile form
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [profilePhone, setProfilePhone] = useState(user?.phone || '');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   // Delivered-item review composer
   const [reviewTarget, setReviewTarget] = useState<{
@@ -215,7 +217,6 @@ export function AccountPage() {
       return;
     }
     try {
-      await updateFirebaseDisplayName(trimmed);
       const res = await fetch('/api/account/profile', {
         method: 'PUT',
         headers: {
@@ -229,10 +230,50 @@ export function AccountPage() {
         toast(data.error || 'Could not update profile.', 'error');
         return;
       }
-      updateLocalUser({ ...data.user, emailVerified: user.emailVerified });
+      updateLocalUser(data.user);
       toast('Customer profile updated.');
     } catch {
       toast('Could not update profile.', 'error');
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 6) {
+      toast('New password must be at least 6 characters.', 'error');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast('New password confirmation does not match.', 'error');
+      return;
+    }
+    if (!authToken) {
+      toast('Please sign in again.', 'error');
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      const res = await fetch('/api/account/password', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast(data.error || 'Could not update password.', 'error');
+        return;
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      toast('Password updated.');
+    } catch {
+      toast('Could not update password.', 'error');
+    } finally {
+      setSavingPassword(false);
     }
   };
 
@@ -672,20 +713,9 @@ export function AccountPage() {
                 />
               </div>
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label htmlFor="prof-email" className="block text-xs font-medium text-gray-700">
-                    Email Address
-                  </label>
-                  {user.emailVerified === false && (
-                    <button
-                      type="button"
-                      onClick={() => void resendEmailVerification().catch((e) => toast(e.message, 'error'))}
-                      className="text-[11px] font-medium text-[#4F46E5] hover:underline"
-                    >
-                      Resend verification email
-                    </button>
-                  )}
-                </div>
+                <label htmlFor="prof-email" className="block text-xs font-medium text-gray-700 mb-1">
+                  Email Address
+                </label>
                 <input
                   id="prof-email"
                   type="email"
@@ -723,6 +753,62 @@ export function AccountPage() {
                   <span>Log Out</span>
                 </button>
               </div>
+            </form>
+
+            <form onSubmit={handleChangePassword} className="space-y-4 pt-6 border-t border-gray-100">
+              <h3 className="font-display text-base font-semibold text-gray-900">
+                Change Password
+              </h3>
+              <div>
+                <label htmlFor="prof-cur-pw" className="block text-xs font-medium text-gray-700 mb-1">
+                  Current Password
+                </label>
+                <input
+                  id="prof-cur-pw"
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="prof-new-pw" className="block text-xs font-medium text-gray-700 mb-1">
+                    New Password
+                  </label>
+                  <input
+                    id="prof-new-pw"
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="prof-conf-pw" className="block text-xs font-medium text-gray-700 mb-1">
+                    Confirm New Password
+                  </label>
+                  <input
+                    id="prof-conf-pw"
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={savingPassword}
+                className="px-5 py-2.5 rounded-lg bg-gray-900 text-white text-sm font-semibold hover:bg-gray-800 disabled:opacity-50"
+              >
+                {savingPassword ? 'Updating...' : 'Update Password'}
+              </button>
             </form>
           </div>
         )}

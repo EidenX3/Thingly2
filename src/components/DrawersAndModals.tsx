@@ -27,8 +27,6 @@ export function DrawersAndModals() {
     setAuthModalOpen,
     loginWithEmail,
     registerWithEmail,
-    loginWithGoogle,
-    requestPasswordReset,
     navigate,
     toast,
   } = useStore();
@@ -39,12 +37,11 @@ export function DrawersAndModals() {
 
   const [searchQuery, setSearchQuery] = useState('');
 
-  const [authTab, setAuthTab] = useState<'signin' | 'register' | 'reset'>('signin');
+  const [authTab, setAuthTab] = useState<'signin' | 'register'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
   useEffect(() => {
@@ -108,13 +105,9 @@ export function DrawersAndModals() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
-    setAuthNotice(null);
     setAuthSubmitting(true);
     try {
-      if (authTab === 'reset') {
-        await requestPasswordReset(email);
-        setAuthNotice('Password reset instructions have been sent to your email.');
-      } else if (authTab === 'signin') {
+      if (authTab === 'signin') {
         const loggedIn = await loginWithEmail(email, password);
         if (loggedIn.role === 'ADMIN') navigate('/admin');
       } else {
@@ -430,11 +423,7 @@ export function DrawersAndModals() {
           >
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-display text-xl font-bold text-gray-900">
-                {authTab === 'reset'
-                  ? 'Reset your password'
-                  : authTab === 'signin'
-                    ? 'Sign in to Thingly'
-                    : 'Create an account'}
+                {authTab === 'signin' ? 'Sign in to Thingly' : 'Create an account'}
               </h2>
               <button
                 type="button"
@@ -452,7 +441,6 @@ export function DrawersAndModals() {
                 onClick={() => {
                   setAuthTab('signin');
                   setAuthError(null);
-                  setAuthNotice(null);
                 }}
                 className={`py-2 text-xs font-semibold rounded-md transition-colors ${
                   authTab === 'signin' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'
@@ -465,7 +453,6 @@ export function DrawersAndModals() {
                 onClick={() => {
                   setAuthTab('register');
                   setAuthError(null);
-                  setAuthNotice(null);
                 }}
                 className={`py-2 text-xs font-semibold rounded-md transition-colors ${
                   authTab === 'register' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'
@@ -508,41 +495,23 @@ export function DrawersAndModals() {
                 />
               </div>
 
-              {authTab !== 'reset' && (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label htmlFor="auth-password" className="block text-xs font-medium text-gray-700">
-                      Password
-                    </label>
-                    {authTab === 'signin' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAuthTab('reset');
-                          setAuthError(null);
-                          setAuthNotice(null);
-                        }}
-                        className="text-[11px] font-medium text-[#4F46E5] hover:underline"
-                      >
-                        Forgot password?
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    id="auth-password"
-                    type="password"
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
-                  />
-                </div>
-              )}
+              <div>
+                <label htmlFor="auth-password" className="block text-xs font-medium text-gray-700 mb-1">
+                  Password
+                </label>
+                <input
+                  id="auth-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
+                />
+              </div>
 
               {authError && <p className="text-xs text-red-600">{authError}</p>}
-              {authNotice && <p className="text-xs text-emerald-700">{authNotice}</p>}
 
               <button
                 type="submit"
@@ -551,54 +520,11 @@ export function DrawersAndModals() {
               >
                 {authSubmitting
                   ? 'Please wait...'
-                  : authTab === 'reset'
-                    ? 'Send Reset Email'
-                    : authTab === 'signin'
-                      ? 'Sign In'
-                      : 'Create Account'}
+                  : authTab === 'signin'
+                    ? 'Sign In'
+                    : 'Create Account'}
               </button>
-
-              {authTab === 'reset' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthTab('signin');
-                    setAuthError(null);
-                    setAuthNotice(null);
-                  }}
-                  className="w-full text-center text-xs text-gray-600 hover:text-gray-900"
-                >
-                  Back to Sign In
-                </button>
-              )}
             </form>
-
-            {authTab !== 'reset' && (
-              <>
-                <div className="my-4 flex items-center gap-3 text-xs text-gray-400">
-                  <div className="flex-1 h-px bg-gray-200" />
-                  <span>or</span>
-                  <div className="flex-1 h-px bg-gray-200" />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setAuthError(null);
-                    setAuthNotice(null);
-                    try {
-                      const u = await loginWithGoogle();
-                      if (u.role === 'ADMIN') navigate('/admin');
-                    } catch (err) {
-                      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
-                    }
-                  }}
-                  className="w-full py-2.5 px-4 rounded-lg border border-gray-300 bg-white text-sm font-medium text-gray-800 hover:bg-gray-50 transition-colors"
-                >
-                  Continue with Google
-                </button>
-              </>
-            )}
           </div>
         </div>
       )}

@@ -4,10 +4,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
-import { verifyFirebaseIdToken } from './server/firebase-admin.ts';
-import { getMediaStorageProvider, uploadMediaAsset } from './server/media-storage.ts';
+import {
+  buildClearSessionCookieHeader,
+  buildSessionCookieHeader,
+  createSessionToken,
+  parseCookies,
+  SESSION_COOKIE_NAME,
+  verifySessionToken,
+} from './server/auth.ts';
+import {
+  deleteLocalProductMediaFile,
+  getMediaStorageProvider,
+  getSafeContentTypeForUpload,
+  getUploadRootDir,
+  renameLocalProductMediaFile,
+  uploadMediaAsset,
+} from './server/media-storage.ts';
 import { checkDatabaseHealth, DatabaseUnavailableError, getPrisma } from './server/prisma.ts';
 import { AppError, StoreRepository } from './server/store-repository.ts';
 import type {
@@ -21,11 +35,12 @@ import type {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = Number(process.env.PORT || 3000);
+const port = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
 interface AuthedRequest extends Request {
   authUser?: UserProfile;
+  authViaCookie?: boolean;
 }
 
 function getRepo(): StoreRepository {
@@ -40,6 +55,13 @@ function asyncHandler(
   };
 }
 
+function isSecureRequestContext(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  if (proto.includes('https')) return true;
+  return IS_PRODUCTION && (process.env.APP_URL || '').startsWith('https://');
+}
+
 function buildAllowedOrigins(): Set<string> {
   const allowed = new Set<string>();
   const rawCors = process.env.CORS_ORIGINS || '';
@@ -52,44 +74,48 @@ function buildAllowedOrigins(): Set<string> {
     allowed.add(appUrl);
   }
   if (!IS_PRODUCTION) {
-    allowed.add(`http://localhost:${PORT}`);
-    allowed.add(`http://127.0.0.1:${PORT}`);
+    allowed.add(`http://localhost:${port}`);
+    allowed.add(`http://127.0.0.1:${port}`);
     allowed.add('http://localhost:3000');
     allowed.add('http://127.0.0.1:3000');
   }
   return allowed;
 }
 
-async function resolveAuthUserFromRequest(req: AuthedRequest): Promise<UserProfile | undefined> {
+function extractTokenFromRequest(req: AuthedRequest): { token: string; viaCookie: boolean } | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    return undefined;
-  }
-  const idToken = header.slice('Bearer '.length).trim();
-  if (!idToken) return undefined;
-
-  const identity = await verifyFirebaseIdToken(idToken);
-  const repo = getRepo();
-  const existing = await repo.getUserByFirebaseUid(identity.firebaseUid);
-  if (existing) {
-    if (existing.accountStatus && existing.accountStatus !== 'ACTIVE') {
-      throw new AppError(403, 'Account is suspended or disabled.');
+  if (header && header.startsWith('Bearer ')) {
+    const bearer = header.slice('Bearer '.length).trim();
+    if (bearer) {
+      return { token: bearer, viaCookie: false };
     }
-    return existing;
   }
-  return repo.syncAuthenticatedFirebaseUser({
-    firebaseUid: identity.firebaseUid,
-    email: identity.email,
-    fullName: identity.fullName,
-    photoURL: identity.photoURL,
-  });
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  if (cookieToken) {
+    return { token: cookieToken, viaCookie: true };
+  }
+  return null;
+}
+
+async function resolveAuthUserFromRequest(req: AuthedRequest): Promise<UserProfile | undefined> {
+  const extracted = extractTokenFromRequest(req);
+  if (!extracted) return undefined;
+
+  const claims = verifySessionToken(extracted.token);
+  if (!claims) return undefined;
+
+  req.authViaCookie = extracted.viaCookie;
+  const repo = getRepo();
+  const user = await repo.getUserById(claims.sub);
+  if (!user) return undefined;
+  return user;
 }
 
 async function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction) {
   try {
     req.authUser = await resolveAuthUserFromRequest(req);
   } catch {
-    // Guests may proceed on optionalAuth routes without invalid token context
     req.authUser = undefined;
   }
   next();
@@ -97,15 +123,24 @@ async function optionalAuth(req: AuthedRequest, _res: Response, next: NextFuncti
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   try {
-    const header = req.headers.authorization;
-    if (!header || !header.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
-    }
     const user = await resolveAuthUserFromRequest(req);
     if (!user) {
-      res.status(401).json({ error: 'Authentication required.' });
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
       return;
+    }
+    // Lightweight CSRF check if a state-changing request relies solely on the session cookie
+    if (
+      req.authViaCookie &&
+      !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())
+    ) {
+      const origin = String(req.headers.origin || '').replace(/\/+$/, '');
+      const xrw = String(req.headers['x-requested-with'] || '');
+      const allowedOrigins = buildAllowedOrigins();
+      const originAllowed = !origin || !IS_PRODUCTION || allowedOrigins.has(origin);
+      if (!originAllowed && xrw !== 'fetch') {
+        res.status(403).json({ error: 'Cross-origin session mutation blocked.' });
+        return;
+      }
     }
     req.authUser = user;
     next();
@@ -118,7 +153,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
-    res.status(401).json({ error: 'Invalid or expired Firebase authentication token.' });
+    res.status(401).json({ error: 'Invalid or expired session.' });
   }
 }
 
@@ -132,13 +167,27 @@ async function requireAdmin(req: AuthedRequest, res: Response, next: NextFunctio
   });
 }
 
+function issueSessionResponse(
+  req: Request,
+  res: Response,
+  user: UserProfile,
+  statusCode = 200,
+) {
+  const token = createSessionToken({ uid: user.uid, role: user.role });
+  const cookieHeader = buildSessionCookieHeader(token, {
+    secureContext: isSecureRequestContext(req),
+  });
+  res.setHeader('Set-Cookie', cookieHeader);
+  res.status(statusCode).json({ user, token });
+}
+
 export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
 
   app.use(
     helmet({
-      // Allow embedded AI Studio preview iframe while keeping core HTTP hardening enabled
+      // Allow embedded preview iframe while keeping core HTTP hardening enabled
       contentSecurityPolicy: false,
       frameguard: false,
       crossOriginResourcePolicy: { policy: 'cross-origin' },
@@ -162,11 +211,32 @@ export function createApp() {
       },
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
     }),
   );
 
   app.use(express.json({ limit: '15mb' }));
+
+  // Serve locally uploaded Hostinger storage files (/uploads/products/*, /uploads/reviews/*) safely
+  const uploadRootDir = getUploadRootDir();
+  fs.mkdirSync(path.join(uploadRootDir, 'products'), { recursive: true });
+  fs.mkdirSync(path.join(uploadRootDir, 'reviews'), { recursive: true });
+  app.use(
+    '/uploads',
+    express.static(uploadRootDir, {
+      dotfiles: 'deny',
+      index: false,
+      fallthrough: true,
+      maxAge: '30d',
+      setHeaders: (res, filePath) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        const mime = getSafeContentTypeForUpload(filePath);
+        if (mime) {
+          res.setHeader('Content-Type', mime);
+        }
+      },
+    }),
+  );
 
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -200,7 +270,7 @@ export function createApp() {
     message: { error: 'Upload rate limit reached. Please wait a few minutes.' },
   });
 
-  // Health check verifying MySQL readiness without exposing credentials
+  // Health check verifying MySQL readiness and local Hostinger storage without exposing secrets
   app.get(
     '/api/health',
     asyncHandler(async (_req, res) => {
@@ -220,50 +290,81 @@ export function createApp() {
     }),
   );
 
-  // Firebase Auth sync & session verification (MySQL is single source of truth for profile & role)
+  // Native Email/Password Authentication backed by Hostinger MySQL
   app.post(
-    '/api/auth/firebase',
+    '/api/auth/register',
     authLimiter,
     asyncHandler(async (req, res) => {
-      const bearer = req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice('Bearer '.length).trim()
-        : '';
-      const bodyToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
-      const idToken = bodyToken || bearer;
-      if (!idToken) {
-        throw new AppError(400, 'Firebase ID token is required.');
-      }
-
-      let identity;
-      try {
-        identity = await verifyFirebaseIdToken(idToken);
-      } catch {
-        throw new AppError(401, 'Invalid or expired Firebase authentication token.');
-      }
-      const repo = getRepo();
-      const requestedName =
-        typeof req.body?.displayName === 'string' && req.body.displayName.trim()
-          ? req.body.displayName.trim()
-          : identity.fullName;
-
-      const user = await repo.syncAuthenticatedFirebaseUser({
-        firebaseUid: identity.firebaseUid,
-        email: identity.email,
-        fullName: requestedName,
-        photoURL: identity.photoURL,
+      const user = await getRepo().registerUser({
+        email: req.body?.email,
+        password: req.body?.password,
+        fullName: req.body?.displayName ?? req.body?.fullName,
+        phone: req.body?.phone,
       });
+      issueSessionResponse(req, res, user, 201);
+    }),
+  );
 
-      const phoneFromSignup = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
-      if (phoneFromSignup && !user.phone) {
-        const updated = await repo.updateAccountProfile(user.uid, {
-          displayName: user.displayName,
-          phone: phoneFromSignup,
-        });
-        res.json({ user: updated });
-        return;
+  app.post(
+    '/api/auth/login',
+    authLimiter,
+    asyncHandler(async (req, res) => {
+      const user = await getRepo().authenticateUser({
+        email: req.body?.email,
+        password: req.body?.password,
+      });
+      issueSessionResponse(req, res, user, 200);
+    }),
+  );
+
+  app.post('/api/auth/logout', (req, res) => {
+    res.setHeader(
+      'Set-Cookie',
+      buildClearSessionCookieHeader(isSecureRequestContext(req)),
+    );
+    res.json({ ok: true });
+  });
+
+  app.get(
+    '/api/auth/session',
+    asyncHandler(async (req: AuthedRequest, res) => {
+      try {
+        const user = await resolveAuthUserFromRequest(req);
+        if (!user) {
+          res.json({ user: null, token: null });
+          return;
+        }
+        const token = createSessionToken({ uid: user.uid, role: user.role });
+        res.json({ user, token });
+      } catch {
+        res.json({ user: null, token: null });
       }
+    }),
+  );
 
-      res.json({ user });
+  app.get(
+    '/api/auth/admin-bootstrap-status',
+    asyncHandler(async (_req, res) => {
+      try {
+        const hasAdmin = await getRepo().hasAnyAdminUser();
+        res.json({ bootstrapAvailable: !hasAdmin });
+      } catch {
+        res.json({ bootstrapAvailable: false });
+      }
+    }),
+  );
+
+  app.post(
+    '/api/auth/claim-admin',
+    authLimiter,
+    asyncHandler(async (req, res) => {
+      const user = await getRepo().claimInitialAdmin({
+        email: req.body?.email,
+        password: req.body?.password,
+        fullName: req.body?.displayName ?? req.body?.fullName,
+        phone: req.body?.phone,
+      });
+      issueSessionResponse(req, res, user, 201);
     }),
   );
 
@@ -393,7 +494,16 @@ export function createApp() {
     }),
   );
 
-  // Verified Buyer Reviews & Object-Storage Media Upload
+  app.put(
+    '/api/account/password',
+    requireAuth,
+    asyncHandler(async (req: AuthedRequest, res) => {
+      await getRepo().changeUserPassword(req.authUser!.uid, req.body || {});
+      res.json({ ok: true });
+    }),
+  );
+
+  // Verified Buyer Reviews & Hostinger Disk Media Upload
   app.post(
     '/api/reviews',
     requireAuth,
@@ -424,7 +534,7 @@ export function createApp() {
     }),
   );
 
-  // Admin Workspace Routes (Strictly authenticated via Firebase Admin + MySQL ADMIN role)
+  // Admin Workspace Routes (Strictly authenticated via signed session + MySQL ADMIN role)
   app.get(
     '/api/admin/overview',
     requireAdmin,
@@ -453,11 +563,32 @@ export function createApp() {
     '/api/admin/media/rename',
     requireAdmin,
     asyncHandler(async (req, res) => {
+      const currentUrl = String(req.body?.currentUrl || '').trim();
+      const newName = String(req.body?.newName || '').trim();
+      if (!currentUrl || !newName) {
+        throw new AppError(400, 'Current image URL and new name are required.');
+      }
+
+      const diskResult = await renameLocalProductMediaFile(currentUrl, newName);
       const result = await getRepo().renameProductMediaLabel({
-        currentUrl: String(req.body?.currentUrl || ''),
-        newName: String(req.body?.newName || ''),
+        currentUrl: diskResult.oldUrl,
+        newUrl: diskResult.newUrl,
+        newName: diskResult.fileName,
       });
       res.json(result);
+    }),
+  );
+
+  app.delete(
+    '/api/admin/media',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const targetUrl = String(req.body?.url || '').trim();
+      if (!targetUrl) {
+        throw new AppError(400, 'Image URL is required.');
+      }
+      const deleted = await deleteLocalProductMediaFile(targetUrl);
+      res.json({ ok: true, deleted });
     }),
   );
 
@@ -696,42 +827,70 @@ export function createApp() {
   return app;
 }
 
-async function startServer() {
-  const app = createApp();
+function attachFrontendRoutes(app: express.Express) {
+  const distDir = fs.existsSync(path.resolve(__dirname, 'dist'))
+    ? path.resolve(__dirname, 'dist')
+    : path.resolve(__dirname, '..', 'dist');
 
-  if (!IS_PRODUCTION) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = fs.existsSync(path.resolve(__dirname, 'dist'))
-      ? path.resolve(__dirname, 'dist')
-      : path.resolve(__dirname, '..', 'dist');
+  const serveBuiltDist = (res: Response) => {
+    const indexFile = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexFile)) {
+      res.sendFile(indexFile);
+    } else {
+      res.status(500).send('Production build missing dist/index.html. Run npm run build.');
+    }
+  };
+
+  if (IS_PRODUCTION) {
     app.use(express.static(distDir, { index: false }));
-    app.get('*', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
-        res.status(500).send('Production build missing dist/index.html. Run npm run build.');
-      }
-    });
+    app.get('*', (_req, res) => serveBuiltDist(res));
+    return;
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Thingly server running on http://0.0.0.0:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`);
+  let viteMiddleware: express.RequestHandler | null = null;
+  let viteFailed = false;
+  const viteReady = import('vite')
+    .then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      }),
+    )
+    .then((vite) => {
+      viteMiddleware = vite.middlewares;
+      return vite;
+    })
+    .catch(() => {
+      viteFailed = true;
+      return null;
+    });
+
+  const staticFallback = express.static(distDir, { index: false });
+
+  app.use((req, res, next) => {
+    if (viteMiddleware) {
+      viteMiddleware(req, res, next);
+      return;
+    }
+    if (viteFailed) {
+      staticFallback(req, res, () => serveBuiltDist(res));
+      return;
+    }
+    void viteReady
+      .then((vite) => {
+        if (vite) {
+          vite.middlewares(req, res, next);
+        } else {
+          staticFallback(req, res, () => serveBuiltDist(res));
+        }
+      })
+      .catch(next);
   });
 }
 
-// Start HTTP listener unless explicitly imported as a module in unit tests
-const isEntrypoint =
-  process.argv[1] &&
-  (path.resolve(process.argv[1]) === path.resolve(__filename) ||
-    process.argv[1].endsWith('server.mjs'));
+const app = createApp();
+attachFrontendRoutes(app);
 
-if (isEntrypoint) {
-  void startServer();
-}
+app.listen(port, '0.0.0.0', () => {
+  console.log(`Server listening on port ${port} (${IS_PRODUCTION ? 'production' : 'development'})`);
+});

@@ -2,14 +2,12 @@ export type UserRole = 'CUSTOMER' | 'ADMIN';
 
 export interface UserProfile {
   uid: string;
-  firebaseUid?: string;
   email: string;
   displayName: string;
   phone?: string;
   photoURL?: string;
   role: UserRole;
   accountStatus?: 'ACTIVE' | 'SUSPENDED' | 'DISABLED';
-  emailVerified?: boolean;
   permissions?: string[];
   createdAt: string;
   updatedAt: string;
