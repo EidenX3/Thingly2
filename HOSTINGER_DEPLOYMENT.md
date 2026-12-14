@@ -2,12 +2,21 @@
 
 This guide is for the Express + React application in this repository. It uses Hostinger MySQL as the only business database, Firebase Authentication for identity, and a writable Hostinger filesystem directory for product and review media. Uploaded files are served by Express at `/uploads/...`; the database stores URLs and storage keys only.
 
+## Current deployment status (December 15, 2026)
+
+- `thingly.store` is deployed directly to Hostinger as an Express app on Node.js 22. No GitHub auto-deployment is configured; changes made in this local repository do not publish until a new archive build is uploaded.
+- Hostinger MySQL database `u456879176_uRulL` and user `u456879176_eTKh8` were created for the site. The generated password and connection URL remain in Hostinger's private environment variables.
+- All three committed Prisma migrations completed, and the initial seed created 5 categories, 10 products, 3 coupons, 6 reviews, and store settings.
+- `https://thingly.store/` returns HTTP 200. `/api/health` reports `database.ok: true`, `storageProvider: "hostinger-filesystem"`, and `mediaStorageConfigured: true`.
+- Firebase Admin is **not configured yet**. Before customers can sign in or an administrator can be provisioned, add `FIREBASE_CLIENT_EMAIL` and `FIREBASE_PRIVATE_KEY` in hPanel using the service-account instructions in section 1. The web Firebase settings are already configured. Do not replace the full environment-variable set through the API: Hostinger masks the generated database password and replacement would delete it.
+- Hostinger reports SSL active and HTTPS redirect enabled. The domain is registered and uses Hostinger nameservers.
+
 ## Before you deploy
 
 You need:
 
 - A Hostinger Web App plan that lets you select Node.js 22.x and run an Express app. Hostinger currently lists Node.js 22.x for Web Apps; available plans and controls can change, so confirm that your hPanel account shows Node.js 22.x before pointing the production domain at the app.
-- The GitHub repository and branch you intend to deploy. The project root is the repository root (not a nested folder).
+- The local repository at its root (not a nested folder) and access to the Hostinger Web App.
 - A Firebase project, a writable persistent Hostinger folder for media, and access to the DNS for `thingly.store`.
 - A maintenance window if this database already contains live data. The normalization migration changes table names and removes the previous app's password hashes and JSON media fields after copying their supported data.
 
@@ -26,23 +35,22 @@ Firebase stores the authentication identity and credentials. User profile, accou
 
 ## 2. Create the Hostinger MySQL database
 
-1. In hPanel, open the site/hosting plan and go to **Databases → Management** (the exact menu label can vary by hPanel version).
-2. Create a MySQL database and a dedicated database user; assign that user to the database with full privileges for this app.
-3. Copy the **full prefixed** database name and user name, plus the password. Hostinger commonly prefixes these values. You can retrieve them again from the database details page.
-4. Set the application database host to `127.0.0.1`, port `3306`. Do not use `localhost` for this app: on newer Node versions it can resolve to IPv6 `::1`. Do not use Hostinger's remote MySQL hostname from an app running on the same Hostinger account.
-5. Set `DATABASE_URL` in hPanel using this shape:
+1. In hPanel, open the site/hosting plan and go to **Databases → Management** (the exact menu label can vary by hPanel version). The existing production database is `u456879176_uRulL`, with user `u456879176_eTKh8`.
+2. Hostinger generated a password and placed its database fields in the app's private environment: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `DATABASE_URL`. Do not recreate the database or rotate its password casually: the app would lose connectivity until Hostinger's environment is updated.
+3. For a manually provisioned database, use a dedicated MySQL user, assign it to that database, and use the full prefixed name and user. Set host `127.0.0.1`, port `3306`. Do not use Hostinger's remote MySQL hostname from an app running on the same Hostinger account.
+4. Set `DATABASE_URL` in hPanel using this shape:
 
    ```text
    mysql://FULL_DB_USER:URL_ENCODED_PASSWORD@127.0.0.1:3306/FULL_DB_NAME
    ```
 
-   URL-encode reserved characters in the password (for example `@` as `%40`, `#` as `%23`, and `/` as `%2F`). Do not add shell quotes to the hPanel value. Do not paste the URL into an issue, chat, or Git file.
+   URL-encode reserved characters in the password (for example `@` as `%40`, `#` as `%23`, and `/` as `%2F`). Do not add shell quotes to the hPanel value. Do not paste the URL into an issue, chat, or Git file. Hostinger's generated URL may use `localhost`; this app converts that host to `127.0.0.1` before Prisma connects, avoiding IPv6 `::1` resolution.
 
 The same format works locally in a private `.env` file. `.env.example` is documentation only and is not a place for real credentials. Hostinger documents the prefixed names and `127.0.0.1:3306` connection pattern in its [MySQL connection guide](https://www.hostinger.com/support/connecting-a-hostinger-mysql-database-to-a-node-js-application/).
 
 ## 3. Configure Hostinger filesystem media storage
 
-1. In Hostinger File Manager or SSH, create a writable directory for uploads **outside the directory replaced by Git deployments**. Keep it in the same hosting account and ensure the Node.js app's user can create, read, and delete files there.
+1. In Hostinger File Manager or SSH, create a writable directory for uploads **outside the directory replaced by redeployments**. Keep it in the same hosting account and ensure the Node.js app's user can create, read, and delete files there.
 2. Set `MEDIA_STORAGE_DIR` to `~/thingly-media` in the Node.js app's environment variables. The app expands `~` to the Node.js account's home directory, creates the folder when the first upload arrives, and rejects a path inside the deployed project directory. If your Hostinger plan does not expose a writable persistent home directory to the app, ask Hostinger support for the app's persistent path before accepting uploads.
 4. Admin product/category/CMS image uploads and customer/admin review media upload to that directory. The Express app exposes the files through same-origin `/uploads/products/...` and `/uploads/reviews/...` URLs. MySQL stores the URL and storage key, not file bytes.
 5. Include this directory in your independent backup routine. MySQL backups do **not** contain uploaded files. Test restoring the media directory and database together.
@@ -75,26 +83,24 @@ Vite variables are embedded in the browser bundle at build time. If you change a
 
 ## 5. Deploy the app
 
-1. In Hostinger, create a **Web App** for `thingly.store`, connect the GitHub repository, and choose the production branch.
-2. Set the project/root directory to the repository root. Select Node.js runtime and Node.js 22.x for both the build and runtime where hPanel offers separate settings. Use npm and the committed `package-lock.json`.
-3. Set the build command to:
+1. The production Web App is `thingly.store`. Deploy from this local repository using an archive upload/build in Hostinger; do not select GitHub auto-deployment unless you intentionally want Git pushes to publish.
+2. Use Node.js 22, Express, npm, the repository root, and the entry file `dist-server/server.mjs`. The normal release build command is:
 
    ```text
-   npm ci && npm run build
+   npm run build
    ```
 
-4. Set the start command/entry point to:
+3. Set the start command/entry point to:
 
    ```text
    npm run start
    ```
 
    `npm run start` runs the compiled ESM server at `dist-server/server.mjs`. The Express server serves the Vite build and `/api` endpoints from the same origin.
-5. Add all environment values before the first deployment (especially Firebase client keys, database URL, and server credentials), then deploy. Check build logs and runtime logs in hPanel.
-6. Make sure both DNS names resolve to the Hostinger site, enable SSL, and use the canonical domain configured in `APP_URL` and Firebase authorized domains.
-7. Open `https://thingly.store/api/health`. The response reports database latency/readiness, Firebase Admin configuration, and whether the Hostinger media directory is configured. A healthy HTTP process without `database.ok: true` is not ready for orders.
+4. The app environment and domain are already configured. Preserve the database variables when changing any setting; restart the app after server-only environment changes. Rebuild after changing `VITE_*` settings.
+5. Confirm `https://thingly.store/api/health`. The response reports database latency/readiness, Firebase Admin configuration, and whether Hostinger media storage is configured. A healthy HTTP process without `database.ok: true` is not ready for orders.
 
-For a new empty database, run the one-time `npm run build:hostinger-init` build script after Hostinger has created the database. It builds the app, applies committed Prisma migrations, and seeds the initial catalog. After that first initialized build, use `npm run build` for normal releases so seeding does not overwrite later catalog edits.
+The one-time `npm run build:hostinger-init` build has already been completed for production. It built the app, applied all committed Prisma migrations, and seeded the initial catalog. For all later releases, use `npm run build` so seeding does not overwrite catalog edits.
 
 Hostinger's current Node app workflow supports Git import, build settings, runtime logs, and environment variables; follow its [deployment walkthrough](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/) if hPanel labels differ.
 
