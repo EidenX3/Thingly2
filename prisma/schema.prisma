@@ -1,0 +1,296 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CUSTOMER
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  DISABLED
+}
+
+enum CategoryStatus {
+  ACTIVE
+  HIDDEN
+}
+
+enum ProductStatus {
+  ACTIVE
+  DRAFT
+  ARCHIVED
+}
+
+enum PaymentMethodType {
+  ONLINE
+  COD
+}
+
+enum OrderPaymentStatus {
+  PENDING
+  PENDING_VERIFICATION
+  UNPAID
+  PAID
+  REJECTED
+  PARTIAL_REFUND
+  REFUNDED
+}
+
+enum OrderFulfillmentStatus {
+  PENDING
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum CouponDiscountType {
+  PERCENT
+  FIXED
+}
+
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  HIDDEN
+}
+
+model User {
+  id               String            @id @default(cuid())
+  firebaseUid      String            @unique @db.VarChar(128)
+  fullName         String            @db.VarChar(120)
+  email            String            @unique @db.VarChar(191)
+  phone            String?           @db.VarChar(32)
+  photoURL         String?           @db.VarChar(512)
+  role             UserRole          @default(CUSTOMER)
+  accountStatus    AccountStatus     @default(ACTIVE)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  addresses        Address[]
+  orders           Order[]
+  reviews          Review[]
+  adminPermissions AdminPermission[]
+  verifiedPayments Payment[]         @relation("PaymentVerifier")
+
+  @@index([phone])
+  @@index([role])
+}
+
+model Address {
+  id            String   @id @default(cuid())
+  userId        String
+  label         String   @default("Home") @db.VarChar(60)
+  recipientName String   @db.VarChar(120)
+  phone         String   @db.VarChar(32)
+  addressLine   String   @db.VarChar(255)
+  addressLine2  String?  @db.VarChar(255)
+  city          String   @db.VarChar(100)
+  area          String   @db.VarChar(100)
+  postalCode    String   @db.VarChar(32)
+  country       String   @default("Bangladesh") @db.VarChar(80)
+  isDefault     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Category {
+  id             String         @id @default(cuid())
+  name           String         @db.VarChar(120)
+  slug           String         @unique @db.VarChar(160)
+  description    String         @db.Text
+  image          String         @db.VarChar(512)
+  seoDescription String?        @db.VarChar(512)
+  featured       Boolean        @default(true)
+  sortOrder      Int            @default(0)
+  status         CategoryStatus @default(ACTIVE)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  products Product[]
+
+  @@index([sortOrder])
+  @@index([status])
+}
+
+model Product {
+  id               String        @id @default(cuid())
+  name             String        @db.VarChar(200)
+  slug             String        @unique @db.VarChar(200)
+  description      String        @db.Text
+  shortDescription String?       @db.VarChar(500)
+  price            Decimal       @db.Decimal(12, 2)
+  compareAtPrice   Decimal?      @db.Decimal(12, 2)
+  costPerItem      Decimal       @default(0) @db.Decimal(12, 2)
+  categoryId       String
+  images           Json
+  imageMetadata    Json?
+  stock            Int           @default(0)
+  sku              String        @unique @db.VarChar(100)
+  status           ProductStatus @default(ACTIVE)
+  featured         Boolean       @default(false)
+  specifications   Json
+  rating           Decimal       @default(5.00) @db.Decimal(3, 2)
+  reviewCount      Int           @default(0)
+  salesCount       Int           @default(0)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  category   Category    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  orderItems OrderItem[]
+  reviews    Review[]
+
+  @@index([categoryId])
+  @@index([status])
+  @@index([featured])
+}
+
+model Order {
+  id                      String                 @id @default(cuid())
+  orderNumber             String                 @unique @db.VarChar(40)
+  idempotencyKey          String?                @unique @db.VarChar(128)
+  userId                  String?
+  customerEmail           String                 @db.VarChar(191)
+  customerName            String                 @db.VarChar(120)
+  customerPhone           String                 @db.VarChar(32)
+  subtotal                Decimal                @db.Decimal(12, 2)
+  discount                Decimal                @default(0) @db.Decimal(12, 2)
+  deliveryCharge          Decimal                @default(0) @db.Decimal(12, 2)
+  taxAmount               Decimal                @default(0) @db.Decimal(12, 2)
+  total                   Decimal                @db.Decimal(12, 2)
+  refundedAmount          Decimal                @default(0) @db.Decimal(12, 2)
+  paymentMethod           PaymentMethodType
+  paymentStatus           OrderPaymentStatus     @default(PENDING)
+  orderStatus             OrderFulfillmentStatus @default(PENDING)
+  transactionId           String?                @db.VarChar(100)
+  bkashNumber             String?                @db.VarChar(32)
+  couponCode              String?                @db.VarChar(60)
+  trackingCarrier         String?                @db.VarChar(100)
+  trackingNumber          String?                @db.VarChar(120)
+  shippingAddressSnapshot Json
+  createdAt               DateTime               @default(now())
+  updatedAt               DateTime               @updatedAt
+
+  user     User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  items    OrderItem[]
+  payments Payment[]
+
+  @@index([userId])
+  @@index([customerEmail])
+  @@index([customerPhone])
+  @@index([orderStatus])
+  @@index([createdAt])
+}
+
+model OrderItem {
+  id           String  @id @default(cuid())
+  orderId      String
+  productId    String?
+  variantId    String? @db.VarChar(100)
+  variantName  String? @db.VarChar(160)
+  productName  String  @db.VarChar(200)
+  productSku   String  @db.VarChar(100)
+  productImage String  @db.VarChar(512)
+  unitPrice    Decimal @db.Decimal(12, 2)
+  quantity     Int
+  lineTotal    Decimal @db.Decimal(12, 2)
+
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model Payment {
+  id            String             @id @default(cuid())
+  orderId       String
+  method        PaymentMethodType
+  senderPhone   String?            @db.VarChar(32)
+  transactionId String?            @db.VarChar(100)
+  amount        Decimal            @db.Decimal(12, 2)
+  status        OrderPaymentStatus @default(PENDING)
+  verifiedBy    String?
+  verifiedAt    DateTime?
+  notes         String?            @db.VarChar(255)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  order    Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  verifier User? @relation("PaymentVerifier", fields: [verifiedBy], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([transactionId])
+  @@index([status])
+  @@index([verifiedBy])
+}
+
+model Coupon {
+  id                String             @id @default(cuid())
+  code              String             @unique @db.VarChar(60)
+  discountType      CouponDiscountType
+  discountValue     Decimal            @db.Decimal(12, 2)
+  minimumOrderValue Decimal            @default(0) @db.Decimal(12, 2)
+  maximumDiscount   Decimal?           @db.Decimal(12, 2)
+  usageLimit        Int                @default(100)
+  usageCount        Int                @default(0)
+  expiryDate        DateTime?
+  active            Boolean            @default(true)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  @@index([active])
+}
+
+model Review {
+  id               String       @id @default(cuid())
+  productId        String
+  userId           String?
+  authorName       String       @db.VarChar(120)
+  rating           Int
+  comment          String       @db.Text
+  media            Json?
+  featuredOnHome   Boolean      @default(false)
+  verifiedPurchase Boolean      @default(false)
+  status           ReviewStatus @default(APPROVED)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user    User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([productId])
+  @@index([userId])
+  @@index([status])
+}
+
+model StoreSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique @db.VarChar(120)
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model AdminPermission {
+  id         String   @id @default(cuid())
+  userId     String
+  permission String   @db.VarChar(100)
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, permission])
+  @@index([userId])
+}

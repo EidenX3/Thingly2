@@ -9,7 +9,16 @@ import { DEFAULT_HOME_SECTION_ORDER } from '../lib/catalog-utils.ts';
 import type { HomeSectionKey } from '../lib/types.ts';
 
 export function HomePage() {
-  const { categories, products, reviews, settings, loadingStorefront, navigate } = useStore();
+  const {
+    categories,
+    products,
+    reviews,
+    settings,
+    loadingStorefront,
+    storefrontError,
+    refreshStorefront,
+    navigate,
+  } = useStore();
 
   const heroCfg = settings.heroSection;
   const vibeCfg = settings.shopByVibeSection;
@@ -115,6 +124,20 @@ export function HomePage() {
                     className="bg-white border border-gray-200 rounded-xl h-80 animate-pulse"
                   />
                 ))}
+              </div>
+            ) : storefrontError && products.length === 0 ? (
+              <div className="bg-white border border-amber-200 rounded-xl p-8 text-center space-y-3">
+                <p className="text-sm font-semibold text-gray-900">
+                  Store catalog unavailable
+                </p>
+                <p className="text-xs text-gray-600">{storefrontError}</p>
+                <button
+                  type="button"
+                  onClick={() => void refreshStorefront()}
+                  className="px-4 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-indigo-700"
+                >
+                  Retry Connection
+                </button>
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">

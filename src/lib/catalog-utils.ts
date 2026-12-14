@@ -210,7 +210,11 @@ export function validateCouponForSubtotal(
 
   const rawDiscount =
     coupon.type === 'PERCENT' ? (subtotal * coupon.value) / 100 : coupon.value;
-  const discountAmount = Math.min(subtotal, Math.round(rawDiscount * 100) / 100);
+  const cappedDiscount =
+    coupon.maximumDiscount && coupon.maximumDiscount > 0
+      ? Math.min(rawDiscount, coupon.maximumDiscount)
+      : rawDiscount;
+  const discountAmount = Math.min(subtotal, Math.round(cappedDiscount * 100) / 100);
   return { valid: true, discountAmount };
 }
 
@@ -491,6 +495,9 @@ export function isSafeReviewVideoSource(src: string | undefined | null): boolean
   if (!trimmed || trimmed.length > 12_000_000) return false;
   if (SAFE_VIDEO_DATA_URL_RE.test(trimmed)) return true;
   if (SAFE_UPLOADED_VIDEO_PATH_RE.test(trimmed)) return true;
+  if (/^https?:\/\//i.test(trimmed) && (/\.(mp4|webm|mov|ogg)(?:[?#].*)?$/i.test(trimmed) || trimmed.includes('/video/upload/'))) {
+    return true;
+  }
   if (trimmed.startsWith('/src/assets/') && /\.(mp4|webm|ogg)$/i.test(trimmed)) return true;
   return false;
 }

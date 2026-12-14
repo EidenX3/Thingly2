@@ -14,11 +14,7 @@ import {
 import { useStore } from '../context/StoreContext.tsx';
 import { FIXED_CHECKOUT_COUNTRY, formatCurrency } from '../lib/catalog-utils.ts';
 import { readReviewMediaFiles } from '../lib/image-upload.ts';
-import {
-  loadUserOrdersFromFirestore,
-  saveAddressToFirestore,
-  updateFirebaseUserDisplayName,
-} from '../lib/firebase.ts';
+import { updateFirebaseDisplayName } from '../lib/firebase.ts';
 import type { Address, FulfillmentStatus, Order, ReviewMediaItem } from '../lib/types.ts';
 
 const TIMELINE: FulfillmentStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED'];
@@ -28,10 +24,10 @@ export function AccountPage() {
     route,
     user,
     authToken,
-    authProvider,
     reviews,
     refreshStorefront,
     setAuthModalOpen,
+    resendEmailVerification,
     logout,
     updateLocalUser,
     navigate,
@@ -80,57 +76,35 @@ export function AccountPage() {
   const [submittingReview, setSubmittingReview] = useState(false);
 
   const loadAccountData = useCallback(async () => {
-    if (!user) {
+    if (!user || !authToken) {
       setOrders([]);
       setAddresses([]);
       return;
     }
     setLoading(true);
     try {
-      const mergedByOrderKey = new Map<string, Order>();
-
-      if (authProvider === 'firebase') {
-        try {
-          const fbOrders = await loadUserOrdersFromFirestore(user.uid);
-          for (const ord of fbOrders) {
-            mergedByOrderKey.set(ord.orderNumber || ord.id, ord);
-          }
-        } catch {
-          // Non-fatal if Firestore cache is unavailable; backend orders take precedence
-        }
+      const [ordRes, addrRes] = await Promise.all([
+        fetch('/api/account/orders', {
+          headers: { Authorization: `Bearer ${authToken}` },
+        }),
+        fetch('/api/account/addresses', {
+          headers: { Authorization: `Bearer ${authToken}` },
+        }),
+      ]);
+      if (ordRes.ok) {
+        const ordJson = await ordRes.json();
+        setOrders((ordJson.orders || []) as Order[]);
       }
-
-      if (authToken) {
-        const [ordRes, addrRes] = await Promise.all([
-          fetch('/api/account/orders', {
-            headers: { Authorization: `Bearer ${authToken}` },
-          }),
-          fetch('/api/account/addresses', {
-            headers: { Authorization: `Bearer ${authToken}` },
-          }),
-        ]);
-        if (ordRes.ok) {
-          const ordJson = await ordRes.json();
-          for (const ord of (ordJson.orders || []) as Order[]) {
-            mergedByOrderKey.set(ord.orderNumber || ord.id, ord);
-          }
-        }
-        if (addrRes.ok) {
-          const addrJson = await addrRes.json();
-          setAddresses(addrJson.addresses || []);
-        }
+      if (addrRes.ok) {
+        const addrJson = await addrRes.json();
+        setAddresses((addrJson.addresses || []) as Address[]);
       }
-
-      const sortedOrders = Array.from(mergedByOrderKey.values()).sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      );
-      setOrders(sortedOrders);
     } catch (err) {
       console.error('Failed loading account data:', err);
     } finally {
       setLoading(false);
     }
-  }, [authProvider, authToken, user]);
+  }, [authToken, user]);
 
   useEffect(() => {
     if (!user) {
@@ -182,33 +156,17 @@ export function AccountPage() {
 
   const handleAddAddress = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (authProvider === 'local' && authToken) {
-      const res = await fetch('/api/account/addresses', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({
-          label,
-          fullName,
-          phone,
-          line1,
-          city,
-          state: stateRegion,
-          postalCode,
-          country: FIXED_CHECKOUT_COUNTRY,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        toast(data.error || 'Could not save address.', 'error');
-        return;
-      }
-      setAddresses(data.addresses);
-    } else if (authProvider === 'firebase') {
-      const addr: Address = {
-        id: `addr-${Date.now()}`,
+    if (!authToken) {
+      toast('Please sign in again to save addresses.', 'error');
+      return;
+    }
+    const res = await fetch('/api/account/addresses', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({
         label,
         fullName,
         phone,
@@ -217,12 +175,14 @@ export function AccountPage() {
         state: stateRegion,
         postalCode,
         country: FIXED_CHECKOUT_COUNTRY,
-        isDefault: addresses.length === 0,
-        createdAt: new Date().toISOString(),
-      };
-      await saveAddressToFirestore(user.uid, addr);
-      setAddresses((prev) => [...prev, addr]);
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast(data.error || 'Could not save address.', 'error');
+      return;
     }
+    setAddresses(data.addresses);
     setLine1('');
     setCity('');
     setStateRegion('');
@@ -231,19 +191,16 @@ export function AccountPage() {
   };
 
   const handleDeleteAddress = async (id: string) => {
-    if (authProvider === 'local' && authToken) {
-      const res = await fetch(`/api/account/addresses/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setAddresses(data.addresses);
-      }
-    } else {
-      setAddresses((prev) => prev.filter((a) => a.id !== id));
+    if (!authToken) return;
+    const res = await fetch(`/api/account/addresses/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setAddresses(data.addresses);
+      toast('Address removed.');
     }
-    toast('Address removed.');
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -253,7 +210,12 @@ export function AccountPage() {
       toast('Display name must be at least 2 characters.', 'error');
       return;
     }
-    if (authProvider === 'local' && authToken) {
+    if (!authToken) {
+      toast('Please sign in again.', 'error');
+      return;
+    }
+    try {
+      await updateFirebaseDisplayName(trimmed);
       const res = await fetch('/api/account/profile', {
         method: 'PUT',
         headers: {
@@ -267,39 +229,10 @@ export function AccountPage() {
         toast(data.error || 'Could not update profile.', 'error');
         return;
       }
-      updateLocalUser(data.user);
+      updateLocalUser({ ...data.user, emailVerified: user.emailVerified });
       toast('Customer profile updated.');
-    } else if (authProvider === 'firebase' && user) {
-      try {
-        await updateFirebaseUserDisplayName(user.uid, trimmed);
-        if (authToken) {
-          await fetch('/api/account/profile', {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${authToken}`,
-            },
-            body: JSON.stringify({ displayName: trimmed, phone: profilePhone }),
-          });
-        }
-        updateLocalUser({
-          ...user,
-          displayName: trimmed,
-          phone: profilePhone.trim() || undefined,
-          updatedAt: new Date().toISOString(),
-        });
-        toast('Customer profile updated.');
-      } catch {
-        toast('Could not update profile.', 'error');
-      }
-    } else if (user) {
-      updateLocalUser({
-        ...user,
-        displayName: trimmed,
-        phone: profilePhone.trim() || undefined,
-        updatedAt: new Date().toISOString(),
-      });
-      toast('Customer profile updated.');
+    } catch {
+      toast('Could not update profile.', 'error');
     }
   };
 
@@ -739,9 +672,20 @@ export function AccountPage() {
                 />
               </div>
               <div>
-                <label htmlFor="prof-email" className="block text-xs font-medium text-gray-700 mb-1">
-                  Email Address
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="prof-email" className="block text-xs font-medium text-gray-700">
+                    Email Address
+                  </label>
+                  {user.emailVerified === false && (
+                    <button
+                      type="button"
+                      onClick={() => void resendEmailVerification().catch((e) => toast(e.message, 'error'))}
+                      className="text-[11px] font-medium text-[#4F46E5] hover:underline"
+                    >
+                      Resend verification email
+                    </button>
+                  )}
+                </div>
                 <input
                   id="prof-email"
                   type="email"

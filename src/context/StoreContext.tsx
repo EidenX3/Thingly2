@@ -4,26 +4,26 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onIdTokenChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
+  getFirebaseErrorMessage,
   logOutFirebase,
+  registerWithEmailPassword,
+  resendVerificationEmail,
+  sendPasswordReset,
+  signInWithEmail,
   signInWithGoogle,
-  syncFirebaseUserProfile,
 } from '../lib/firebase.ts';
 import {
   normalizeStoreSettings,
   pushRecentlyViewedProduct,
 } from '../lib/catalog-utils.ts';
-import {
-  INITIAL_STORE_SETTINGS,
-  SEED_CATEGORIES,
-  SEED_PRODUCTS,
-  SEED_REVIEWS,
-} from '../lib/seed-data.ts';
+import { INITIAL_STORE_SETTINGS } from '../lib/seed-data.ts';
 import type {
   CartItem,
   Category,
@@ -87,7 +87,7 @@ interface StoreContextValue {
 
   user: UserProfile | null;
   authToken: string | null;
-  authProvider: 'local' | 'firebase' | null;
+  authReady: boolean;
   loginWithEmail: (email: string, password: string) => Promise<UserProfile>;
   registerWithEmail: (
     email: string,
@@ -96,6 +96,8 @@ interface StoreContextValue {
     phone?: string,
   ) => Promise<UserProfile>;
   loginWithGoogle: () => Promise<UserProfile>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  resendEmailVerification: () => Promise<void>;
   logout: () => Promise<void>;
   updateLocalUser: (user: UserProfile) => void;
 
@@ -122,9 +124,9 @@ const RECENTLY_VIEWED_STORAGE_KEY = 'thingly_recently_viewed_v1';
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
-  const [categories, setCategories] = useState<Category[]>(SEED_CATEGORIES);
-  const [products, setProducts] = useState<Product[]>(SEED_PRODUCTS);
-  const [reviews, setReviews] = useState<Review[]>(SEED_REVIEWS);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
   const [settings, setSettings] = useState<StoreSettings>(INITIAL_STORE_SETTINGS);
   const [loadingStorefront, setLoadingStorefront] = useState(true);
   const [storefrontError, setStorefrontError] = useState<string | null>(null);
@@ -167,18 +169,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
-  const [authProvider, setAuthProvider] = useState<'local' | 'firebase' | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [adminOverview, setAdminOverview] = useState<AdminOverviewData | null>(null);
   const [loadingAdmin, setLoadingAdmin] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const syncingUidRef = useRef<string | null>(null);
 
   const toast = useCallback((text: string, tone: 'success' | 'error' | 'info' = 'success') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3400);
+    }, 3600);
   }, []);
 
   const navigate = useCallback((to: string) => {
@@ -200,19 +203,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setStorefrontError(null);
     try {
       const res = await fetch('/api/storefront');
-      if (!res.ok) throw new Error('Unable to load storefront catalog.');
-      const data = (await res.json()) as {
-        categories: Category[];
-        products: Product[];
-        reviews: Review[];
-        settings: StoreSettings;
+      const data = (await res.json().catch(() => ({}))) as {
+        categories?: Category[];
+        products?: Product[];
+        reviews?: Review[];
+        settings?: StoreSettings;
+        error?: string;
       };
-      setCategories(data.categories);
-      setProducts(data.products);
-      setReviews(data.reviews);
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to load storefront catalog from database.');
+      }
+      setCategories(data.categories ?? []);
+      setProducts(data.products ?? []);
+      setReviews(data.reviews ?? []);
       setSettings(normalizeStoreSettings(data.settings, INITIAL_STORE_SETTINGS));
     } catch (err) {
-      setStorefrontError(err instanceof Error ? err.message : 'Storefront connection error.');
+      setStorefrontError(
+        err instanceof Error ? err.message : 'Unable to load storefront catalog from MySQL.',
+      );
     } finally {
       setLoadingStorefront(false);
     }
@@ -222,48 +230,69 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void refreshStorefront();
   }, [refreshStorefront]);
 
-  const exchangeFirebaseToken = useCallback(async (idToken: string): Promise<string | null> => {
-    try {
+  const syncFirebaseUserWithBackend = useCallback(
+    async (
+      fbUser: FirebaseUser,
+      overrides?: { displayName?: string; phone?: string; forceRefresh?: boolean },
+    ): Promise<UserProfile> => {
+      const idToken = await fbUser.getIdToken(Boolean(overrides?.forceRefresh));
       const res = await fetch('/api/auth/firebase', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          idToken,
+          displayName: overrides?.displayName || fbUser.displayName || undefined,
+          phone: overrides?.phone || undefined,
+        }),
       });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { token?: string; user?: UserProfile };
-      if (data.token) {
-        setAuthToken(data.token);
-        return data.token;
+      const data = (await res.json().catch(() => ({}))) as {
+        user?: UserProfile;
+        error?: string;
+      };
+      if (!res.ok || !data.user) {
+        throw new Error(data.error || 'Could not verify your account with the server.');
       }
-      return null;
-    } catch {
-      return null;
-    }
-  }, []);
+      const syncedUser: UserProfile = {
+        ...data.user,
+        emailVerified: fbUser.emailVerified,
+      };
+      setAuthToken(idToken);
+      setUser(syncedUser);
+      return syncedUser;
+    },
+    [],
+  );
 
-  // Listen for Firebase Auth state (Google Sign-In)
+  // Firebase Authentication is the sole identity provider; MySQL stores authoritative role & profile
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser && fbUser.email) {
-        try {
-          const [profile, idToken] = await Promise.all([
-            syncFirebaseUserProfile(
-              fbUser.uid,
-              fbUser.email,
-              fbUser.displayName || fbUser.email.split('@')[0],
-            ),
-            fbUser.getIdToken(),
-          ]);
-          await exchangeFirebaseToken(idToken);
-          setUser(profile);
-          setAuthProvider('firebase');
-        } catch (err) {
-          console.error('Firebase profile sync failed:', err);
+    const unsub = onIdTokenChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        syncingUidRef.current = null;
+        setUser(null);
+        setAuthToken(null);
+        setAdminOverview(null);
+        setAuthReady(true);
+        return;
+      }
+
+      try {
+        const freshToken = await fbUser.getIdToken();
+        setAuthToken(freshToken);
+        if (syncingUidRef.current !== fbUser.uid) {
+          syncingUidRef.current = fbUser.uid;
+          await syncFirebaseUserWithBackend(fbUser);
         }
+      } catch (err) {
+        console.error('Auth sync error:', err);
+      } finally {
+        setAuthReady(true);
       }
     });
     return unsub;
-  }, [exchangeFirebaseToken]);
+  }, [syncFirebaseUserWithBackend]);
 
   const refreshAdminOverview = useCallback(async () => {
     if (!user || user.role !== 'ADMIN') return;
@@ -271,12 +300,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setAdminError(null);
     try {
       let token = authToken;
-      if (!token && auth.currentUser) {
-        const idToken = await auth.currentUser.getIdToken(true);
-        token = await exchangeFirebaseToken(idToken);
+      if (auth.currentUser) {
+        token = await auth.currentUser.getIdToken();
+        setAuthToken(token);
       }
       if (!token) {
-        setAdminError('Admin session token is unavailable. Please sign in again.');
+        setAdminError('Admin authentication token is unavailable. Please sign in again.');
         return;
       }
 
@@ -285,13 +314,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
 
       if (res.status === 401 && auth.currentUser) {
-        const refreshedIdToken = await auth.currentUser.getIdToken(true);
-        const refreshedToken = await exchangeFirebaseToken(refreshedIdToken);
-        if (refreshedToken) {
-          res = await fetch('/api/admin/overview', {
-            headers: { Authorization: `Bearer ${refreshedToken}` },
-          });
-        }
+        const refreshed = await auth.currentUser.getIdToken(true);
+        setAuthToken(refreshed);
+        res = await fetch('/api/admin/overview', {
+          headers: { Authorization: `Bearer ${refreshed}` },
+        });
       }
 
       if (!res.ok) {
@@ -309,7 +336,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } finally {
       setLoadingAdmin(false);
     }
-  }, [authToken, exchangeFirebaseToken, refreshStorefront, toast, user]);
+  }, [authToken, refreshStorefront, toast, user]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -371,7 +398,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           next[existingIdx] = { ...next[existingIdx], quantity: updatedQty };
           return next;
         }
-        return [...prev, { productId, variantId: targetVariantId, quantity: Math.min(maxStock, quantity) }];
+        return [
+          ...prev,
+          { productId, variantId: targetVariantId, quantity: Math.min(maxStock, quantity) },
+        ];
       });
 
       toast(`Added ${product.title} to your bag.`);
@@ -392,7 +422,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       setCart((prev) => {
         if (qty <= 0 || maxStock <= 0) {
-          return prev.filter((item) => !(item.productId === productId && item.variantId === variantId));
+          return prev.filter(
+            (item) => !(item.productId === productId && item.variantId === variantId),
+          );
         }
         const cappedQty = Math.min(maxStock, qty);
         return prev.map((item) =>
@@ -418,21 +450,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const loginWithEmail = useCallback(
     async (email: string, password: string): Promise<UserProfile> => {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Sign in failed.');
-      setUser(data.user);
-      setAuthToken(data.token);
-      setAuthProvider('local');
-      setAuthModalOpen(false);
-      toast(`Welcome back, ${data.user.displayName}.`);
-      return data.user;
+      try {
+        const cred = await signInWithEmail(email, password);
+        const profile = await syncFirebaseUserWithBackend(cred.user, { forceRefresh: true });
+        syncingUidRef.current = cred.user.uid;
+        setAuthModalOpen(false);
+        toast(`Welcome back, ${profile.displayName}.`);
+        return profile;
+      } catch (err) {
+        throw new Error(getFirebaseErrorMessage(err, 'Sign in failed.'));
+      }
     },
-    [toast],
+    [syncFirebaseUserWithBackend, toast],
   );
 
   const registerWithEmail = useCallback(
@@ -442,54 +471,73 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       displayName: string,
       phone?: string,
     ): Promise<UserProfile> => {
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, displayName, phone }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Registration failed.');
-      setUser(data.user);
-      setAuthToken(data.token);
-      setAuthProvider('local');
+      try {
+        const cred = await registerWithEmailPassword(email, password, displayName);
+        const profile = await syncFirebaseUserWithBackend(cred.user, {
+          displayName: displayName.trim(),
+          phone: phone?.trim(),
+          forceRefresh: true,
+        });
+        syncingUidRef.current = cred.user.uid;
+        setAuthModalOpen(false);
+        toast(`Account created for ${profile.displayName}. Check your inbox to verify your email.`);
+        return profile;
+      } catch (err) {
+        throw new Error(getFirebaseErrorMessage(err, 'Account registration failed.'));
+      }
+    },
+    [syncFirebaseUserWithBackend, toast],
+  );
+
+  const loginWithGoogle = useCallback(async (): Promise<UserProfile> => {
+    try {
+      const result = await signInWithGoogle();
+      if (!result.user.email) {
+        throw new Error('Google account email is unavailable.');
+      }
+      const profile = await syncFirebaseUserWithBackend(result.user, { forceRefresh: true });
+      syncingUidRef.current = result.user.uid;
       setAuthModalOpen(false);
-      toast(`Account created for ${data.user.displayName}.`);
-      return data.user;
+      toast(`Signed in as ${profile.displayName}.`);
+      return profile;
+    } catch (err) {
+      throw new Error(getFirebaseErrorMessage(err, 'Google sign-in failed.'));
+    }
+  }, [syncFirebaseUserWithBackend, toast]);
+
+  const requestPasswordReset = useCallback(
+    async (email: string): Promise<void> => {
+      try {
+        await sendPasswordReset(email);
+        toast(`Password reset link sent to ${email.trim()}.`);
+      } catch (err) {
+        throw new Error(getFirebaseErrorMessage(err, 'Could not send password reset email.'));
+      }
     },
     [toast],
   );
 
-  const loginWithGoogle = useCallback(async (): Promise<UserProfile> => {
-    const result = await signInWithGoogle();
-    const fbUser = result.user;
-    if (!fbUser.email) throw new Error('Google account email is unavailable.');
-    const [profile, idToken] = await Promise.all([
-      syncFirebaseUserProfile(
-        fbUser.uid,
-        fbUser.email,
-        fbUser.displayName || fbUser.email.split('@')[0],
-      ),
-      fbUser.getIdToken(),
-    ]);
-    await exchangeFirebaseToken(idToken);
-    setUser(profile);
-    setAuthProvider('firebase');
-    setAuthModalOpen(false);
-    toast(`Signed in as ${profile.displayName}.`);
-    return profile;
-  }, [exchangeFirebaseToken, toast]);
+  const resendEmailVerification = useCallback(async (): Promise<void> => {
+    if (!auth.currentUser) {
+      throw new Error('Sign in first to resend your verification email.');
+    }
+    try {
+      await resendVerificationEmail(auth.currentUser);
+      toast(`Verification link sent to ${auth.currentUser.email}.`);
+    } catch (err) {
+      throw new Error(getFirebaseErrorMessage(err, 'Could not resend verification email.'));
+    }
+  }, [toast]);
 
   const logout = useCallback(async () => {
-    if (authProvider === 'firebase') {
-      await logOutFirebase();
-    }
+    await logOutFirebase();
+    syncingUidRef.current = null;
     setUser(null);
     setAuthToken(null);
-    setAuthProvider(null);
     setAdminOverview(null);
     setAdminError(null);
     toast('Signed out.');
-  }, [authProvider, toast]);
+  }, [toast]);
 
   const cartCount = useMemo(
     () => cart.reduce((sum, item) => sum + item.quantity, 0),
@@ -525,10 +573,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setAuthModalOpen,
     user,
     authToken,
-    authProvider,
+    authReady,
     loginWithEmail,
     registerWithEmail,
     loginWithGoogle,
+    requestPasswordReset,
+    resendEmailVerification,
     logout,
     updateLocalUser: setUser,
     lastOrder,
@@ -546,7 +596,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return (
     <StoreContext.Provider value={value}>
       {children}
-      {/* Accessible Toast Region */}
       <div
         className="fixed bottom-20 md:bottom-6 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm"
         aria-live="polite"

@@ -12,7 +12,6 @@ import {
   normalizePhoneNumber,
   validateCheckoutInput,
 } from '../lib/catalog-utils.ts';
-import { saveOrderToFirestore } from '../lib/firebase.ts';
 import type { CheckoutPayload, PaymentMethod } from '../lib/types.ts';
 
 export function CheckoutPage() {
@@ -23,7 +22,6 @@ export function CheckoutPage() {
     appliedCoupon,
     user,
     authToken,
-    authProvider,
     loginWithEmail,
     registerWithEmail,
     clearCart,
@@ -46,6 +44,11 @@ export function CheckoutPage() {
   const [bkashTransactionId, setBkashTransactionId] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
 
   // Registration check & inline auth state (preserves all cart items and checkout fields)
   const [regCheck, setRegCheck] = useState<{
@@ -198,6 +201,7 @@ export function CheckoutPage() {
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     const payload: CheckoutPayload = {
+      idempotencyKey,
       customerEmail,
       customerName,
       shippingAddress: {
@@ -242,14 +246,11 @@ export function CheckoutPage() {
         return;
       }
 
-      if (authProvider === 'firebase' && user) {
-        try {
-          await saveOrderToFirestore({ ...data.order, userId: user.uid });
-        } catch {
-          // Order already recorded on backend
-        }
-      }
-
+      setIdempotencyKey(
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      );
       setLastOrder(data.order);
       clearCart();
       await refreshStorefront();

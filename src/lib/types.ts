@@ -2,10 +2,15 @@ export type UserRole = 'CUSTOMER' | 'ADMIN';
 
 export interface UserProfile {
   uid: string;
+  firebaseUid?: string;
   email: string;
   displayName: string;
   phone?: string;
+  photoURL?: string;
   role: UserRole;
+  accountStatus?: 'ACTIVE' | 'SUSPENDED' | 'DISABLED';
+  emailVerified?: boolean;
+  permissions?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -111,7 +116,14 @@ export interface OrderItem {
 
 export type FulfillmentStatus = 'PENDING' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';
 export type PaymentMethod = 'ONLINE' | 'COD';
-export type PaymentStatus = 'PAID' | 'PENDING' | 'REFUNDED' | 'PARTIAL_REFUND';
+export type PaymentStatus =
+  | 'PAID'
+  | 'PENDING'
+  | 'PENDING_VERIFICATION'
+  | 'UNPAID'
+  | 'REJECTED'
+  | 'REFUNDED'
+  | 'PARTIAL_REFUND';
 export type ShippingMethod = 'STANDARD' | 'EXPRESS';
 
 export interface OrderShippingAddress {
@@ -138,6 +150,9 @@ export interface Order {
   fulfillmentStatus: FulfillmentStatus;
   bkashNumber?: string;
   bkashTransactionId?: string;
+  paymentVerifiedAt?: string;
+  paymentVerifiedBy?: string;
+  paymentNotes?: string;
   trackingCarrier?: string;
   trackingNumber?: string;
   couponCode?: string;
@@ -158,6 +173,7 @@ export interface Coupon {
   type: 'PERCENT' | 'FIXED';
   value: number;
   minOrderValue: number;
+  maximumDiscount?: number;
   usageLimit: number;
   usedCount: number;
   expiresAt?: string;
@@ -273,6 +289,7 @@ export interface ProductFilterState {
 }
 
 export interface CheckoutPayload {
+  idempotencyKey?: string;
   customerEmail: string;
   customerName: string;
   shippingAddress: OrderShippingAddress;

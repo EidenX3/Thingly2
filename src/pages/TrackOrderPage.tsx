@@ -130,7 +130,8 @@ export function TrackOrderPage() {
           {orders.map((order) => {
             const currentIdx = Math.max(0, TIMELINE_STEPS.indexOf(order.fulfillmentStatus));
             const isOnlinePending =
-              order.paymentMethod === 'ONLINE' && order.paymentStatus === 'PENDING';
+              order.paymentMethod === 'ONLINE' &&
+              (order.paymentStatus === 'PENDING' || order.paymentStatus === 'PENDING_VERIFICATION');
             return (
               <article
                 key={order.id}

@@ -20,14 +20,12 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
       : null;
 
   useEffect(() => {
-    const emailParam = matchedLastOrder?.customerEmail;
-    if (!authToken && !emailParam) return;
+    if (!authToken) return;
     let cancelled = false;
     const params = new URLSearchParams({ orderNumber });
-    if (emailParam) params.set('email', emailParam);
-    const headers: HeadersInit = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-    fetch(`/api/orders/lookup?${params.toString()}`, { headers })
+    fetch(`/api/orders/lookup?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data?.order) {
@@ -38,7 +36,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
     return () => {
       cancelled = true;
     };
-  }, [authToken, matchedLastOrder?.customerEmail, orderNumber]);
+  }, [authToken, orderNumber]);
 
   const order = lookedUpOrder ?? matchedLastOrder;
 
@@ -96,7 +94,8 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           </div>
         </div>
 
-        {order.paymentMethod === 'ONLINE' && order.paymentStatus === 'PENDING' && (
+        {order.paymentMethod === 'ONLINE' &&
+          (order.paymentStatus === 'PENDING' || order.paymentStatus === 'PENDING_VERIFICATION') && (
           <div
             role="status"
             className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-3"

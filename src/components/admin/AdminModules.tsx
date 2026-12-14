@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { Check, EyeOff, ImagePlus, Plus, Trash2, X } from 'lucide-react';
 import { formatCurrency, getReviewMediaItems, slugify } from '../../lib/catalog-utils.ts';
 import { readReviewMediaFiles } from '../../lib/image-upload.ts';
-import { updateOrderInFirestore } from '../../lib/firebase.ts';
 import { AdminSectionCms } from './AdminSectionCms.tsx';
 import type {
   Category,
@@ -254,11 +253,35 @@ export function AdminOrders({
       toast(data.error || 'Failed to update order.', 'error');
       return;
     }
-    void updateOrderInFirestore(data.order);
     onSelectOrder(data.order);
     setRefundAmount('');
     await onChanged();
     toast(`Order ${data.order.orderNumber} updated.`);
+  };
+
+  const handlePaymentDecision = async (decision: 'PAID' | 'REJECTED') => {
+    if (!selectedOrder) return;
+    const res = await fetch(`/api/admin/payments/${selectedOrder.id}/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ decision }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast(data.error || 'Failed to update payment verification.', 'error');
+      return;
+    }
+    onSelectOrder(data.order);
+    setPaymentStatus(data.order.paymentStatus);
+    await onChanged();
+    toast(
+      decision === 'PAID'
+        ? `Payment verified for ${data.order.orderNumber}.`
+        : `Payment marked rejected for ${data.order.orderNumber}.`,
+    );
   };
 
   const filtered = orders.filter((o) => {
@@ -390,9 +413,35 @@ export function AdminOrders({
                 {selectedOrder.shippingAddress.postalCode}, {selectedOrder.shippingAddress.country}
               </p>
               {selectedOrder.paymentMethod === 'ONLINE' && (
-                <div className="mt-2 p-2.5 rounded-lg bg-pink-50 border border-pink-200 text-xs text-pink-950 font-mono-num">
-                  <div>bKash Sender: {selectedOrder.bkashNumber || '—'}</div>
-                  <div>TrxID: {selectedOrder.bkashTransactionId || '—'}</div>
+                <div className="mt-2 p-3 rounded-lg bg-pink-50 border border-pink-200 text-xs text-pink-950 space-y-2">
+                  <div className="font-mono-num">
+                    <div>bKash Sender: {selectedOrder.bkashNumber || '—'}</div>
+                    <div>TrxID: {selectedOrder.bkashTransactionId || '—'}</div>
+                    {selectedOrder.paymentVerifiedAt && (
+                      <div className="text-[11px] text-emerald-800 mt-1">
+                        Verified at {new Date(selectedOrder.paymentVerifiedAt).toLocaleString()}
+                      </div>
+                    )}
+                  </div>
+                  {(selectedOrder.paymentStatus === 'PENDING_VERIFICATION' ||
+                    selectedOrder.paymentStatus === 'PENDING') && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void handlePaymentDecision('PAID')}
+                        className="px-2.5 py-1.5 rounded-md bg-emerald-600 text-white font-semibold hover:bg-emerald-700"
+                      >
+                        Verify Payment (Mark Paid)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePaymentDecision('REJECTED')}
+                        className="px-2.5 py-1.5 rounded-md border border-red-300 bg-white text-red-700 font-semibold hover:bg-red-50"
+                      >
+                        Reject Payment
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -442,8 +491,11 @@ export function AdminOrders({
                     onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
                     className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
                   >
+                    <option value="PENDING_VERIFICATION">PENDING_VERIFICATION</option>
+                    <option value="UNPAID">UNPAID</option>
                     <option value="PENDING">PENDING</option>
                     <option value="PAID">PAID</option>
+                    <option value="REJECTED">REJECTED</option>
                     <option value="PARTIAL_REFUND">PARTIAL_REFUND</option>
                     <option value="REFUNDED">REFUNDED</option>
                   </select>

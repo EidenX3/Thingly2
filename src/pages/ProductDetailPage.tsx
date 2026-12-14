@@ -23,7 +23,6 @@ import {
   resolveVariantImageIndex,
 } from '../lib/catalog-utils.ts';
 import { readReviewMediaFiles } from '../lib/image-upload.ts';
-import { loadUserOrdersFromFirestore } from '../lib/firebase.ts';
 import type { Order, ProductVariant, ReviewMediaItem } from '../lib/types.ts';
 
 interface ProductDetailPageProps {
@@ -40,7 +39,6 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
     addToCart,
     user,
     authToken,
-    authProvider,
     setAuthModalOpen,
     refreshStorefront,
     recordProductView,
@@ -76,49 +74,32 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
 
   useEffect(() => {
     let active = true;
-    if (!user) {
+    if (!user || !authToken) {
       setUserOrders([]);
       setCheckingPurchase(false);
       return;
     }
     const fetchOrders = async () => {
       setCheckingPurchase(true);
-      const merged = new Map<string, Order>();
-      if (authProvider === 'firebase') {
-        try {
-          const fbOrders = await loadUserOrdersFromFirestore(user.uid);
-          for (const ord of fbOrders) {
-            merged.set(ord.orderNumber || ord.id, ord);
-          }
-        } catch {
-          // Non-fatal fallback to backend API
+      try {
+        const res = await fetch('/api/account/orders', {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (res.ok && active) {
+          const data = await res.json();
+          setUserOrders((data.orders || []) as Order[]);
         }
-      }
-      if (authToken) {
-        try {
-          const res = await fetch('/api/account/orders', {
-            headers: { Authorization: `Bearer ${authToken}` },
-          });
-          if (res.ok) {
-            const data = await res.json();
-            for (const ord of (data.orders || []) as Order[]) {
-              merged.set(ord.orderNumber || ord.id, ord);
-            }
-          }
-        } catch {
-          // Non-fatal
-        }
-      }
-      if (active) {
-        setUserOrders(Array.from(merged.values()));
-        setCheckingPurchase(false);
+      } catch {
+        // Non-fatal
+      } finally {
+        if (active) setCheckingPurchase(false);
       }
     };
     void fetchOrders();
     return () => {
       active = false;
     };
-  }, [authProvider, authToken, user]);
+  }, [authToken, user]);
 
   useEffect(() => {
     if (product) {

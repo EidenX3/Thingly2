@@ -409,33 +409,15 @@ export function AdminProducts({
       return;
     }
 
-    if (img.startsWith('/uploads/products/')) {
-      if (!authToken) {
-        toast('Admin session required to rename uploaded files.', 'error');
-        return;
-      }
+    if (authToken && editing) {
       setRenamingBusy(true);
       try {
-        const res = await renameUploadedProductMedia(img, trimmed, authToken);
-        setImages((prev) => prev.map((item) => (item === res.oldUrl ? res.newUrl : item)));
-        setImageNames((prev) => {
-          const next = { ...prev };
-          delete next[res.oldUrl];
-          return next;
-        });
-        setVariants((prev) =>
-          prev.map((v) => (v.imageUrl === res.oldUrl ? { ...v, imageUrl: res.newUrl } : v)),
-        );
-        setRenamingIdx(null);
-        setRenameDraft('');
-        void onChanged();
-        toast(`Renamed image file to ${res.fileName}`);
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Could not rename image file.', 'error');
+        await renameUploadedProductMedia(img, trimmed, authToken);
+      } catch {
+        // Still update local product form state so Save applies imageNames cleanly
       } finally {
         setRenamingBusy(false);
       }
-      return;
     }
 
     setImageNames((prev) => ({ ...prev, [img]: trimmed }));
