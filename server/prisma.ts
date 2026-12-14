@@ -20,6 +20,17 @@ export function isDatabaseConfigured(): boolean {
   return Boolean(url && url.startsWith('mysql://'));
 }
 
+function getHostingerDatabaseUrl(): string {
+  const configured = process.env.DATABASE_URL!.trim();
+  const databaseUrl = new URL(configured);
+  // Hostinger's Node.js database setup returns `localhost`; its MySQL guidance
+  // recommends TCP over IPv4 because localhost may resolve to ::1.
+  if (databaseUrl.hostname === 'localhost') {
+    databaseUrl.hostname = '127.0.0.1';
+  }
+  return databaseUrl.toString();
+}
+
 export function getPrisma(): PrismaClient {
   if (!isDatabaseConfigured()) {
     throw new DatabaseUnavailableError(
@@ -28,6 +39,7 @@ export function getPrisma(): PrismaClient {
   }
   if (!globalForPrisma.__thinglyPrisma) {
     globalForPrisma.__thinglyPrisma = new PrismaClient({
+      datasourceUrl: getHostingerDatabaseUrl(),
       log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
     });
   }

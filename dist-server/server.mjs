@@ -567,6 +567,14 @@ function isDatabaseConfigured() {
   const url = process.env.DATABASE_URL?.trim();
   return Boolean(url && url.startsWith("mysql://"));
 }
+function getHostingerDatabaseUrl() {
+  const configured = process.env.DATABASE_URL.trim();
+  const databaseUrl = new URL(configured);
+  if (databaseUrl.hostname === "localhost") {
+    databaseUrl.hostname = "127.0.0.1";
+  }
+  return databaseUrl.toString();
+}
 function getPrisma() {
   if (!isDatabaseConfigured()) {
     throw new DatabaseUnavailableError(
@@ -575,6 +583,7 @@ function getPrisma() {
   }
   if (!globalForPrisma.__thinglyPrisma) {
     globalForPrisma.__thinglyPrisma = new PrismaClient({
+      datasourceUrl: getHostingerDatabaseUrl(),
       log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"]
     });
   }
