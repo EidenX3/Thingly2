@@ -374,7 +374,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.ok(profitReport.monthly.some((month) => month.expenses >= 75));
       await cartTest.test('BI endpoint contracts and permissions over HTTP', async (httpTest) => {
         const originalUrl = process.env.DATABASE_URL;
-        const { createApp } = await import('../../server.ts');
+        const { createApp } = await import('../../server-app.ts');
         const { getPrisma } = await import('../../server/prisma.ts');
         process.env.DATABASE_URL = testDatabaseUrl;
         const firebase = initializeApp({ projectId: 'thingly-integration-test' }, 'thingly-admin');
