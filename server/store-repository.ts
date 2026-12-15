@@ -195,7 +195,10 @@ export class StoreRepository {
     sessionHash: string;
     userId?: string;
     eventKey: string;
-    type: 'PRODUCT_VIEWED' | 'CART_VIEWED' | 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED' | 'SHIPPING_INFO_ADDED' | 'PAYMENT_METHOD_SELECTED';
+    searchTerm?: string;
+    resultCount?: number;
+    traffic?: { source?: string; medium?: string; campaign?: string; device?: string };
+    type: 'SEARCH_PERFORMED' | 'SEARCH_PRODUCT_OPENED' | 'WISHLIST_ADDED' | 'PRODUCT_VIEWED' | 'CART_VIEWED' | 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED' | 'SHIPPING_INFO_ADDED' | 'PAYMENT_METHOD_SELECTED';
     productId?: string;
     variantId?: string;
     quantity?: number;
@@ -282,7 +285,13 @@ export class StoreRepository {
           await tx.cartLine.updateMany({ where: { cartId: cart.id, lineKey }, data: { isActive: false, quantity: 0 } });
         }
 
-        await tx.shoppingCart.update({ where: { id: cart.id }, data });
+        const discovery = ['SEARCH_PERFORMED', 'SEARCH_PRODUCT_OPENED', 'WISHLIST_ADDED', 'PRODUCT_VIEWED'].includes(input.type);
+        const firstCampaign = !cart.trafficSource && !cart.trafficMedium && !cart.trafficCampaign;
+        await tx.shoppingCart.update({ where: { id: cart.id }, data: {
+          ...(!discovery && cart.status !== 'CONVERTED' ? data : {}),
+          ...(firstCampaign ? { trafficSource: input.traffic?.source, trafficMedium: input.traffic?.medium, trafficCampaign: input.traffic?.campaign } : {}),
+          ...(!cart.deviceCategory ? { deviceCategory: input.traffic?.device } : {}),
+        } });
         await tx.cartActivity.create({
           data: {
             cartId: cart.id,
@@ -296,6 +305,8 @@ export class StoreRepository {
             productImage: product ? getVariantImageSource(product, variant) : null,
             unitPrice: product ? roundMoney(variant?.price ?? product.basePrice) : null,
             quantity: input.quantity ?? 0,
+            searchTerm: input.type === 'SEARCH_PERFORMED' ? input.searchTerm?.toLocaleLowerCase() : undefined,
+            resultCount: input.type === 'SEARCH_PERFORMED' ? input.resultCount : undefined,
           },
         });
       });

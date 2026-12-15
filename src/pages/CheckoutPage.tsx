@@ -3,6 +3,7 @@ import type { Item } from 'firebase/analytics';
 import { CheckCircle2, CreditCard, Lock, Smartphone, Truck, UserCheck, UserPlus } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { readMarketingAttribution, trackAnalyticsEvent } from '../lib/analytics.ts';
+import { bangladeshDistricts } from '../lib/bangladesh-districts.ts';
 import { ProductVisual } from '../components/ProductVisual.tsx';
 import {
   BKASH_SEND_MONEY_NUMBER,
@@ -67,6 +68,7 @@ export function CheckoutPage() {
   const [line2, setLine2] = useState('');
   const [city, setCity] = useState('');
   const [stateRegion, setStateRegion] = useState('');
+  const [district, setDistrict] = useState('');
   const [postalCode, setPostalCode] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('ONLINE');
   const [bkashNumber, setBkashNumber] = useState('');
@@ -192,14 +194,10 @@ export function CheckoutPage() {
 
   useEffect(() => {
     if (cart.length === 0 || !route.startsWith('/checkout')) return;
-    void trackCartActivity({ type: 'PAYMENT_METHOD_SELECTED', eventKey: `payment_${idempotencyKey}_${paymentMethod}` });
-  }, [cart.length, route, idempotencyKey, paymentMethod, trackCartActivity]);
-
-  useEffect(() => {
-    if (cart.length === 0 || !route.startsWith('/checkout')) return;
     if (![line1, city, stateRegion, postalCode].every((value) => value.trim().length > 0)) return;
     void trackCartActivity({ type: 'SHIPPING_INFO_ADDED', eventKey: `shipping_${idempotencyKey}` });
-  }, [cart.length, route, idempotencyKey, line1, city, stateRegion, postalCode, trackCartActivity]);
+    void trackCartActivity({ type: 'PAYMENT_METHOD_SELECTED', eventKey: `payment_${idempotencyKey}_${paymentMethod}` });
+  }, [cart.length, route, idempotencyKey, line1, city, stateRegion, postalCode, paymentMethod, trackCartActivity]);
 
   if (cart.length === 0) {
     return (
@@ -282,6 +280,7 @@ export function CheckoutPage() {
         line2: line2 || undefined,
         city,
         state: stateRegion,
+        ...(district ? { district } : {}),
         postalCode,
         country: FIXED_CHECKOUT_COUNTRY,
       },
@@ -493,6 +492,12 @@ export function CheckoutPage() {
                   <p className="text-xs text-red-600 mt-1">{fieldErrors.state}</p>
                 )}
               </div>
+              <label className="grid gap-1 text-xs font-medium text-gray-700">District (optional)
+                <select value={district} onChange={(event) => setDistrict(event.target.value)} className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg">
+                  <option value="">Select district</option>
+                  {Object.entries(bangladeshDistricts).map(([division, districts]) => <optgroup key={division} label={division}>{districts.map((name) => <option key={name}>{name}</option>)}</optgroup>)}
+                </select>
+              </label>
 
               <div>
                 <label htmlFor="chk-zip" className="block text-xs font-medium text-gray-700 mb-1">

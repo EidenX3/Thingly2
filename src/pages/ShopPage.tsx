@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
@@ -19,6 +19,7 @@ export function ShopPage() {
     loadingStorefront,
     storefrontError,
     refreshStorefront,
+    trackCartActivity,
   } = useStore();
 
   const urlParams = new URLSearchParams(route.split('?')[1] || '');
@@ -38,6 +39,18 @@ export function ShopPage() {
   });
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(9);
+  const [wishlistOnly, setWishlistOnly] = useState(false);
+  const [wishlistRevision, setWishlistRevision] = useState(0);
+
+  useEffect(() => {
+    const update = () => setWishlistRevision((value) => value + 1);
+    window.addEventListener('thingly:wishlist-change',update);
+    window.addEventListener('storage',update);
+    return () => {
+      window.removeEventListener('thingly:wishlist-change',update);
+      window.removeEventListener('storage',update);
+    };
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(route.split('?')[1] || '');
@@ -66,12 +79,27 @@ export function ShopPage() {
     navigate(qs ? `/shop?${qs}` : '/shop');
   };
 
-  const filtered = useMemo(
-    () => filterAndSortProducts(products, filters, categories),
-    [categories, filters, products],
-  );
+  const filtered = useMemo(() => {
+    const matches = filterAndSortProducts(products, filters, categories);
+    if (!wishlistOnly) return matches;
+    return matches.filter((product) => {
+      try { return localStorage.getItem('thingly-wishlist:' + product.id) === '1'; } catch { return false; }
+    });
+  }, [categories, filters, products, wishlistOnly, wishlistRevision]);
 
   const visibleProducts = filtered.slice(0, visibleCount);
+  const lastSearch = useRef('');
+  const searchTerm = filters.search.trim().replace(/\s+/g, ' ').slice(0, 100);
+  const searchable = searchTerm.length >= 2 && /^[\p{L}\p{M} \-]+$/u.test(searchTerm);
+  useEffect(() => {
+    if (!searchable || wishlistOnly) { lastSearch.current = ''; return; }
+    if (loadingStorefront || storefrontError || lastSearch.current === searchTerm) return;
+    const timer = window.setTimeout(() => {
+      lastSearch.current = searchTerm;
+      void trackCartActivity({ type: 'SEARCH_PERFORMED', searchTerm, resultCount: filtered.length });
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [searchable, searchTerm, filtered.length, loadingStorefront, storefrontError, trackCartActivity, wishlistOnly]);
 
   const toggleTag = (tag: string) => {
     setFilters((prev) => ({
@@ -273,6 +301,10 @@ export function ShopPage() {
         </div>
       </div>
 
+      <button type="button" aria-pressed={wishlistOnly} className="mt-4 rounded-lg border border-gray-300 px-3 py-2 text-sm" onClick={() => {
+        setWishlistOnly(!wishlistOnly);
+        setVisibleCount(9);
+      }}>{wishlistOnly ? 'Show all objects' : 'Show wishlist'}</button>
       <div className="pt-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
         <aside className="hidden lg:block lg:col-span-3">{FilterPanel}</aside>
 
@@ -313,7 +345,7 @@ export function ShopPage() {
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
                 {visibleProducts.map((product) => (
-                  <ProductCard key={product.id} product={product} />
+                  <ProductCard key={product.id} product={product} onOpen={searchable && !wishlistOnly ? () => void trackCartActivity({ type: 'SEARCH_PRODUCT_OPENED', productId: product.id }) : undefined} />
                 ))}
               </div>
 

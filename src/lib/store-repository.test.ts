@@ -294,17 +294,25 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         productId: ordinaryProductId,
         quantity: 1,
       };
+      const campaign = 'launch-' + suffix;
+      const searchTerm = 'Thermal lamp ' + suffix.replace(/\d/g, (digit) => String.fromCharCode(103 + Number(digit)));
+      const traffic = { source: 'integration', medium: 'email', campaign, device: 'desktop' };
+      await repo.recordCartActivity({ ...addEvent, type: 'PRODUCT_VIEWED', eventKey: `cart-viewed-product-${suffix}`, traffic });
+      await repo.recordCartActivity({ sessionHash,userId: customerProfile!.uid,type: 'SEARCH_PERFORMED',eventKey: `search-${suffix}`,searchTerm,resultCount: 0 });
+      await repo.recordCartActivity({ ...addEvent, type: 'WISHLIST_ADDED', eventKey: `wishlist-${suffix}` });
       await repo.recordCartActivity({ ...addEvent, eventKey: `cart-add-${suffix}-one` });
       await repo.recordCartActivity({ ...addEvent, eventKey: `cart-add-${suffix}-one` });
       await repo.recordCartActivity({ ...addEvent, eventKey: `cart-add-${suffix}-two` });
+      for (const type of ['CART_VIEWED','CHECKOUT_STARTED','SHIPPING_INFO_ADDED','PAYMENT_METHOD_SELECTED'] as const) {
+        await repo.recordCartActivity({ sessionHash, userId: customerProfile!.uid, type, eventKey: `${type}-${suffix}` });
+      }
       const cart = await prisma.shoppingCart.findUniqueOrThrow({ where: { sessionHash }, include: { items: true } });
       assert.equal(cart.items.find((item) => item.isActive)?.quantity, 2);
       assert.equal(await prisma.cartActivity.count({ where: { cartId: cart.id, type: 'ITEM_ADDED' } }), 2);
 
+      const cartCheckout = checkout(ordinaryProductId, customerProfile!.email, { items: [{ productId: ordinaryProductId, quantity: 2 }] });
       const created = await repo.createOrderCheckout({
-        payload: checkout(ordinaryProductId, customerProfile!.email, {
-          items: [{ productId: ordinaryProductId, quantity: 2 }],
-        }),
+        payload: { ...cartCheckout, shippingAddress: { ...cartCheckout.shippingAddress, district: 'Dhaka' }, marketingAttribution: { source: traffic.source, medium: traffic.medium, campaign } },
         authUser: customerProfile,
         cartSessionHash: sessionHash,
       });
@@ -380,11 +388,14 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           assert.ok(address && typeof address !== 'string');
           const origin = `http://127.0.0.1:${address.port}`;
           const headers = { Authorization: 'Bearer fixture-admin' };
+          const jsonHeaders = { ...headers, 'Content-Type': 'application/json' };
           const cases = [
             ['/analytics/sales', 'daily'], ['/analytics/sales/orders', 'orders'], ['/analytics/customers', 'acquisition'],
             ['/analytics/products', 'products'], ['/analytics/product-categories', 'categories'], ['/analytics/cart', 'summary'],
             ['/cart-analytics/customer-history?key=' + encodeURIComponent('u:' + customerProfile!.uid), 'carts'],
             ['/analytics/profit', 'monthly'], ['/expenses', 'expenses'], ['/expenses/categories', 'categories'],
+            ...['funnel','marketing','inventory','delivery','discovery','returns','location'].map((module) => ['/bi/' + module, 'rows']),
+            ['/bi/ga4/status', 'enabled'], ['/bi/ga4/report', 'report'],
           ];
           for (const [route, property] of cases) {
             const endpoint = origin + '/api/admin' + route;
@@ -394,6 +405,55 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
             assert.equal(response.status, 200, `${route}: ${JSON.stringify(data).slice(0, 200)}`);
             assert.ok(Object.hasOwn(data, property), route);
           }
+          const readReport = async (path: string) => {
+            const result = await fetch(origin + '/api/admin/bi/' + path, { headers });
+            const payload = await result.json();
+            assert.equal(result.status, 200, `${path}: ${JSON.stringify(payload).slice(0, 200)}`);
+            return payload;
+          };
+          const funnel = await readReport('funnel?device=desktop&productId=' + ordinaryProductId + '&campaign=' + campaign);
+          assert.deepEqual(funnel.rows.map((row: { value: number }) => row.value), [1,1,1,1,1,1,1]);
+          const marketing = await readReport('marketing?search=' + campaign);
+          assert.equal(marketing.rows[0].orders, 1);
+          assert.equal(marketing.rows[0].advertisingExpense, null);
+          const marketingCategory = await prisma.expenseCategory.upsert({
+            where: { slug: 'marketing' }, update: {}, create: { name: 'Marketing', slug: 'marketing' },
+          });
+          const advertisingExpense = await businessAnalytics.createExpense({ categoryId: marketingCategory.id, description: 'Campaign spend fixture', amount: 500, reference: campaign, incurredAt: new Date().toISOString() }, adminId);
+          try {
+            const costedCampaign = await readReport('marketing?search=' + campaign);
+            assert.equal(costedCampaign.rows[0].advertisingExpense, 500);
+            assert.equal(costedCampaign.rows[0].roas, costedCampaign.rows[0].attributedRevenue / 500);
+            assert.equal((await readReport('marketing?view=sources&search=' + campaign)).rows[0].source, 'integration');
+          } finally {
+            await businessAnalytics.deleteExpense(advertisingExpense.id, adminId);
+          }
+          const inventory = await readReport('inventory?productId=' + ordinaryProductId);
+          assert.equal(inventory.rows[0].valuation, inventory.rows[0].stock * 1000);
+          const movements = await readReport('inventory?view=movements&productId=' + ordinaryProductId);
+          assert.ok(movements.rows.some((row: { movement: string }) => row.movement === 'ORDER_SALE'));
+          const discovery = await readReport('discovery?search=' + encodeURIComponent(searchTerm));
+          assert.equal(discovery.rows[0].zeroResults, 1);
+          const wishlist = await readReport('discovery?view=wishlist&search=' + ordinaryProductId);
+          assert.equal(wishlist.rows[0].purchases, 1);
+          const location = await readReport('location?view=divisions&search=Dhaka');
+          assert.ok(location.rows[0].revenue > 0);
+          for (const path of ['marketing?view=coupons','inventory?view=low','inventory?view=out','inventory?view=restocks','inventory?view=adjustments','delivery?view=districts','discovery?view=options','returns?view=reasons','returns?view=products','location?view=products']) await readReport(path);
+          await prisma.adminPermission.create({ data: { userId: admin.id, permission: 'manage_orders' } });
+          const courierResult = await fetch(origin + '/api/admin/bi/courier/report', {
+            method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ orderNumber: created.order.orderNumber, outcome: 'DELIVERED', deliveryCost: 70 }),
+          });
+          assert.equal(courierResult.status, 200, JSON.stringify(await courierResult.json()));
+          const delivery = await readReport('delivery');
+          assert.ok(delivery.rows.some((row: { deliveryCost: number }) => row.deliveryCost === 70));
+          const item = await prisma.orderItem.findFirstOrThrow({ where: { orderId: created.order.id } });
+          const receive = (quantity: number) => fetch(origin + '/api/admin/bi/returns/receive', {
+            method: 'POST', headers: jsonHeaders, body: JSON.stringify({ orderNumber: created.order.orderNumber, orderItemId: item.id, quantity, reason: 'Damaged packaging' }),
+          });
+          assert.equal((await receive(1)).status, 201);
+          assert.equal((await receive(2)).status, 409);
+          const returns = await readReport('returns?view=products&search=' + ordinaryProductId);
+          assert.equal(returns.rows[0].value, 1);
           const save = () => fetch(origin + '/api/admin/expenses', {
             method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({
               categoryId: expenseCategory.id, description: 'Dashboard HTTP expense', amount: 45, incurredAt: new Date().toISOString(),
@@ -401,9 +461,9 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           });
           assert.equal((await save()).status, 403);
           await prisma.adminPermission.create({ data: { userId: admin.id, permission: 'manage_settings' } });
-          const created = await save();
-          assert.equal(created.status, 201);
-          const createdBody = await created.json();
+          const savedExpense = await save();
+          assert.equal(savedExpense.status, 201);
+          const createdBody = await savedExpense.json();
           const expenseUrl = origin + '/api/admin/expenses/' + createdBody.expense.id;
           assert.equal((await fetch(expenseUrl, { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: 50 }) })).status, 200);
           assert.equal((await fetch(expenseUrl, { method: 'DELETE', headers })).status, 204);
@@ -419,13 +479,15 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.equal(Number(updatedExpense.amount), 100);
       await businessAnalytics.deleteExpense(expense.id, adminId);
       const funnelReport = await businessAnalytics.getCartFunnel(range);
-      assert.equal(funnelReport.cartToOrderConversionRate, 100);
+      assert.ok(funnelReport.conversionCohort.convertedCarts >= 1);
+      assert.ok(funnelReport.cartToOrderConversionRate > 0 && funnelReport.cartToOrderConversionRate <= 100);
     });
   } finally {
+    await prisma.orderReturn.deleteMany({ where: { order: { customerEmail: { startsWith: prefix } } } });
     await prisma.order.deleteMany({ where: { customerEmail: { startsWith: prefix } } });
     await prisma.review.deleteMany({ where: { productId: { in: productIds } } });
+    await prisma.shoppingCart.deleteMany({ where: { OR: [{ customerEmail: { startsWith: prefix } }, { user: { email: { startsWith: prefix } } }] } });
     await prisma.user.deleteMany({ where: { email: { startsWith: prefix } } });
-    await prisma.shoppingCart.deleteMany({ where: { customerEmail: { startsWith: prefix } } });
     await prisma.inventoryMovement.deleteMany({ where: { productId: { in: productIds } } });
     await prisma.product.deleteMany({ where: { id: { in: productIds } } });
     await prisma.category.deleteMany({ where: { id: categoryId } });

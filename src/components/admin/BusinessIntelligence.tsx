@@ -25,7 +25,177 @@ type OrderData = Omit<Result<'getSalesOrders'>, 'orders'> & {
 };
 type Expense = { id: string; categoryId: string; category: { name: string }; amount: string; description: string; reference: string | null; incurredAt: string };
 type Params = Record<string, string | number>;
-const tabs = { overview: 'Overview', sales: 'Sales & Revenue', customers: 'Customer Analytics', products: 'Product Intelligence', cart: 'Cart Analytics', profit: 'Profit & Expenses' };
+const coreTabs = { overview: 'Overview', sales: 'Sales & Revenue', customers: 'Customer Analytics', products: 'Product Intelligence', cart: 'Cart Analytics', profit: 'Profit & Expenses' };
+const advancedViews = {
+  funnel: { label: 'Shopping Funnel', options: {} },
+  marketing: { label: 'Marketing', options: { campaigns: 'Campaigns', sources: 'Campaign sources and media', coupons: 'Coupons' } },
+  inventory: { label: 'Inventory', options: { velocity: 'Sales velocity', stock: 'Current stock', low: 'Low stock', out: 'Out of stock', movements: 'Movement history', restocks: 'Restocks', adjustments: 'Adjustments' } },
+  delivery: { label: 'Delivery & Couriers', options: { carriers: 'Couriers', districts: 'Districts' } },
+  discovery: { label: 'Search & Wishlist', options: { terms: 'Search terms', products: 'Products opened from search', wishlist: 'Wishlist', options: 'Size and color labels' } },
+  returns: { label: 'Returns & Cancellations', options: { trend: 'Daily trend', reasons: 'Recorded reasons', products: 'Returned products' } },
+  location: { label: 'Customer Location', options: { districts: 'Districts', divisions: 'Divisions', products: 'Products by district' } },
+  ga: { label: 'Website & GA4', options: { sources: 'Traffic sources', channels: 'Channels', landing: 'Landing pages', pages: 'Popular pages', devices: 'Devices', geography: 'Countries', campaigns: 'Campaigns' } },
+};
+type AdvancedTab = keyof typeof advancedViews;
+type AdvancedResult = {
+  definition: string; total: number; page: number; pageSize: number;
+  metrics: { label: string; current: number | null; previous: number | null; format: 'count' | 'money' | 'percent' | 'days' }[];
+  rows: Record<string, string | number | null>[];
+};
+type GAStatus = { enabled: boolean; propertyId: string; credentialsConfigured: boolean };
+
+function AdvancedReport({ module, range }: { module: AdvancedTab; range: ReportRange }) {
+  const { user, authToken } = useStore();
+  const [view, setView] = useState(Object.keys(advancedViews[module].options)[0] ?? '');
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [sort, setSort] = useState(module === 'inventory' ? 'highest' : module === 'returns' ? 'name' : 'highest');
+  const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState({ search: '', productId: '', categoryId: '', source: '', campaign: '', device: '' });
+  const [selected, setSelected] = useState<number>();
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const statusReport = useReport<GAStatus>(module === 'ga' ? '/api/admin/bi/ga4/status' : null, revision);
+  const gaReady = Boolean(statusReport.value?.enabled && statusReport.value.propertyId && statusReport.value.credentialsConfigured);
+  const ga = useReport<{ report: AdvancedResult | null }>(module === 'ga' && gaReady ? url('/api/admin/bi/ga4/report', { ...range, view, page }) : null, revision);
+  const report = useReport<AdvancedResult>(module === 'ga' ? null : url('/api/admin/bi/' + module, { ...range, view, page, sort, ...filters }), revision);
+  const categories = useReport<{ categories: { id: string; name: string }[] }>(module === 'inventory' || module === 'funnel' ? '/api/admin/analytics/product-categories' : null);
+  const settings = user?.permissions?.includes('manage_settings');
+  const orders = user?.permissions?.includes('manage_orders');
+
+  async function save(path: string, method: string, payload?: object) {
+    if (!authToken || busy) return;
+    setBusy(true);
+    setError('');
+    setStatus('');
+    try {
+      await request(authToken, '/api/admin/bi/' + path, { method, ...(payload ? { body: JSON.stringify(payload) } : {}) });
+      setStatus(path === 'ga4/test' ? 'Google Analytics Data API connected successfully.' : 'Saved.');
+      setRevision((current) => current + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const showReport = (data: AdvancedResult) => {
+    const fields = [...new Set(data.rows.flatMap(Object.keys))];
+    const label = (key: string) => key === 'label' ? 'Name' : key === 'value' ? ({
+      funnel: 'Carts', marketing: view === 'coupons' ? 'Orders' : 'Observed sessions', inventory: view === 'velocity' ? 'Units sold' : 'Units',
+      delivery: 'Orders', discovery: 'Events', returns: view === 'products' ? 'Units' : 'Records', location: view === 'products' ? 'Units sold' : 'Orders', ga: 'Sessions',
+    }[module]) : key.replace(/[A-Z]/g, (value) => ' ' + value.toLowerCase());
+    const format = (key: string, value: string | number | null) => {
+      if (value == null) return '—';
+      if (typeof value !== 'number') return value;
+      if (/revenue|netSales|valuation|cost|refund|discount|averageOrder/i.test(key) && key !== 'unknownCostUnits') return money(value);
+      if (/rate|conversion/i.test(key)) return value.toFixed(1) + '%';
+      return Number.isInteger(value) ? count(value) : value.toFixed(2);
+    };
+    const row = selected === undefined ? undefined : data.rows[selected];
+    return <div className="space-y-4">
+      <p className={panel + ' text-sm text-gray-600'}>{data.definition}</p>
+      <Grid>{data.metrics.map((item) => <Metric key={item.label} label={item.label} value={item.current} previous={item.previous} definition={data.definition} kind={item.format === 'days' ? 'count' : item.format} />)}</Grid>
+      {module === 'inventory' && Number(data.metrics.find((item) => item.label.startsWith('Low stock'))?.current) > 0 &&
+        <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Some products are at or below the low stock threshold.</p>}
+      <Chart title={advancedViews[module].label + ' · ' + label('value')} rows={data.rows.slice(0,12)} name="label" series={[
+        { key: 'value', label: label('value') }, ...(module === 'funnel' ? [{ key: 'previous', label: 'Previous period' }] : []),
+      ]} />
+      {row && <section className={panel}><button className={button} onClick={() => setSelected(undefined)}>Close breakdown</button>
+        <h3 className="mt-2 font-semibold">{row.label}</h3><dl className="mt-2 grid gap-2 sm:grid-cols-3">{fields.filter((field) => field !== 'label').map((field) => <div key={field}><dt className="text-xs text-gray-600">{label(field)}</dt><dd>{format(field,row[field])}</dd></div>)}</dl>
+      </section>}
+      <Table title="Report breakdown" headers={fields.map(label)} rows={data.rows.map((row,index) => ({ key: row.label + ':' + index, cells: fields.map((field) =>
+        field === 'label' ? <button className="text-indigo-700 underline" onClick={() => setSelected(index)}>{row.label}</button> : format(field,row[field]),
+      ) }))} />
+      <Pages page={data.page} size={data.pageSize} total={data.total} onPage={(value) => { setSelected(undefined); setPage(value); }} />
+    </div>;
+  };
+
+  return <section className="space-y-4">
+    {(error || status) && <p className={panel} role={error ? 'alert' : 'status'}>{error || status}</p>}
+    {module === 'ga' && <Load report={statusReport}>{(data) => <section className={panel + ' space-y-3'}>
+      <h3 className="font-semibold">Google Analytics 4 connection</h3>
+      <p className="text-sm">{data.credentialsConfigured ? 'Server credentials are configured.' : 'Add GA4_CLIENT_EMAIL and GA4_PRIVATE_KEY in the server environment.'} {data.enabled ? 'Reporting enabled.' : 'Reporting disabled.'}</p>
+      {settings && <form key={data.propertyId + String(data.enabled)} className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+        event.preventDefault(); const form = new FormData(event.currentTarget);
+        void save('ga4/status','PUT',{ propertyId: form.get('propertyId'), enabled: form.has('enabled') });
+      }}>
+        <label className="grid gap-1 text-sm">Numeric property ID<input className={input} name="propertyId" required inputMode="numeric" pattern="[0-9]{1,20}" defaultValue={data.propertyId} /></label>
+        <label className="pb-2 text-sm"><input type="checkbox" name="enabled" defaultChecked={data.enabled} /> Enable reporting</label>
+        <button className={button} disabled={busy}>Save</button>
+        <button className={button} type="button" disabled={busy || !data.propertyId || !data.credentialsConfigured} onClick={() => void save('ga4/test','POST')}>Test connection</button>
+      </form>}
+    </section>}</Load>}
+    <div className="flex flex-wrap items-end gap-3">
+      {Object.keys(advancedViews[module].options).length > 0 && <Select label="Breakdown" options={advancedViews[module].options} value={view} onChange={(current) => { setPage(1); setView(current); setSelected(undefined); }} />}
+      {module !== 'funnel' && module !== 'ga' && <>
+        <Select label="Sort" value={sort} onChange={(value) => { setSort(value); setPage(1); setSelected(undefined); }} options={{ highest: 'Highest count or value', lowest: 'Lowest count or value', name: 'Name or date' }} />
+        <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); setPage(1); setSelected(undefined); setFilters({ ...filters, search: search.trim() }); }}>
+          <label className="grid gap-1 text-xs">Find in breakdown<input className={input} maxLength={200} value={search} onChange={(event) => setSearch(event.target.value)} /></label><button className={button}>Search</button>
+        </form>
+      </>}
+    </div>
+    {(module === 'funnel' || module === 'inventory') && <form key={module} className={panel + ' flex flex-wrap items-end gap-3'} onSubmit={(event) => {
+      event.preventDefault(); const form = new FormData(event.currentTarget); setPage(1);
+      setFilters((current) => ({ ...current, ...Object.fromEntries(form.entries()) }));
+    }}>
+      <label className="grid gap-1 text-xs">Product ID<input className={input} name="productId" /></label>
+      <label className="grid gap-1 text-xs">Category<select className={input} name="categoryId"><option value="">All categories</option>{categories.value?.categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
+      {module === 'funnel' && <><label className="grid gap-1 text-xs">Device<select className={input} name="device"><option value="">All devices</option><option>desktop</option><option>mobile</option><option>tablet</option></select></label>
+        <label className="grid gap-1 text-xs">Traffic source<input className={input} name="source" /></label><label className="grid gap-1 text-xs">Campaign<input className={input} name="campaign" /></label></>}
+      <button className={button}>Apply filters</button>
+    </form>}
+    {module === 'inventory' && settings && <form className={panel + ' flex flex-wrap items-end gap-3'} onSubmit={(event) => {
+      event.preventDefault(); void save('inventory/threshold','PUT',{ threshold: Number(new FormData(event.currentTarget).get('threshold')) });
+    }}><label className="grid gap-1 text-xs">Low stock threshold<input className={input} type="number" name="threshold" min="1" max="10000" required /></label><button className={button} disabled={busy}>Save threshold</button></form>}
+    {module === 'marketing' && <p className="text-sm text-gray-600">Record advertising costs in Profit &amp; Expenses using the Marketing category. Enter the exact UTM campaign name as the reference.</p>}
+    {((module === 'delivery' || module === 'returns') && orders) && <OperationsEntry mode={module} save={save} busy={busy} revision={revision} />}
+    {module === 'ga' ? gaReady && <Load report={ga}>{(data) => data.report && showReport(data.report)}</Load> : <Load report={report}>{showReport}</Load>}
+  </section>;
+}
+
+function OperationsEntry({ mode, save, busy, revision }: {
+  mode: 'delivery' | 'returns'; busy: boolean; revision: number; save: (path: string, method: string, payload: object) => Promise<void>;
+}) {
+  const [orderNumber, setOrderNumber] = useState('');
+  const order = useReport<{
+    orderNumber: string; trackingCarrier?: string; items: { id: string; productName: string; variantName?: string; quantity: number }[];
+    courierReport: { outcome: string; reason?: string; deliveryCost?: string; returnCost?: string; dispatchedAt?: string; resolvedAt?: string } | null;
+  }>(orderNumber ? url('/api/admin/bi/courier/order', { orderNumber }) : null, revision);
+  const toLocal = (value?: string) => value ? new Date(Date.parse(value) + 21600000).toISOString().slice(0,16) : '';
+  return <section className={panel + ' space-y-3'}>
+    <h3 className="font-semibold">{mode === 'delivery' ? 'Record courier outcome' : 'Record received return'}</h3>
+    <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+      event.preventDefault(); setOrderNumber(String(new FormData(event.currentTarget).get('orderNumber')).trim().toUpperCase());
+    }}><label className="grid gap-1 text-xs">Order number<input className={input} name="orderNumber" placeholder="TH-…" required /></label><button className={button}>Find order</button></form>
+    {orderNumber && <Load report={order}>{(data) => <form key={data.orderNumber + ':' + revision} className="grid gap-3 sm:grid-cols-2" onSubmit={(event) => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      const get = (key: string) => String(form.get(key) ?? '');
+      const timestamp = (key: string) => get(key) ? new Date(get(key) + ':00+06:00').toISOString() : undefined;
+      const cost = (key: string) => get(key) ? Number(get(key)) : undefined;
+      const reason = get('reason').trim() || undefined;
+      if (mode === 'delivery') void save('courier/report','PUT',{ orderNumber, outcome: get('outcome'), reason, dispatchedAt: timestamp('dispatchedAt'), resolvedAt: timestamp('resolvedAt'), deliveryCost: cost('deliveryCost'), returnCost: cost('returnCost') });
+      else void save('returns/receive','POST',{ orderNumber, orderItemId: get('orderItemId'), reason, quantity: Number(get('quantity')) });
+    }}>
+      {mode === 'delivery' ? <>
+        <label className="grid gap-1 text-xs">Outcome<select className={input} name="outcome" defaultValue={data.courierReport?.outcome ?? 'PENDING'}>{['PENDING','DELIVERED','FAILED','CANCELLED','RETURNED'].map((state) => <option key={state}>{state}</option>)}</select></label>
+        <label className="grid gap-1 text-xs">Dispatched (Dhaka)<input className={input} type="datetime-local" name="dispatchedAt" defaultValue={toLocal(data.courierReport?.dispatchedAt)} /></label>
+        <label className="grid gap-1 text-xs">Outcome time (Dhaka)<input className={input} type="datetime-local" name="resolvedAt" defaultValue={toLocal(data.courierReport?.resolvedAt)} /></label>
+        <label className="grid gap-1 text-xs">Delivery cost (৳)<input className={input} type="number" step=".01" min="0" name="deliveryCost" defaultValue={data.courierReport?.deliveryCost} /></label>
+        <label className="grid gap-1 text-xs">Return cost (৳)<input className={input} type="number" step=".01" min="0" name="returnCost" defaultValue={data.courierReport?.returnCost} /></label>
+      </> : <>
+        <label className="grid gap-1 text-xs">Order item<select className={input} name="orderItemId" required>{data.items.map((item) => <option key={item.id} value={item.id}>{item.productName} {item.variantName} · {item.quantity} ordered</option>)}</select></label>
+        <label className="grid gap-1 text-xs">Quantity received<input className={input} type="number" min="1" max="99" name="quantity" required /></label>
+      </>}
+      <label className="grid gap-1 text-xs">Reason<input className={input} name="reason" list={mode === 'delivery' ? 'courier-reasons' : undefined} maxLength={200} required={mode === 'returns'} defaultValue={mode === 'delivery' ? data.courierReport?.reason : ''} /></label>
+      {mode === 'delivery' && <datalist id="courier-reasons"><option value="Customer refused" /><option value="Recipient unavailable" /><option value="Address incomplete" /><option value="Customer cancelled" /></datalist>}
+      <div><button className={button} disabled={busy}>Save {mode === 'delivery' ? 'courier outcome' : 'received return'}</button></div>
+    </form>}</Load>}
+  </section>;
+}
+const tabs = { ...coreTabs, ...Object.fromEntries(Object.entries(advancedViews).map(([id, page]) => [id, page.label])) } as typeof coreTabs & Record<AdvancedTab, string>;
 type Tab = keyof typeof tabs;
 
 function url(path: string, params: Params) {
@@ -369,6 +539,7 @@ export function BusinessIntelligence() {
         {tab === 'products' && <Products range={range} />}
         {tab === 'cart' && <CartReport range={range} previous={previous} />}
         {tab === 'profit' && <Expenses range={range} />}
+        {Object.hasOwn(advancedViews, tab) && <AdvancedReport module={tab as AdvancedTab} range={range} />}
       </div>}
   </div>;
 }

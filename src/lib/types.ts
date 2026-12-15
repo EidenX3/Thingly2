@@ -131,6 +131,7 @@ export interface OrderShippingAddress {
   line2?: string;
   city: string;
   state: string;
+  district?: string;
   postalCode: string;
   country: string;
 }
@@ -341,7 +342,7 @@ export interface AnalyticsSummary {
 }
 
 export type CartStatus = 'ACTIVE' | 'ABANDONED' | 'CONVERTED';
-export type CartActivityKind = 'PRODUCT_VIEWED' | 'CART_VIEWED' | 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED' | 'SHIPPING_INFO_ADDED' | 'PAYMENT_METHOD_SELECTED' | 'ORDER_CONVERTED';
+export type CartActivityKind = 'SEARCH_PERFORMED' | 'SEARCH_PRODUCT_OPENED' | 'WISHLIST_ADDED' | 'PRODUCT_VIEWED' | 'CART_VIEWED' | 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED' | 'SHIPPING_INFO_ADDED' | 'PAYMENT_METHOD_SELECTED' | 'ORDER_CONVERTED';
 
 export interface CartAnalyticsLine {
   id: string;

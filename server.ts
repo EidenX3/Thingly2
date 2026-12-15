@@ -19,6 +19,7 @@ import {
 import { checkDatabaseHealth, DatabaseUnavailableError, getPrisma } from './server/prisma.ts';
 import { AppError, StoreRepository } from './server/store-repository.ts';
 import { AnalyticsServiceError, BusinessAnalyticsService, makeAnalyticsDateRange } from './server/business-analytics.ts';
+import { registerAdvancedAnalytics } from './server/advanced-analytics-routes.ts';
 import { bodySchemas, paramSchemas, querySchemas, validateBody, validateParams, validateQuery } from './server/validation.ts';
 import type {
   CheckoutPayload,
@@ -414,6 +415,9 @@ export function createApp() {
         userId: req.authUser?.uid,
         eventKey: req.body.eventKey,
         type: req.body.type,
+        searchTerm: req.body.searchTerm,
+        resultCount: req.body.resultCount,
+        traffic: req.body.traffic,
         productId: req.body.productId,
         variantId: req.body.variantId,
         quantity: req.body.quantity,
@@ -546,6 +550,8 @@ export function createApp() {
       res.json(overview);
     }),
   );
+
+  registerAdvancedAnalytics(app, getPrisma, requireAdmin, rateLimit({ windowMs: 60000, limit: 30, standardHeaders: true, legacyHeaders: false }), asyncHandler);
 
   app.get('/api/admin/analytics/sales', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
     res.json(await getBusinessAnalytics().getSales(parseAnalyticsRange(req.query)));

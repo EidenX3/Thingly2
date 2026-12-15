@@ -1,0 +1,26 @@
+ALTER TABLE `shopping_carts`
+  ADD COLUMN `trafficSource` VARCHAR(160) NULL,
+  ADD COLUMN `trafficMedium` VARCHAR(160) NULL,
+  ADD COLUMN `trafficCampaign` VARCHAR(200) NULL,
+  ADD COLUMN `deviceCategory` VARCHAR(12) NULL;
+
+ALTER TABLE `cart_activities`
+  ADD COLUMN `searchTerm` VARCHAR(100) NULL,
+  ADD COLUMN `resultCount` INT NULL,
+  MODIFY COLUMN `type` ENUM('PRODUCT_VIEWED','CART_VIEWED','ITEM_ADDED','QUANTITY_CHANGED','ITEM_REMOVED',
+    'CHECKOUT_STARTED','CHECKOUT_DETAILS_UPDATED','ORDER_CONVERTED','SHIPPING_INFO_ADDED','PAYMENT_METHOD_SELECTED',
+    'SEARCH_PERFORMED','SEARCH_PRODUCT_OPENED','WISHLIST_ADDED') NOT NULL;
+
+CREATE TABLE `courier_reports` (
+  `orderId` VARCHAR(191) NOT NULL,
+  `outcome` VARCHAR(24) NOT NULL,
+  `reason` VARCHAR(200) NULL,
+  `dispatchedAt` DATETIME(3) NULL,
+  `resolvedAt` DATETIME(3) NULL,
+  `deliveryCost` DECIMAL(12,2) NULL,
+  `returnCost` DECIMAL(12,2) NULL,
+  `updatedAt` DATETIME(3) NOT NULL,
+  PRIMARY KEY (`orderId`),
+  INDEX `courier_reports_outcome_resolvedAt_idx` (`outcome`,`resolvedAt`),
+  CONSTRAINT `courier_reports_orderId_fkey` FOREIGN KEY (`orderId`) REFERENCES `orders` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci ENGINE=InnoDB;

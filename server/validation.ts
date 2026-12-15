@@ -71,6 +71,7 @@ export const bodySchemas = {
       line2: z.string().max(255).optional(),
       city: z.string().trim().min(2).max(100),
       state: z.string().trim().min(2).max(100),
+      district: z.string().trim().min(2).max(100).optional(),
       postalCode: z.string().trim().min(3).max(32),
       country: z.string().max(80).optional(),
     }),
@@ -100,7 +101,10 @@ export const bodySchemas = {
   }),
   cartEvent: z.object({
     eventKey: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9_-]+$/),
-    type: z.enum(['PRODUCT_VIEWED', 'CART_VIEWED', 'ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'CHECKOUT_STARTED', 'CHECKOUT_DETAILS_UPDATED', 'SHIPPING_INFO_ADDED', 'PAYMENT_METHOD_SELECTED']),
+    type: z.enum(['SEARCH_PERFORMED', 'SEARCH_PRODUCT_OPENED', 'WISHLIST_ADDED', 'PRODUCT_VIEWED', 'CART_VIEWED', 'ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'CHECKOUT_STARTED', 'CHECKOUT_DETAILS_UPDATED', 'SHIPPING_INFO_ADDED', 'PAYMENT_METHOD_SELECTED']),
+    searchTerm: z.string().trim().min(2).max(100).regex(/^[\p{L}\p{M} \-]+$/u).optional(),
+    resultCount: z.number().int().min(0).max(100000).optional(),
+    traffic: z.object({ source: z.string().trim().max(160).optional(), medium: z.string().trim().max(160).optional(), campaign: z.string().trim().max(200).optional(), device: z.enum(['mobile', 'desktop', 'tablet']).optional() }).optional(),
     productId: id.optional(),
     variantId: id.optional(),
     quantity: z.coerce.number().int().min(0).max(99).optional(),
@@ -108,8 +112,11 @@ export const bodySchemas = {
     customerEmail: email.optional(),
     customerPhone: phone.optional(),
   }).superRefine((event, ctx) => {
-    if (['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'PRODUCT_VIEWED'].includes(event.type) && !event.productId) {
+    if (['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'PRODUCT_VIEWED', 'SEARCH_PRODUCT_OPENED', 'WISHLIST_ADDED'].includes(event.type) && !event.productId) {
       ctx.addIssue({ code: 'custom', path: ['productId'], message: 'A product is required for this cart event.' });
+    }
+    if (event.type === 'SEARCH_PERFORMED' && (!event.searchTerm || event.resultCount === undefined)) {
+      ctx.addIssue({ code: 'custom', path: ['searchTerm'], message: 'Search analytics requires the term and result count.' });
     }
     if (event.type === 'ITEM_ADDED' && (!event.quantity || event.quantity < 1)) {
       ctx.addIssue({ code: 'custom', path: ['quantity'], message: 'Added quantity must be at least one.' });

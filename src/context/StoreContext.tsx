@@ -18,7 +18,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { requireFirebaseAuth } from '../lib/firebase.ts';
-import { trackAnalyticsEvent } from '../lib/analytics.ts';
+import { captureMarketingAttribution, readMarketingAttribution, trackAnalyticsEvent } from '../lib/analytics.ts';
 import {
   normalizeStoreSettings,
   pushRecentlyViewedProduct,
@@ -81,6 +81,8 @@ interface StoreContextValue {
   clearCart: () => void;
   trackCartActivity: (event: {
     type: Exclude<CartActivityKind, 'ORDER_CONVERTED'>;
+    searchTerm?: string;
+    resultCount?: number;
     productId?: string;
     variantId?: string;
     quantity?: number;
@@ -377,6 +379,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const trackCartActivity = useCallback((event: {
     type: Exclude<CartActivityKind, 'ORDER_CONVERTED'>;
+    searchTerm?: string;
+    resultCount?: number;
     productId?: string;
     variantId?: string;
     quantity?: number;
@@ -390,6 +394,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const eventKey = event.eventKey || (typeof crypto !== 'undefined' && crypto.randomUUID
       ? crypto.randomUUID()
       : `cart${Date.now()}${Math.random().toString(36).slice(2, 10)}`);
+    captureMarketingAttribution(location.search, location.pathname, document.referrer);
+    const touch = readMarketingAttribution();
+    const traffic = {
+      source: touch?.source, medium: touch?.medium, campaign: touch?.campaign,
+      device: /iPad|Tablet|Android(?!.*Mobile)/i.test(navigator.userAgent) ? 'tablet' : /Mobile/i.test(navigator.userAgent) ? 'mobile' : 'desktop',
+    };
     const request = cartActivityQueue.current.catch(() => undefined).then(async () => {
       let lastError: unknown;
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -398,7 +408,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             method: 'POST',
             credentials: 'include',
             headers,
-            body: JSON.stringify({ ...event, eventKey }),
+            body: JSON.stringify({ ...event, eventKey, traffic }),
           });
           if (!response.ok) throw new Error('Cart activity could not be saved.');
           return;

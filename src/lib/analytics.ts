@@ -31,7 +31,10 @@ export function captureMarketingAttribution(search: string, pathname: string, re
   try {
     const existing = window.sessionStorage.getItem(ATTRIBUTION_STORAGE_KEY);
     if (hasCampaignTag) {
-      if (!existing) window.sessionStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(attribution));
+      const previous = existing ? JSON.parse(existing) as MarketingAttributionInput : undefined;
+      if (!previous?.source && !previous?.medium && !previous?.campaign && !previous?.term && !previous?.content) {
+        window.sessionStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(attribution));
+      }
     } else if (!existing) {
       window.sessionStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(attribution));
     }
@@ -66,6 +69,16 @@ async function getBrowserAnalytics(): Promise<Analytics | null> {
 
 export function trackAnalyticsEvent(eventName: string, params: EventParams = {}): void {
   void getBrowserAnalytics().then((analytics) => {
-    if (analytics) logEvent(analytics, eventName, params);
+    if (analytics) {
+      logEvent(analytics, eventName, {
+        ...params,
+        page_location: location.origin + location.pathname,
+        page_referrer: getReferrerOrigin(document.referrer),
+      });
+    }
   });
+}
+
+function getReferrerOrigin(value: string): string {
+  try { return new URL(value).origin; } catch { return ''; }
 }

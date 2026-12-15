@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ShoppingBag, Star } from 'lucide-react';
+import { Heart, ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import {
   computeTotalStock,
@@ -11,11 +11,22 @@ import { ProductVisual } from './ProductVisual.tsx';
 
 interface ProductCardProps {
   product: Product;
+  onOpen?: () => void;
 }
 
-export function ProductCard({ product }: ProductCardProps) {
-  const { categories, settings, navigate, addToCart } = useStore();
+export function ProductCard({ product, onOpen }: ProductCardProps) {
+  const { categories, settings, navigate, addToCart, trackCartActivity } = useStore();
   const [hovered, setHovered] = useState(false);
+  const [saved, setSaved] = useState(() => {
+    try { return localStorage.getItem('thingly-wishlist:' + product.id) === '1'; } catch { return false; }
+  });
+  function toggleWishlist() {
+    const next = !saved;
+    setSaved(next);
+    try { if (next) localStorage.setItem('thingly-wishlist:' + product.id, '1'); else localStorage.removeItem('thingly-wishlist:' + product.id); } catch { /* Storage can be blocked. */ }
+    window.dispatchEvent(new Event('thingly:wishlist-change'));
+    if (next) void trackCartActivity({ type: 'WISHLIST_ADDED', productId: product.id });
+  }
 
   const category = categories.find((c) => c.id === product.categoryId);
   const hasDiscount = product.compareAtPrice && product.compareAtPrice > product.basePrice;
@@ -41,6 +52,7 @@ export function ProductCard({ product }: ProductCardProps) {
           href={`/product/${product.slug}`}
           onClick={(e) => {
             e.preventDefault();
+            onOpen?.();
             navigate(`/product/${product.slug}`);
           }}
           className="block w-full h-full"
@@ -55,6 +67,10 @@ export function ProductCard({ product }: ProductCardProps) {
           />
         </a>
 
+        <button type="button" aria-label={saved ? 'Remove from wishlist' : 'Add to wishlist'} aria-pressed={saved}
+          onClick={toggleWishlist} className="absolute right-3 top-3 rounded-full bg-white p-2 text-indigo-700 shadow-sm">
+          <Heart className={saved ? 'h-4 w-4 fill-current' : 'h-4 w-4'} />
+        </button>
         {kickerLabel && (
           <span
             className={`absolute top-3 left-3 px-2.5 py-1 rounded text-[11px] font-semibold tracking-wide pointer-events-none ${
@@ -87,6 +103,7 @@ export function ProductCard({ product }: ProductCardProps) {
             href={`/product/${product.slug}`}
             onClick={(e) => {
               e.preventDefault();
+              onOpen?.();
               navigate(`/product/${product.slug}`);
             }}
             className="hover:text-[#4F46E5] transition-colors"
