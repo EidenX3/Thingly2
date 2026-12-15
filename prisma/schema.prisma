@@ -149,10 +149,46 @@ model User {
   inventoryMovements InventoryMovement[]
   refundRecords RefundRecord[]
   returnsReviewed OrderReturn[] @relation("ReturnReviewer")
+  businessExports BusinessExportJob[]
 
   @@index([phone])
   @@index([role])
   @@map("users")
+}
+
+model BusinessExportJob {
+  id              String   @id @default(cuid()) @db.VarChar(191)
+  ownerId         String   @db.VarChar(191)
+  selection       Json
+  status          String   @default("QUEUED") @db.VarChar(20)
+  progress        Int      @default(0)
+  error           String?  @db.VarChar(500)
+  fileName        String?  @db.VarChar(191)
+  contentType     String?  @db.VarChar(100)
+  externalUrl     String?  @db.VarChar(512)
+  sizeBytes       Int?
+  lease           String?  @db.VarChar(40)
+  heartbeatAt     DateTime?
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  owner           User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  chunks          BusinessExportChunk[]
+
+  @@index([ownerId, createdAt])
+  @@index([status, createdAt])
+  @@index([expiresAt])
+  @@map("business_export_jobs")
+}
+
+model BusinessExportChunk {
+  jobId   String @db.VarChar(191)
+  ordinal Int
+  content Bytes  @db.MediumBlob
+  job     BusinessExportJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@id([jobId, ordinal])
+  @@map("business_export_chunks")
 }
 
 model Address {

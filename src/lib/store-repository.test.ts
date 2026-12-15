@@ -7,6 +7,8 @@ import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { once } from 'node:events';
 import { AppError, StoreRepository } from '../../server/store-repository.ts';
 import { BusinessAnalyticsService, makeAnalyticsDateRange } from '../../server/business-analytics.ts';
+import { runNextExport } from '../../server/business-export-jobs.ts';
+import { recordDatasets,reportModules } from './business-export-options.ts';
 import { bodySchemas } from '../../server/validation.ts';
 import { INITIAL_STORE_SETTINGS } from './seed-data.ts';
 import type { CheckoutPayload, UserProfile } from './types.ts';
@@ -378,9 +380,11 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         const firebase = initializeApp({ projectId: 'thingly-integration-test' }, 'thingly-admin');
         const admin = await prisma.user.findUniqueOrThrow({ where: { id: adminId } });
         await prisma.adminPermission.create({ data: { userId: admin.id, permission: 'view_analytics' } });
-        httpTest.mock.method(getAuth(firebase), 'verifyIdToken', async () => ({
-          uid: admin.firebaseUid, email: admin.email, email_verified: true,
-        } as DecodedIdToken));
+        const otherAdmin = await prisma.user.create({ data:{firebaseUid:prefix+'-other-admin',email:prefix+'-other-admin@example.invalid',fullName:'Other Admin',role:'ADMIN',adminPermissions:{create:{permission:'view_analytics'}}} });
+        httpTest.mock.method(getAuth(firebase), 'verifyIdToken', async (token:string) => {
+          const actor = token === 'other-admin' ? otherAdmin : admin;
+          return { uid:actor.firebaseUid,email:actor.email,email_verified:true } as DecodedIdToken;
+        });
         const http = createApp().listen(0, '127.0.0.1');
         try {
           await once(http, 'listening');
@@ -467,6 +471,65 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           const expenseUrl = origin + '/api/admin/expenses/' + createdBody.expense.id;
           assert.equal((await fetch(expenseUrl, { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: 50 }) })).status, 200);
           assert.equal((await fetch(expenseUrl, { method: 'DELETE', headers })).status, 204);
+          const exportPath = origin+'/api/admin/business-exports';
+          assert.equal((await fetch(origin+'/api/admin/cart-analytics/export.csv?type=carts',{headers})).status,403);
+          const queueExport = (fields:object) => fetch(exportPath,{method:'POST',headers:jsonHeaders,body:JSON.stringify({
+            from:range.fromDate,to:range.toDate,mode:'records',format:'json',modules:[],datasets:['orders','payments'],includeBreakdowns:true,includeContact:false,...fields,
+          })});
+          assert.equal((await queueExport({})).status,403);
+          await prisma.adminPermission.createMany({data:[
+            'manage_products','manage_categories','manage_orders','verify_payments','manage_customers','manage_coupons','manage_reviews',
+          ].map((permission) => ({userId:admin.id,permission})),skipDuplicates:true});
+          const queued = await queueExport({datasets:Object.keys(recordDatasets)});
+          const queuedJob = await queued.json();
+          assert.equal(queued.status,202,JSON.stringify(queuedJob));
+          const file = exportPath+'/'+queuedJob.id+'/download';
+          assert.equal((await fetch(file,{headers})).status,409);
+          assert.equal(await runNextExport(prisma),true);
+          assert.equal((await fetch(file,{headers:{Authorization:'Bearer other-admin'}})).status,404);
+          const downloaded = await fetch(file,{headers});
+          const payload = await downloaded.json();
+          assert.equal(downloaded.status,200,JSON.stringify(payload));
+          assert.equal(downloaded.headers.get('cache-control'),'private, no-store');
+          assert.equal(payload.datasets.length, Object.keys(recordDatasets).length+2);
+          const exportOrders = payload.datasets.find((dataset:{title:string}) => dataset.title === 'Orders');
+          assert.ok(exportOrders.rows.some((row:{id:string}) => row.id === created.order.id));
+          assert.ok(!exportOrders.columns.includes('customerEmail'));
+          const exportPayments = payload.datasets.find((dataset:{title:string}) => dataset.title === 'Payments');
+          assert.ok(!exportPayments.columns.includes('transactionId'));
+          assert.ok(!exportPayments.columns.includes('senderPhone'));
+          const singleRecord = await (await queueExport({datasets:['orders'],recordIds:{orders:[created.order.orderNumber]}})).json();
+          assert.equal(await runNextExport(prisma),true);
+          const singleFile = await (await fetch(exportPath+'/'+singleRecord.id+'/download',{headers})).json();
+          assert.deepEqual(singleFile.datasets.find((dataset:{title:string}) => dataset.title === 'Orders').rows.map((row:{id:string}) => row.id),[created.order.id]);
+          const score = await queueExport({mode:'performance',format:'pdf',modules:Object.keys(reportModules),datasets:[]});
+          assert.equal(score.status,202);
+          const reportJob = await score.json();
+          assert.equal(await runNextExport(prisma),true);
+          const reportFile = await fetch(exportPath+'/'+reportJob.id+'/download',{headers});
+          assert.equal(reportFile.status,200);
+          assert.match(Buffer.from(await reportFile.arrayBuffer()).subarray(0,8).toString(),/^%PDF-/);
+          const bigIds: string[] = [];
+          try {
+            for (let index=0;index<5;index++) {
+              const id = prefix + '-bulk-' + index;
+              await createProduct(id,0,id);
+              bigIds.push(id);
+              await prisma.product.update({where:{id},data:{description:'X'.repeat(60000)}});
+            }
+            const largeJob = await (await queueExport({datasets:['products']})).json();
+            assert.equal(await runNextExport(prisma),true);
+            assert.ok(await prisma.businessExportChunk.count({where:{jobId:largeJob.id}}) > 1);
+            const large = await fetch(exportPath+'/'+largeJob.id+'/download',{headers});
+            const fileBytes = await large.arrayBuffer();
+            assert.equal(fileBytes.byteLength,Number(large.headers.get('content-length')));
+            const largeReport = JSON.parse(Buffer.from(fileBytes).toString());
+            assert.ok(bigIds.every((id) => largeReport.datasets.find((dataset:{title:string}) => dataset.title === 'Products').rows.some((row:{id:string}) => row.id === id)));
+          } finally {
+            await prisma.product.deleteMany({where:{id:{in:bigIds}}});
+          }
+          await prisma.adminPermission.deleteMany({where:{userId:admin.id,permission:'verify_payments'}});
+          assert.equal((await fetch(file,{headers})).status,403);
         } finally {
           http.close();
           await getPrisma().$disconnect();

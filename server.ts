@@ -20,6 +20,8 @@ import { checkDatabaseHealth, DatabaseUnavailableError, getPrisma } from './serv
 import { AppError, StoreRepository } from './server/store-repository.ts';
 import { AnalyticsServiceError, BusinessAnalyticsService, makeAnalyticsDateRange } from './server/business-analytics.ts';
 import { registerAdvancedAnalytics } from './server/advanced-analytics-routes.ts';
+import { registerExportCentre } from './server/business-export-routes.ts';
+import { startExportWorker } from './server/business-export-jobs.ts';
 import { bodySchemas, paramSchemas, querySchemas, validateBody, validateParams, validateQuery } from './server/validation.ts';
 import type {
   CheckoutPayload,
@@ -552,6 +554,7 @@ export function createApp() {
   );
 
   registerAdvancedAnalytics(app, getPrisma, requireAdmin, rateLimit({ windowMs: 60000, limit: 30, standardHeaders: true, legacyHeaders: false }), asyncHandler);
+  registerExportCentre(app, getPrisma, requireAdmin('view_analytics'), asyncHandler);
 
   app.get('/api/admin/analytics/sales', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
     res.json(await getBusinessAnalytics().getSales(parseAnalyticsRange(req.query)));
@@ -643,9 +646,14 @@ export function createApp() {
     requireAdmin('view_analytics'),
     validateQuery(querySchemas.cartExport),
     asyncHandler(async (req, res) => {
+      if (!hasAdminPermission(req.authUser, 'manage_orders') || !hasAdminPermission(req.authUser, 'manage_customers')) {
+        res.status(403).json({ error: 'Order and customer permissions are required to export cart contact details.' });
+        return;
+      }
       const from = req.query.from ? new Date(String(req.query.from)) : new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
       const to = req.query.to ? new Date(String(req.query.to)) : new Date();
       const csv = await getRepo().exportCartAnalytics({ type: req.query.type as 'carts' | 'customers', from, to, status: req.query.status as 'ACTIVE' | 'ABANDONED' | 'CONVERTED' | undefined });
+      res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="thingly-cart-${req.query.type}-${new Date().toISOString().slice(0, 10)}.csv"`);
       res.send(csv);
@@ -1275,6 +1283,7 @@ function attachFrontendRoutes(app: express.Express) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const app = createApp();
   attachFrontendRoutes(app);
+  if (process.env.DATABASE_URL) startExportWorker(getPrisma);
   app.listen(port, '0.0.0.0', () => {
     console.log(`Server listening on port ${port} (${IS_PRODUCTION ? 'production' : 'development'})`);
   });

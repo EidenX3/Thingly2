@@ -6,6 +6,7 @@ import { formatCurrency } from '../../lib/catalog-utils.ts';
 import { comparisonRange, periods, reportRange, salesBuckets, type Period, type ReportRange } from '../../lib/business-report-dates.ts';
 import type { CartAnalyticsResponse, ShoppingCartAnalytics } from '../../lib/types.ts';
 import { AdminCartAnalytics } from './AdminCartAnalytics.tsx';
+import { BusinessExportCentre } from './BusinessExportCentre.tsx';
 
 const base = '/admin/business-intelligence';
 const api = '/api/admin/analytics';
@@ -25,7 +26,7 @@ type OrderData = Omit<Result<'getSalesOrders'>, 'orders'> & {
 };
 type Expense = { id: string; categoryId: string; category: { name: string }; amount: string; description: string; reference: string | null; incurredAt: string };
 type Params = Record<string, string | number>;
-const coreTabs = { overview: 'Overview', sales: 'Sales & Revenue', customers: 'Customer Analytics', products: 'Product Intelligence', cart: 'Cart Analytics', profit: 'Profit & Expenses' };
+const coreTabs = { overview: 'Overview', sales: 'Sales & Revenue', customers: 'Customer Analytics', products: 'Product Intelligence', cart: 'Cart Analytics', profit: 'Profit & Expenses', exports: 'Reports & Export' };
 const advancedViews = {
   funnel: { label: 'Shopping Funnel', options: {} },
   marketing: { label: 'Marketing', options: { campaigns: 'Campaigns', sources: 'Campaign sources and media', coupons: 'Coupons' } },
@@ -532,7 +533,7 @@ export function BusinessIntelligence() {
       {previous && <div className="text-xs text-gray-600"><p>{range.from} to {range.to} · Asia/Dhaka</p><p>Previous period {previous.from} to {previous.to}</p></div>}
     </div>
     {!previous ? <p role="alert">Choose a valid reporting period of up to 366 days.</p> :
-      <div key={tab + range.from + range.to}>
+      tab === 'exports' ? <BusinessExportCentre range={range} /> : <div key={tab + range.from + range.to}>
         {tab === 'overview' && <Overview range={range} previous={previous} />}
         {tab === 'sales' && <Sales range={range} />}
         {tab === 'customers' && <Customers range={range} />}
