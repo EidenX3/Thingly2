@@ -26,8 +26,6 @@ export function ProductCard({ product }: ProductCardProps) {
   const secondaryImage = product.images[1] || product.images[0];
   const activeVisual = hovered && secondaryImage ? secondaryImage : product.images[0];
   const totalStock = computeTotalStock(product.stock, product.variants);
-  const defaultVariant =
-    product.variants.find((v) => v.stock > 0) ?? product.variants[0];
 
   const resolvedBadge = resolveProductBadge(product, settings);
   const kickerLabel = resolvedBadge || (hasDiscount ? `Save ${discountPct}%` : null);
@@ -128,7 +126,7 @@ export function ProductCard({ product }: ProductCardProps) {
           <button
             type="button"
             disabled={totalStock <= 0}
-            onClick={() => addToCart(product.id, defaultVariant?.id, 1, true)}
+            onClick={() => addToCart(product.id, undefined, 1, true)}
             aria-label={`Add ${product.title} to bag`}
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-medium hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-500 transition-colors whitespace-nowrap shrink-0"
           >

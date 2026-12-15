@@ -71,6 +71,8 @@ interface StoreContextValue {
   cartCount: number;
   isCartOpen: boolean;
   setCartOpen: (open: boolean) => void;
+  variantPickerProductId: string | null;
+  setVariantPickerProductId: (productId: string | null) => void;
   addToCart: (productId: string, variantId?: string, quantity?: number, openDrawer?: boolean) => void;
   updateCartQty: (productId: string, variantId: string | undefined, qty: number) => void;
   removeFromCart: (productId: string, variantId?: string) => void;
@@ -142,6 +144,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   });
 
   const [isCartOpen, setCartOpen] = useState(false);
+  const [variantPickerProductId, setVariantPickerProductId] = useState<string | null>(null);
   const [isSearchOpen, setSearchOpen] = useState(false);
   const [isAuthModalOpen, setAuthModalOpen] = useState(false);
   const [appliedCoupon, setAppliedCoupon] = useState<Coupon | null>(null);
@@ -340,6 +343,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     (productId: string, variantId?: string, quantity = 1, openDrawer = true) => {
       const product = products.find((p) => p.id === productId);
       if (!product) return;
+      if (product.variants.length > 0 && !variantId) {
+        setVariantPickerProductId(productId);
+        return;
+      }
       const targetVariantId = variantId ?? product.variants[0]?.id;
       const variant = product.variants.find((v) => v.id === targetVariantId);
       const maxStock = variant ? variant.stock : product.stock;
@@ -508,6 +515,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     cartCount,
     isCartOpen,
     setCartOpen,
+    variantPickerProductId,
+    setVariantPickerProductId,
     addToCart,
     updateCartQty,
     removeFromCart,

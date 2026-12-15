@@ -17,6 +17,9 @@ export function DrawersAndModals() {
     cart,
     isCartOpen,
     setCartOpen,
+    variantPickerProductId,
+    setVariantPickerProductId,
+    addToCart,
     updateCartQty,
     removeFromCart,
     appliedCoupon,
@@ -37,6 +40,14 @@ export function DrawersAndModals() {
   const [promoError, setPromoError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedVariantId, setSelectedVariantId] = useState('');
+
+  const variantPickerProduct = products.find((product) => product.id === variantPickerProductId);
+  useEffect(() => {
+    if (!variantPickerProduct) return;
+    const firstAvailable = variantPickerProduct.variants.find((variant) => variant.stock > 0);
+    setSelectedVariantId(firstAvailable?.id || variantPickerProduct.variants[0]?.id || '');
+  }, [variantPickerProduct]);
 
   const [authTab, setAuthTab] = useState<'signin' | 'register'>('signin');
   const [email, setEmail] = useState('');
@@ -137,6 +148,60 @@ export function DrawersAndModals() {
   return (
     <>
       {/* Slide-Out Cart Drawer */}
+      {variantPickerProduct && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" role="presentation">
+          <button
+            type="button"
+            aria-label="Close variant options"
+            className="absolute inset-0 bg-black/50"
+            onClick={() => setVariantPickerProductId(null)}
+          />
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="variant-picker-title"
+            className="relative z-10 w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 id="variant-picker-title" className="font-display text-lg font-semibold text-gray-900">Choose an option</h2>
+                <p className="mt-1 text-sm text-gray-600">{variantPickerProduct.title}</p>
+              </div>
+              <button type="button" onClick={() => setVariantPickerProductId(null)} aria-label="Close" className="rounded-lg p-2 text-gray-500 hover:bg-gray-100">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="mt-5 space-y-2">
+              {variantPickerProduct.variants.map((variant) => (
+                <label key={variant.id} className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 ${selectedVariantId === variant.id ? 'border-[#4F46E5] bg-indigo-50' : 'border-gray-200'} ${variant.stock <= 0 ? 'cursor-not-allowed opacity-50' : ''}`}>
+                  <span className="flex min-w-0 items-center gap-3">
+                    <input type="radio" name="cart-variant" value={variant.id} checked={selectedVariantId === variant.id} disabled={variant.stock <= 0} onChange={() => setSelectedVariantId(variant.id)} />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium text-gray-900">{variant.name}</span>
+                      <span className="block text-xs text-gray-500">{variant.stock > 0 ? `${variant.stock} in stock` : 'Sold out'}</span>
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono-num text-sm font-semibold">{formatCurrency(variant.price)}</span>
+                </label>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={!selectedVariantId || variantPickerProduct.variants.find((variant) => variant.id === selectedVariantId)?.stock === 0}
+              onClick={() => {
+                const productId = variantPickerProduct.id;
+                const variantId = selectedVariantId;
+                setVariantPickerProductId(null);
+                addToCart(productId, variantId, 1, true);
+              }}
+              className="mt-5 w-full rounded-lg bg-[#4F46E5] px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+            >
+              Add selected option to bag
+            </button>
+          </section>
+        </div>
+      )}
+
       {isCartOpen && (
         <div className="fixed inset-0 z-50 flex justify-end">
           <div
@@ -206,17 +271,28 @@ export function DrawersAndModals() {
 
                   return (
                     <div key={`${item.productId}-${item.variantId || 'base'}`} className="py-4 flex gap-4">
-                      <div className="w-20 h-20 rounded-lg bg-gray-100 overflow-hidden shrink-0">
+                      <a
+                        href={`/product/${product.slug}`}
+                        aria-label={`View ${product.title}`}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          setCartOpen(false);
+                          navigate(`/product/${product.slug}`);
+                        }}
+                        className="w-20 h-20 rounded-lg bg-gray-100 overflow-hidden shrink-0"
+                      >
                         <ProductVisual
                           src={getVariantImageSource(product, variant)}
                           alt={product.title}
                           className="w-full h-full"
                         />
-                      </div>
+                      </a>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-2">
                           <h3 className="text-sm font-semibold text-gray-900 truncate">
-                            {product.title}
+                            <a href={`/product/${product.slug}`} onClick={(event) => { event.preventDefault(); setCartOpen(false); navigate(`/product/${product.slug}`); }} className="hover:text-[#4F46E5]">
+                              {product.title}
+                            </a>
                           </h3>
                           <button
                             type="button"

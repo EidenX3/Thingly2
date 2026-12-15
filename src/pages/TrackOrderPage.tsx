@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Clock, Package, Phone, ShieldCheck, Truck } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatCurrency } from '../lib/catalog-utils.ts';
@@ -7,12 +7,45 @@ import type { FulfillmentStatus, Order } from '../lib/types.ts';
 const TIMELINE_STEPS: FulfillmentStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED'];
 
 export function TrackOrderPage() {
-  const { navigate } = useStore();
+  const { navigate, user, authToken, authReady, setAuthModalOpen } = useStore();
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!authReady) return;
+    if (!user || !authToken) {
+      setOrders(null);
+      setError(null);
+      setLoading(false);
+      return () => { active = false; };
+    }
+
+    setLoading(true);
+    setError(null);
+    fetch('/api/account/orders', {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Unable to load your orders.');
+        if (active) setOrders((data.orders || []) as Order[]);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setOrders(null);
+          setError(err instanceof Error ? err.message : 'Unable to load your orders.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [authReady, authToken, user]);
 
   const handleTrackSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,14 +77,36 @@ export function TrackOrderPage() {
       <div className="mb-8">
         <h1 className="font-display text-3xl font-bold text-gray-900">Track Your Order</h1>
         <p className="text-sm text-gray-600 mt-1">
-          Enter the phone number used at checkout and the verification code provided by the store to view your order status.
+          {user
+            ? 'Your orders are shown below from your account. No phone number or OTP is needed.'
+            : 'Sign in to view your account orders, or track a guest order with its phone number and OTP.'}
         </p>
       </div>
 
-      <form
-        onSubmit={handleTrackSubmit}
-        className="bg-white border border-gray-200 rounded-2xl p-6 space-y-4 shadow-xs"
-      >
+      {!authReady ? (
+        <div className="bg-white border border-gray-200 rounded-2xl p-6 text-sm text-gray-600">Checking sign-in status…</div>
+      ) : user ? (
+        <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-gray-900">Signed in as {user.email}</p>
+            <p className="text-xs text-gray-600 mt-1">Loading order history securely from your account.</p>
+          </div>
+          <button type="button" onClick={() => navigate('/account')} className="text-xs font-semibold text-[#4F46E5] hover:underline">Open account</button>
+        </div>
+      ) : (
+        <>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-100 bg-indigo-50 p-5">
+            <div>
+              <p className="text-sm font-semibold text-gray-900">Have an account?</p>
+              <p className="mt-1 text-xs text-gray-600">Sign in to view your orders without an OTP.</p>
+            </div>
+            <button type="button" onClick={() => setAuthModalOpen(true)} className="rounded-lg bg-[#4F46E5] px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Log in</button>
+          </div>
+          <form
+            onSubmit={handleTrackSubmit}
+            className="bg-white border border-gray-200 rounded-2xl p-6 space-y-4 shadow-xs"
+          >
+            <h2 className="text-sm font-semibold text-gray-900">Track as a guest</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label htmlFor="track-phone" className="block text-xs font-medium text-gray-700 mb-1">
@@ -100,7 +155,7 @@ export function TrackOrderPage() {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <button
             type="submit"
             disabled={loading}
@@ -115,16 +170,21 @@ export function TrackOrderPage() {
           >
             Back to Shop
           </button>
-        </div>
-      </form>
+            </div>
+          </form>
+        </>
+      )}
 
-      {orders && (
+      {loading && user && <p className="mt-5 text-sm text-gray-600">Loading your orders…</p>}
+      {error && user && <div role="alert" className="mt-5 p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">{error}</div>}
+
+      {orders && (!user || !loading) && (
         <section className="mt-8 space-y-5" aria-label="Tracked orders">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-lg font-semibold text-gray-900">
               Found {orders.length} {orders.length === 1 ? 'Order' : 'Orders'}
             </h2>
-            <span className="text-xs text-gray-500 font-mono-num">{phone}</span>
+            <span className="text-xs text-gray-500 font-mono-num">{user ? user.email : phone}</span>
           </div>
 
           {orders.map((order) => {
