@@ -1,6 +1,53 @@
 import { initializeAnalytics, isSupported, logEvent, type Analytics, type EventParams } from 'firebase/analytics';
 import { firebaseApp } from './firebase.ts';
 
+export interface MarketingAttributionInput {
+  source?: string;
+  medium?: string;
+  campaign?: string;
+  term?: string;
+  content?: string;
+  landingPage?: string;
+  referrer?: string;
+}
+
+const ATTRIBUTION_STORAGE_KEY = 'thingly_marketing_attribution_v1';
+
+export function captureMarketingAttribution(search: string, pathname: string, referrer: string): void {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(search);
+  const attribution: MarketingAttributionInput = {
+    source: params.get('utm_source')?.slice(0, 160) || undefined,
+    medium: params.get('utm_medium')?.slice(0, 160) || undefined,
+    campaign: params.get('utm_campaign')?.slice(0, 200) || undefined,
+    term: params.get('utm_term')?.slice(0, 200) || undefined,
+    content: params.get('utm_content')?.slice(0, 200) || undefined,
+    landingPage: pathname.slice(0, 512),
+    referrer: (() => {
+      try { return referrer ? new URL(referrer).origin.slice(0, 512) : undefined; } catch { return undefined; }
+    })(),
+  };
+  const hasCampaignTag = Boolean(attribution.source || attribution.medium || attribution.campaign || attribution.term || attribution.content);
+  try {
+    const existing = window.sessionStorage.getItem(ATTRIBUTION_STORAGE_KEY);
+    if (hasCampaignTag) {
+      if (!existing) window.sessionStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(attribution));
+    } else if (!existing) {
+      window.sessionStorage.setItem(ATTRIBUTION_STORAGE_KEY, JSON.stringify(attribution));
+    }
+  } catch { /* Browser storage may be disabled. */ }
+}
+
+export function readMarketingAttribution(): MarketingAttributionInput | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const value = window.sessionStorage.getItem(ATTRIBUTION_STORAGE_KEY);
+    if (!value) return undefined;
+    const parsed = JSON.parse(value) as MarketingAttributionInput;
+    return Object.values(parsed).some(Boolean) ? parsed : undefined;
+  } catch { return undefined; }
+}
+
 let analyticsPromise: Promise<Analytics | null> | null = null;
 
 async function getBrowserAnalytics(): Promise<Analytics | null> {

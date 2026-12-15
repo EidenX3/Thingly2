@@ -79,6 +79,12 @@ export const bodySchemas = {
     bkashNumber: phone.optional(),
     bkashTransactionId: z.string().trim().min(4).max(40).regex(/^[A-Za-z0-9_-]+$/).optional(),
     couponCode: z.string().trim().max(60).optional(),
+    marketingAttribution: z.object({
+      source: z.string().trim().max(160).optional(), medium: z.string().trim().max(160).optional(),
+      campaign: z.string().trim().max(200).optional(), term: z.string().trim().max(200).optional(),
+      content: z.string().trim().max(200).optional(), landingPage: z.string().trim().max(512).optional(),
+      referrer: z.string().trim().max(512).optional(),
+    }).optional(),
     items: z.array(z.object({
       productId: id,
       variantId: id.optional(),
@@ -94,7 +100,7 @@ export const bodySchemas = {
   }),
   cartEvent: z.object({
     eventKey: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9_-]+$/),
-    type: z.enum(['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'CHECKOUT_STARTED', 'CHECKOUT_DETAILS_UPDATED']),
+    type: z.enum(['PRODUCT_VIEWED', 'CART_VIEWED', 'ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'CHECKOUT_STARTED', 'CHECKOUT_DETAILS_UPDATED', 'SHIPPING_INFO_ADDED', 'PAYMENT_METHOD_SELECTED']),
     productId: id.optional(),
     variantId: id.optional(),
     quantity: z.coerce.number().int().min(0).max(99).optional(),
@@ -102,7 +108,7 @@ export const bodySchemas = {
     customerEmail: email.optional(),
     customerPhone: phone.optional(),
   }).superRefine((event, ctx) => {
-    if (['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED'].includes(event.type) && !event.productId) {
+    if (['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'PRODUCT_VIEWED'].includes(event.type) && !event.productId) {
       ctx.addIssue({ code: 'custom', path: ['productId'], message: 'A product is required for this cart event.' });
     }
     if (event.type === 'ITEM_ADDED' && (!event.quantity || event.quantity < 1)) {
@@ -113,6 +119,10 @@ export const bodySchemas = {
     }
   }),
   cartAbandonmentSettings: z.object({ abandonedAfterMinutes: z.coerce.number().int().min(10).max(10080) }),
+  expenseCategory: z.object({ name: z.string().trim().min(2).max(100), slug: z.string().trim().min(2).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), description: z.string().trim().max(255).optional(), isActive: z.boolean().optional() }),
+  expenseCategoryUpdate: z.object({ name: z.string().trim().min(2).max(100).optional(), slug: z.string().trim().min(2).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(), description: z.string().trim().max(255).nullable().optional(), isActive: z.boolean().optional() }).refine((value) => Object.keys(value).length > 0, 'At least one field must be supplied.'),
+  businessExpense: z.object({ categoryId: id, amount: z.coerce.number().finite().positive().max(9999999999), description: z.string().trim().min(2).max(500), vendor: z.string().trim().max(160).optional(), reference: z.string().trim().max(120).optional(), incurredAt: z.string().datetime() }),
+  businessExpenseUpdate: z.object({ categoryId: id.optional(), amount: z.coerce.number().finite().positive().max(9999999999).optional(), description: z.string().trim().min(2).max(500).optional(), vendor: z.string().trim().max(160).nullable().optional(), reference: z.string().trim().max(120).nullable().optional(), incurredAt: z.string().datetime().optional() }).refine((value) => Object.keys(value).length > 0, 'At least one field must be supplied.'),
   couponValidation: z.object({ code: z.string().trim().min(1).max(60), subtotal: z.coerce.number().finite().nonnegative().max(9999999999) }),
   address: z.object({
     label: z.string().max(60).optional(),
@@ -166,12 +176,23 @@ export const querySchemas = {
   }),
   cartExport: z.object({ type: z.enum(['carts', 'customers']), from: z.string().datetime().optional(), to: z.string().datetime().optional(), status: z.enum(['ACTIVE', 'ABANDONED', 'CONVERTED']).optional() }),
   cartCustomerHistory: z.object({ key: z.string().trim().min(3).max(210).regex(/^(u|e|g):[A-Za-z0-9@._+\-]+$/) }),
+  analyticsRange: z.object({
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    page: z.coerce.number().int().min(1).max(100000).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(25),
+    sort: z.enum(['spent', 'orders', 'lastPurchase', 'revenue', 'units', 'cartAdds', 'conversion']).optional(),
+  }),
+  expenses: z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25), categoryId: id.optional() }),
+  salesOrders: z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25), status: z.enum(['PENDING','PROCESSING','SHIPPED','DELIVERED','CANCELLED']).optional(), paymentMethod: z.enum(['ONLINE','COD']).optional(), sort: z.enum(['newest','oldest','amount']).default('newest') }),
+  analyticsCart: z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), view: z.enum(['overview','carts','products','customers','abandoned']).default('overview'), search: z.string().trim().max(120).optional(), status: z.enum(['ACTIVE','ABANDONED','CONVERTED']).optional(), sort: z.enum(['uniqueCustomers','quantity','activeCarts','abandonedCarts','potentialRevenue','conversionRate']).default('uniqueCustomers'), page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25) }),
 } as const;
 
 export const paramSchemas = {
   id: z.object({ id }),
   orderId: z.object({ orderId: id }),
   cartId: z.object({ cartId: id }),
+  expenseId: z.object({ id }),
 } as const;
 
 export function validateBody(schema: z.ZodType) {

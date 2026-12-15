@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AppError, StoreRepository } from '../../server/store-repository.ts';
+import { BusinessAnalyticsService, makeAnalyticsDateRange } from '../../server/business-analytics.ts';
 import { bodySchemas } from '../../server/validation.ts';
 import { INITIAL_STORE_SETTINGS } from './seed-data.ts';
 import type { CheckoutPayload, UserProfile } from './types.ts';
@@ -22,6 +23,7 @@ test('checkout request validation drops client totals and rejects invalid line q
     },
     paymentMethod: 'COD',
     items: [{ productId: 'prod-test', quantity: 1 }],
+    marketingAttribution: { source: 'newsletter', medium: 'email', campaign: 'winter' },
     total: 0.01,
     discountAmount: 999999,
     shippingAmount: 0,
@@ -30,6 +32,7 @@ test('checkout request validation drops client totals and rejects invalid line q
   assert.equal('total' in parsed, false);
   assert.equal('discountAmount' in parsed, false);
   assert.equal('shippingAmount' in parsed, false);
+  assert.equal(parsed.marketingAttribution?.source, 'newsletter');
   assert.equal(bodySchemas.checkout.safeParse({ ...payload, items: [{ productId: 'prod-test', quantity: 0 }] }).success, false);
 });
 
@@ -60,6 +63,14 @@ test('cart activity validation requires server-addressable products and stable i
   assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_key_0001', type: 'ITEM_ADDED', productId: 'product_1', quantity: 1 }).success, true);
   assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_key_0001', type: 'ITEM_ADDED', productId: 'product_1', quantity: 0 }).success, false);
   assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_key_0001', type: 'ORDER_CONVERTED', quantity: 1 }).success, false);
+  assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_view_0001', type: 'PRODUCT_VIEWED', productId: 'product_1' }).success, true);
+  assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_view_0002', type: 'PRODUCT_VIEWED' }).success, false);
+  assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_payment_01', type: 'PAYMENT_METHOD_SELECTED' }).success, true);
+});
+
+test('expense API validation requires positive amounts and a real date-time', () => {
+  assert.equal(bodySchemas.businessExpense.safeParse({ categoryId: 'category_1', amount: 50, description: 'Courier packaging', incurredAt: '2025-01-01T00:00:00.000Z' }).success, true);
+  assert.equal(bodySchemas.businessExpense.safeParse({ categoryId: 'category_1', amount: -1, description: 'Invalid amount', incurredAt: '2025-01-01T00:00:00.000Z' }).success, false);
 });
 
 const testDatabaseUrl = process.env.THINGLY_TEST_DATABASE_URL;
@@ -165,6 +176,9 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.equal(second.idempotentReplay, true);
       assert.equal(second.order.id, first.order.id);
       assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: ordinaryProductId } })).stock, 11);
+      const saved = await prisma.order.findUniqueOrThrow({ where: { id: first.order.id }, include: { items: true } });
+      assert.equal(Number(saved.items[0]?.unitCostSnapshot), 1000);
+      assert.equal(await prisma.inventoryMovement.count({ where: { referenceId: first.order.id, type: 'ORDER_SALE' } }), 1);
     });
 
     let onlineOrderId = '';
@@ -204,6 +218,10 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.ok(payment.verifiedAt);
       assert.equal(await prisma.orderStatusHistory.count({ where: { orderId: onlineOrderId } }), 2);
       assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.id, action: 'PAYMENT_VERIFIED', entityId: onlineOrderId } }), 1);
+      await repo.updateAdminOrder(onlineOrderId, admin.id, { refundAmount: 1000, paymentNotes: 'Integration refund record.' });
+      const refundRows = await prisma.refundRecord.findMany({ where: { orderId: onlineOrderId } });
+      assert.equal(refundRows.length, 1);
+      assert.equal(Number(refundRows[0]?.amount), 1000);
     });
 
     await t.test('COD delivered transitions to PAID', async () => {
@@ -308,12 +326,40 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.equal(productDemand?.successfulPurchases, 1);
       assert.equal(productDemand?.purchasedQuantity, 2);
       assert.equal(productDemand?.conversionRate, 100);
+
+      const businessAnalytics = new BusinessAnalyticsService(prisma);
+      const range = makeAnalyticsDateRange({ from: new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) });
+      const sales = await businessAnalytics.getSales(range);
+      assert.ok(sales.current.recognizedOrders >= 2);
+      assert.ok(sales.current.grossRevenue > 0);
+      const salesOrders = await businessAnalytics.getSalesOrders({ range, page: 1, pageSize: 1, status: 'DELIVERED', sort: 'newest' });
+      assert.ok(salesOrders.total >= 1);
+      assert.equal(salesOrders.orders.length, 1);
+      const customerReport = await businessAnalytics.getCustomers(range, 1, 25, 'spent');
+      assert.ok(customerReport.customers.some((customer) => customer.email === customerProfile!.email));
+      const productReport = await businessAnalytics.getProducts(range, 1, 25, 'revenue');
+      assert.ok(productReport.products.some((product) => product.productId === ordinaryProductId));
+      const expenseCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { slug: 'operations' } });
+      const expense = await businessAnalytics.createExpense({
+        categoryId: expenseCategory.id, amount: 75, description: `Integration fixture ${suffix}`,
+        vendor: prefix, incurredAt: new Date().toISOString(),
+      }, adminId);
+      const profitReport = await businessAnalytics.getProfit(range);
+      assert.ok(profitReport.current.estimatedGrossProfit !== null);
+      assert.equal(profitReport.current.actualNetProfit, null);
+      assert.ok(profitReport.current.recordedExpenses >= 75);
+      const updatedExpense = await businessAnalytics.updateExpense(expense.id, { amount: 100 }, adminId);
+      assert.equal(Number(updatedExpense.amount), 100);
+      await businessAnalytics.deleteExpense(expense.id, adminId);
+      const funnelReport = await businessAnalytics.getCartFunnel(range);
+      assert.equal(funnelReport.cartToOrderConversionRate, 100);
     });
   } finally {
     await prisma.order.deleteMany({ where: { customerEmail: { startsWith: prefix } } });
     await prisma.review.deleteMany({ where: { productId: { in: productIds } } });
     await prisma.user.deleteMany({ where: { email: { startsWith: prefix } } });
     await prisma.shoppingCart.deleteMany({ where: { customerEmail: { startsWith: prefix } } });
+    await prisma.inventoryMovement.deleteMany({ where: { productId: { in: productIds } } });
     await prisma.product.deleteMany({ where: { id: { in: productIds } } });
     await prisma.category.deleteMany({ where: { id: categoryId } });
     if (previousSettings) {

@@ -89,6 +89,10 @@ function createOrderNumber(): string {
   return `TH-${num}`;
 }
 
+function createInventoryEventKey(scope: string, referenceId: string, lineId: string): string {
+  return crypto.createHash('sha256').update(`${scope}:${referenceId}:${lineId}`).digest('hex');
+}
+
 function csvValue(value: unknown): string {
   let text = value === null || value === undefined ? '' : String(value);
   if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
@@ -191,7 +195,7 @@ export class StoreRepository {
     sessionHash: string;
     userId?: string;
     eventKey: string;
-    type: 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED';
+    type: 'PRODUCT_VIEWED' | 'CART_VIEWED' | 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED' | 'SHIPPING_INFO_ADDED' | 'PAYMENT_METHOD_SELECTED';
     productId?: string;
     variantId?: string;
     quantity?: number;
@@ -224,7 +228,9 @@ export class StoreRepository {
           if (!row || row.status !== 'ACTIVE') throw new AppError(404, 'This product is no longer available.');
           product = mapProductToDto(row);
           variant = input.variantId ? product.variants.find((candidate) => candidate.id === input.variantId) : undefined;
-          if (product.variants.length > 0 && !variant) throw new AppError(400, 'Choose a valid product option.');
+          if (['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED'].includes(input.type) && product.variants.length > 0 && !variant) {
+            throw new AppError(400, 'Choose a valid product option.');
+          }
           if (input.variantId && !variant) throw new AppError(404, 'This product option is no longer available.');
         }
 
@@ -1244,6 +1250,7 @@ export class StoreRepository {
         title: string;
         sku: string;
         price: number;
+        unitCostSnapshot?: number;
         quantity: number;
         image: string;
       }[] = [];
@@ -1281,6 +1288,9 @@ export class StoreRepository {
         }
 
         const unitPrice = roundMoney(variant ? variant.price : prod.basePrice);
+        const productRecord = productRows.find((row) => row.id === prod.id)!;
+        const variantRecord = variant ? productRecord.variants.find((row) => row.id === variant.id) : undefined;
+        const currentUnitCost = Number(variantRecord?.costPerItem ?? productRecord.costPerItem);
         resolvedItems.push({
           productId: prod.id,
           variantId: variant?.id,
@@ -1288,6 +1298,7 @@ export class StoreRepository {
           title: prod.title,
           sku: variant ? variant.sku : prod.sku,
           price: unitPrice,
+          ...(Number.isFinite(currentUnitCost) && currentUnitCost > 0 ? { unitCostSnapshot: roundMoney(currentUnitCost) } : {}),
           quantity: qty,
           image: getVariantImageSource(prod, variant),
         });
@@ -1425,6 +1436,9 @@ export class StoreRepository {
           orderStatus: 'PENDING',
           couponId: claimedCouponId ?? null,
           couponCode: couponDto?.code ?? null,
+          ...(normalizedPayload.marketingAttribution && Object.values(normalizedPayload.marketingAttribution).some(Boolean)
+            ? { attribution: { create: normalizedPayload.marketingAttribution } }
+            : {}),
           shippingAddressSnapshot: {
             ...normalizedPayload.shippingAddress,
             country: FIXED_CHECKOUT_COUNTRY,
@@ -1438,6 +1452,7 @@ export class StoreRepository {
               productSku: it.sku,
               productImage: it.image,
               unitPrice: roundMoney(it.price),
+              unitCostSnapshot: it.unitCostSnapshot ?? null,
               quantity: it.quantity,
               lineTotal: roundMoney(it.price * it.quantity),
             })),
@@ -1476,6 +1491,33 @@ export class StoreRepository {
           payments: { orderBy: { createdAt: 'desc' } },
         },
       });
+
+      const inventoryByLine = new Map<string, { productId: string; variantId?: string; quantity: number }>();
+      for (const item of resolvedItems) {
+        const lineKey = `${item.productId}:${item.variantId ?? 'base'}`;
+        const movement = inventoryByLine.get(lineKey);
+        if (movement) movement.quantity += item.quantity;
+        else inventoryByLine.set(lineKey, { productId: item.productId, variantId: item.variantId, quantity: item.quantity });
+      }
+      for (const [lineKey, movement] of inventoryByLine) {
+        const stockRow = movement.variantId
+          ? await tx.productVariant.findUnique({ where: { id: movement.variantId }, select: { stock: true } })
+          : await tx.product.findUnique({ where: { id: movement.productId }, select: { stock: true } });
+        const stockAfter = stockRow?.stock ?? 0;
+        await tx.inventoryMovement.create({ data: {
+          eventKey: createInventoryEventKey('sale', created.id, lineKey),
+          productId: movement.productId,
+          variantId: movement.variantId ?? null,
+          actorUserId: authUser?.uid ?? null,
+          type: 'ORDER_SALE',
+          quantityChange: -movement.quantity,
+          stockBefore: stockAfter + movement.quantity,
+          stockAfter,
+          referenceType: 'ORDER',
+          referenceId: created.id,
+          note: 'Inventory deducted at checkout.',
+        } });
+      }
 
       if (cartSessionHash) {
         const cart = await tx.shoppingCart.findUnique({ where: { sessionHash: cartSessionHash } });
@@ -1531,7 +1573,7 @@ export class StoreRepository {
           await tx.cartActivity.create({
             data: {
               cartId: cart.id,
-              eventKey: `order_${created.id}`,
+              eventKey: `order_${crypto.createHash('sha256').update(created.id).digest('hex').slice(0, 64)}`,
               type: 'ORDER_CONVERTED',
               quantity: resolvedItems.reduce((sum, item) => sum + item.quantity, 0),
             },
@@ -2020,6 +2062,24 @@ export class StoreRepository {
       },
       });
       await this.persistProductRelationsTx(tx, row.id, finalImages, imageNames, variants, tags);
+      if (variants.length > 0) {
+        for (const variant of variants) {
+          if (variant.stock <= 0) continue;
+          await tx.inventoryMovement.create({ data: {
+            eventKey: createInventoryEventKey('initial', row.id, variant.id),
+            productId: row.id, variantId: variant.id, actorUserId: actorUserId ?? null,
+            type: 'INITIAL_STOCK', quantityChange: variant.stock, stockBefore: 0, stockAfter: variant.stock,
+            referenceType: 'PRODUCT', referenceId: row.id, note: 'Opening stock entered when product was created.',
+          } });
+        }
+      } else if (row.stock > 0) {
+        await tx.inventoryMovement.create({ data: {
+          eventKey: createInventoryEventKey('initial', row.id, 'base'),
+          productId: row.id, actorUserId: actorUserId ?? null,
+          type: 'INITIAL_STOCK', quantityChange: row.stock, stockBefore: 0, stockAfter: row.stock,
+          referenceType: 'PRODUCT', referenceId: row.id, note: 'Opening stock entered when product was created.',
+        } });
+      }
       await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCT_CREATED', 'product', row.id, {
         title: row.name,
         sku: row.sku,
@@ -2078,6 +2138,15 @@ export class StoreRepository {
     const nextSlug = input.slug !== undefined ? slugify(String(input.slug)) : existingDto.slug;
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe('SELECT id FROM products WHERE id = ? FOR UPDATE', id);
+      const lockedProduct = await tx.product.findUnique({ where: { id }, include: PRODUCT_RELATIONS });
+      if (!lockedProduct) throw new AppError(404, 'Product not found.');
+      const lockedDto = mapProductToDto(lockedProduct);
+      const transactionVariants = input.variants !== undefined ? nextVariants : lockedDto.variants;
+      const transactionStockBefore = lockedDto.stock;
+      const transactionStockTarget = input.stock !== undefined ? requestedStock : transactionStockBefore;
+      const transactionTotalStock = computeTotalStock(transactionStockTarget, transactionVariants);
+      const beforeVariants = new Map(lockedDto.variants.map((variant) => [variant.id, variant.stock]));
       await tx.product.update({
         where: { id },
         data: {
@@ -2105,7 +2174,7 @@ export class StoreRepository {
             : decimalToNumber(existing.costPerItem),
         categoryId:
           input.categoryId !== undefined ? String(input.categoryId) : existing.categoryId,
-        stock: totalStock,
+        stock: transactionTotalStock,
         sku: input.sku !== undefined ? String(input.sku).trim().slice(0, 100) : existing.sku,
         status:
           input.status === 'draft'
@@ -2124,7 +2193,49 @@ export class StoreRepository {
         badgeMode: nextBadgeMode === 'manual' ? 'MANUAL' : nextBadgeMode === 'none' ? 'NONE' : 'AUTO',
         },
       });
-      await this.persistProductRelationsTx(tx, id, finalImages, nextImageNames, nextVariants, nextTags);
+      await this.persistProductRelationsTx(tx, id, finalImages, nextImageNames, transactionVariants, nextTags);
+      const nextVariantIds = new Set(transactionVariants.map((variant) => variant.id));
+      for (const previous of lockedDto.variants) {
+        if (nextVariantIds.has(previous.id) || previous.stock === 0) continue;
+        await tx.inventoryMovement.create({ data: {
+          productId: id, actorUserId: actorUserId ?? null, type: 'MANUAL_ADJUSTMENT',
+          quantityChange: -previous.stock, stockBefore: previous.stock, stockAfter: 0,
+          referenceType: 'PRODUCT', referenceId: id, note: 'Variant removed while editing product inventory.',
+        } });
+      }
+      for (const next of transactionVariants) {
+        const before = beforeVariants.get(next.id) ?? 0;
+        if (before === next.stock) continue;
+        await tx.inventoryMovement.create({ data: {
+          productId: id, variantId: next.id, actorUserId: actorUserId ?? null,
+          type: next.stock > before ? 'RESTOCK' : 'MANUAL_ADJUSTMENT',
+          quantityChange: next.stock - before, stockBefore: before, stockAfter: next.stock,
+          referenceType: 'PRODUCT', referenceId: id, note: 'Variant inventory changed while editing product.',
+        } });
+      }
+      if (lockedDto.variants.length === 0 && transactionVariants.length === 0 && transactionStockBefore !== transactionTotalStock) {
+        await tx.inventoryMovement.create({ data: {
+          productId: id, actorUserId: actorUserId ?? null,
+          type: transactionTotalStock > transactionStockBefore ? 'RESTOCK' : 'MANUAL_ADJUSTMENT',
+          quantityChange: transactionTotalStock - transactionStockBefore,
+          stockBefore: transactionStockBefore, stockAfter: transactionTotalStock,
+          referenceType: 'PRODUCT', referenceId: id, note: 'Product inventory changed while editing product.',
+        } });
+      }
+      if (lockedDto.variants.length > 0 && transactionVariants.length === 0 && transactionTotalStock > 0) {
+        await tx.inventoryMovement.create({ data: {
+          productId: id, actorUserId: actorUserId ?? null, type: 'RESTOCK',
+          quantityChange: transactionTotalStock, stockBefore: 0, stockAfter: transactionTotalStock,
+          referenceType: 'PRODUCT', referenceId: id, note: 'Stock transferred from variants to base product inventory.',
+        } });
+      }
+      if (lockedDto.variants.length === 0 && transactionVariants.length > 0 && transactionStockBefore > 0) {
+        await tx.inventoryMovement.create({ data: {
+          productId: id, actorUserId: actorUserId ?? null, type: 'MANUAL_ADJUSTMENT',
+          quantityChange: -transactionStockBefore, stockBefore: transactionStockBefore, stockAfter: 0,
+          referenceType: 'PRODUCT', referenceId: id, note: 'Base product stock transferred to variants.',
+        } });
+      }
       await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCT_UPDATED', 'product', id, {
         fields: Object.keys(input),
       });
@@ -2139,52 +2250,68 @@ export class StoreRepository {
     input: { stock?: number; variantId?: string },
     actorUserId?: string,
   ): Promise<Product> {
-    const existing = await this.prisma.product.findUnique({ where: { id }, include: PRODUCT_RELATIONS });
-    if (!existing) {
-      throw new AppError(404, 'Product not found.');
-    }
-    const dto = mapProductToDto(existing);
-    const variants = dto.variants.map((v) => ({ ...v }));
-
-    if (typeof input.variantId === 'string' && variants.length > 0) {
-      const idx = variants.findIndex((v) => v.id === input.variantId);
-      if (idx === -1) {
-        throw new AppError(404, 'Variant not found.');
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe('SELECT id FROM products WHERE id = ? FOR UPDATE', id);
+      const existing = await tx.product.findUnique({ where: { id }, include: PRODUCT_RELATIONS });
+      if (!existing) throw new AppError(404, 'Product not found.');
+      const dto = mapProductToDto(existing);
+      const variants = dto.variants.map((v) => ({ ...v }));
+      if (variants.length > 0) {
+        const variantIds = variants.map((variant) => variant.id).sort();
+        const placeholders = variantIds.map(() => '?').join(',');
+        await tx.$queryRawUnsafe(`SELECT id FROM product_variants WHERE id IN (${placeholders}) ORDER BY id FOR UPDATE`, ...variantIds);
       }
-      variants[idx].stock = Math.max(0, Math.floor(Number(input.stock ?? 0)));
-    } else if (variants.length > 0) {
-      const target = Math.max(0, Math.floor(Number(input.stock ?? 0)));
-      const current = computeTotalStock(dto.stock, variants);
-      const delta = target - current;
-      if (delta >= 0) {
-        variants[0].stock += delta;
-      } else {
-        let remaining = -delta;
-        for (const v of variants) {
-          if (remaining <= 0) break;
-          const cut = Math.min(v.stock, remaining);
-          v.stock -= cut;
-          remaining -= cut;
+
+      if (typeof input.variantId === 'string' && variants.length > 0) {
+        const idx = variants.findIndex((v) => v.id === input.variantId);
+        if (idx === -1) throw new AppError(404, 'Variant not found.');
+        variants[idx].stock = Math.max(0, Math.floor(Number(input.stock ?? 0)));
+      } else if (variants.length > 0) {
+        const target = Math.max(0, Math.floor(Number(input.stock ?? 0)));
+        const current = computeTotalStock(dto.stock, variants);
+        const delta = target - current;
+        if (delta >= 0) {
+          variants[0].stock += delta;
+        } else {
+          let remaining = -delta;
+          for (const variant of variants) {
+            if (remaining <= 0) break;
+            const cut = Math.min(variant.stock, remaining);
+            variant.stock -= cut;
+            remaining -= cut;
+          }
         }
       }
-    }
 
-    const finalStock = computeTotalStock(
-      Math.max(0, Math.floor(Number(input.stock ?? dto.stock))),
-      variants,
-    );
-
-    const updated = await this.prisma.$transaction(async (tx) => {
+      const finalStock = computeTotalStock(Math.max(0, Math.floor(Number(input.stock ?? dto.stock))), variants);
+      const oldVariants = new Map(dto.variants.map((variant) => [variant.id, variant.stock]));
       for (const variant of variants) {
         await tx.productVariant.update({ where: { id: variant.id }, data: { stock: variant.stock } });
+        const before = oldVariants.get(variant.id) ?? variant.stock;
+        if (before !== variant.stock) {
+          await tx.inventoryMovement.create({ data: {
+            productId: id, variantId: variant.id, actorUserId: actorUserId ?? null,
+            type: variant.stock > before ? 'RESTOCK' : 'MANUAL_ADJUSTMENT',
+            quantityChange: variant.stock - before, stockBefore: before, stockAfter: variant.stock,
+            referenceType: 'PRODUCT', referenceId: id, note: 'Admin inventory adjustment.',
+          } });
+        }
       }
       await tx.product.update({ where: { id }, data: { stock: finalStock } });
+      if (variants.length === 0 && dto.stock !== finalStock) {
+        await tx.inventoryMovement.create({ data: {
+          productId: id, actorUserId: actorUserId ?? null,
+          type: finalStock > dto.stock ? 'RESTOCK' : 'MANUAL_ADJUSTMENT',
+          quantityChange: finalStock - dto.stock, stockBefore: dto.stock, stockAfter: finalStock,
+          referenceType: 'PRODUCT', referenceId: id, note: 'Admin inventory adjustment.',
+        } });
+      }
       await this.recordAdminMutationTx(tx, actorUserId, 'PRODUCT_STOCK_UPDATED', 'product', id, {
         stock: finalStock,
         variantId: input.variantId ?? null,
       });
       return tx.product.findUniqueOrThrow({ where: { id }, include: PRODUCT_RELATIONS });
-    });
+    }, { isolationLevel: 'ReadCommitted', maxWait: 5000, timeout: 15000 });
 
     return mapProductToDto(updated);
   }
@@ -2498,10 +2625,17 @@ export class StoreRepository {
           if (item.variantId) {
             const variant = await tx.productVariant.findUnique({ where: { id: item.variantId } });
             if (variant && variant.productId === prod.id) {
+              const stockBefore = variant.stock;
               await tx.productVariant.update({
                 where: { id: variant.id },
                 data: { stock: { increment: item.quantity } },
               });
+              await tx.inventoryMovement.create({ data: {
+                eventKey: createInventoryEventKey('cancel', order.id, item.id),
+                productId: prod.id, variantId: variant.id, actorUserId: adminUserId, type: 'ORDER_CANCELLED',
+                quantityChange: item.quantity, stockBefore, stockAfter: stockBefore + item.quantity,
+                referenceType: 'ORDER', referenceId: order.id, note: 'Inventory restored after order cancellation.',
+              } });
               const aggregate = await tx.productVariant.aggregate({
                 where: { productId: prod.id },
                 _sum: { stock: true },
@@ -2509,7 +2643,14 @@ export class StoreRepository {
               nextStock = aggregate._sum.stock ?? 0;
             }
           } else {
+            const stockBefore = prod.stock;
             nextStock += item.quantity;
+            await tx.inventoryMovement.create({ data: {
+              eventKey: createInventoryEventKey('cancel', order.id, item.id),
+              productId: prod.id, actorUserId: adminUserId, type: 'ORDER_CANCELLED',
+              quantityChange: item.quantity, stockBefore, stockAfter: nextStock,
+              referenceType: 'ORDER', referenceId: order.id, note: 'Inventory restored after order cancellation.',
+            } });
           }
           const nextSales = Math.max(0, prod.salesCount - item.quantity);
           const nextBadge = resolveProductBadge(
@@ -2606,6 +2747,16 @@ export class StoreRepository {
           statusHistory: { orderBy: { createdAt: 'asc' } },
         },
       });
+
+      if (typeof input.refundAmount === 'number' && input.refundAmount > 0) {
+        await tx.refundRecord.create({ data: {
+          orderId,
+          recordedById: adminUserId,
+          amount: input.refundAmount.toFixed(2),
+          status: 'RECORDED',
+          note: input.paymentNotes?.trim().slice(0, 500) || 'Refund recorded by an administrator; payment provider settlement was not verified.',
+        } });
+      }
 
       const fulfillmentChanged = previousFulfillment !== nextFulfillment;
       const paymentChanged = order.paymentStatus !== nextPaymentStatus;

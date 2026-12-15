@@ -308,6 +308,15 @@ export interface CheckoutPayload {
   bkashNumber?: string;
   bkashTransactionId?: string;
   couponCode?: string;
+  marketingAttribution?: {
+    source?: string;
+    medium?: string;
+    campaign?: string;
+    term?: string;
+    content?: string;
+    landingPage?: string;
+    referrer?: string;
+  };
   items: CartItem[];
 }
 
@@ -332,7 +341,7 @@ export interface AnalyticsSummary {
 }
 
 export type CartStatus = 'ACTIVE' | 'ABANDONED' | 'CONVERTED';
-export type CartActivityKind = 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED' | 'ORDER_CONVERTED';
+export type CartActivityKind = 'PRODUCT_VIEWED' | 'CART_VIEWED' | 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED' | 'SHIPPING_INFO_ADDED' | 'PAYMENT_METHOD_SELECTED' | 'ORDER_CONVERTED';
 
 export interface CartAnalyticsLine {
   id: string;

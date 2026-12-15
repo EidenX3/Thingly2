@@ -1,5 +1,6 @@
 import { cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import type { UserProfile } from '../src/lib/types.ts';
 
 export const ALL_ADMIN_PERMISSIONS = [
   'view_analytics',
@@ -13,6 +14,13 @@ export const ALL_ADMIN_PERMISSIONS = [
   'manage_settings',
   'view_audit_logs',
 ] as const;
+
+export function hasAdminPermission(
+  user: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
+  permission: string,
+): boolean {
+  return user?.role === 'ADMIN' && Boolean(user.permissions?.includes(permission));
+}
 
 export class FirebaseConfigurationError extends Error {
   constructor(message = 'Firebase Admin is not configured. Check the Firebase server environment variables.') {

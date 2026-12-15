@@ -7,7 +7,7 @@ import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
-import { FirebaseConfigurationError, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
+import { FirebaseConfigurationError, hasAdminPermission, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
 import {
   deleteStoredMediaAsset,
   getMediaStorageProvider,
@@ -18,6 +18,7 @@ import {
 } from './server/media-storage.ts';
 import { checkDatabaseHealth, DatabaseUnavailableError, getPrisma } from './server/prisma.ts';
 import { AppError, StoreRepository } from './server/store-repository.ts';
+import { AnalyticsServiceError, BusinessAnalyticsService, makeAnalyticsDateRange } from './server/business-analytics.ts';
 import { bodySchemas, paramSchemas, querySchemas, validateBody, validateParams, validateQuery } from './server/validation.ts';
 import type {
   CheckoutPayload,
@@ -39,6 +40,21 @@ interface AuthedRequest extends Request {
 
 function getRepo(): StoreRepository {
   return new StoreRepository(getPrisma());
+}
+
+function getBusinessAnalytics(): BusinessAnalyticsService {
+  return new BusinessAnalyticsService(getPrisma());
+}
+
+function parseAnalyticsRange(input: { from?: unknown; to?: unknown }) {
+  try {
+    return makeAnalyticsDateRange({
+      ...(typeof input.from === 'string' ? { from: input.from } : {}),
+      ...(typeof input.to === 'string' ? { to: input.to } : {}),
+    });
+  } catch (error) {
+    throw new AppError(400, error instanceof Error ? error.message : 'Invalid analytics date range.');
+  }
 }
 
 const CART_SESSION_COOKIE = 'thingly_cart_session';
@@ -173,7 +189,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
 function requireAdmin(permission: string) {
   return async (req: AuthedRequest, res: Response, next: NextFunction) => {
   await requireAuth(req, res, () => {
-    if (req.authUser?.role !== 'ADMIN' || !req.authUser.permissions?.includes(permission)) {
+    if (!hasAdminPermission(req.authUser, permission)) {
       res.status(403).json({ error: 'Administrator permission required.' });
       return;
     }
@@ -531,6 +547,83 @@ export function createApp() {
     }),
   );
 
+  app.get('/api/admin/analytics/sales', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
+    res.json(await getBusinessAnalytics().getSales(parseAnalyticsRange(req.query)));
+  }));
+
+  app.get('/api/admin/analytics/sales/orders', requireAdmin('view_analytics'), validateQuery(querySchemas.salesOrders), asyncHandler(async (req, res) => {
+    res.json(await getBusinessAnalytics().getSalesOrders({
+      range: parseAnalyticsRange(req.query), page: Number(req.query.page), pageSize: Number(req.query.pageSize),
+      status: req.query.status as 'PENDING' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED' | undefined,
+      paymentMethod: req.query.paymentMethod as 'ONLINE' | 'COD' | undefined,
+      sort: req.query.sort as 'newest' | 'oldest' | 'amount',
+    }));
+  }));
+
+  app.get('/api/admin/analytics/customers', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
+    const sort = req.query.sort === 'orders' || req.query.sort === 'lastPurchase' ? req.query.sort : 'spent';
+    res.json(await getBusinessAnalytics().getCustomers(parseAnalyticsRange(req.query), Number(req.query.page), Number(req.query.pageSize), sort));
+  }));
+
+  app.get('/api/admin/analytics/products', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
+    const sort = ['units', 'cartAdds', 'conversion'].includes(String(req.query.sort)) ? req.query.sort as 'units' | 'cartAdds' | 'conversion' : 'revenue';
+    res.json(await getBusinessAnalytics().getProducts(parseAnalyticsRange(req.query), Number(req.query.page), Number(req.query.pageSize), sort));
+  }));
+
+  app.get('/api/admin/analytics/profit', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
+    res.json(await getBusinessAnalytics().getProfit(parseAnalyticsRange(req.query)));
+  }));
+
+  app.get('/api/admin/analytics/cart-funnel', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
+    res.json(await getBusinessAnalytics().getCartFunnel(parseAnalyticsRange(req.query)));
+  }));
+
+  app.get('/api/admin/analytics/cart', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsCart), asyncHandler(async (req, res) => {
+    const range = parseAnalyticsRange(req.query);
+    res.json(await getRepo().getCartAnalytics({
+      view: req.query.view as 'overview' | 'carts' | 'products' | 'customers' | 'abandoned',
+      from: range.start,
+      to: new Date(range.endExclusive.getTime() - 1),
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      status: req.query.status as 'ACTIVE' | 'ABANDONED' | 'CONVERTED' | undefined,
+      sort: req.query.sort as 'uniqueCustomers' | 'quantity' | 'activeCarts' | 'abandonedCarts' | 'potentialRevenue' | 'conversionRate',
+      page: Number(req.query.page),
+      pageSize: Number(req.query.pageSize),
+    }));
+  }));
+
+  app.get('/api/admin/expenses/categories', requireAdmin('view_analytics'), asyncHandler(async (_req, res) => {
+    res.json({ categories: await getBusinessAnalytics().listExpenseCategories() });
+  }));
+
+  app.post('/api/admin/expenses/categories', requireAdmin('manage_settings'), validateBody(bodySchemas.expenseCategory), asyncHandler(async (req: AuthedRequest, res) => {
+    res.status(201).json({ category: await getBusinessAnalytics().createExpenseCategory(req.body, req.authUser!.uid) });
+  }));
+
+  app.put('/api/admin/expenses/categories/:id', requireAdmin('manage_settings'), validateParams(paramSchemas.expenseId), validateBody(bodySchemas.expenseCategoryUpdate), asyncHandler(async (req: AuthedRequest, res) => {
+    res.json({ category: await getBusinessAnalytics().updateExpenseCategory(req.params.id, req.body, req.authUser!.uid) });
+  }));
+
+  app.get('/api/admin/expenses', requireAdmin('view_analytics'), validateQuery(querySchemas.expenses), asyncHandler(async (req, res) => {
+    res.json(await getBusinessAnalytics().listExpenses({
+      range: parseAnalyticsRange(req.query), page: Number(req.query.page), pageSize: Number(req.query.pageSize),
+      ...(typeof req.query.categoryId === 'string' ? { categoryId: req.query.categoryId } : {}),
+    }));
+  }));
+
+  app.post('/api/admin/expenses', requireAdmin('manage_settings'), validateBody(bodySchemas.businessExpense), asyncHandler(async (req: AuthedRequest, res) => {
+    res.status(201).json({ expense: await getBusinessAnalytics().createExpense(req.body, req.authUser!.uid) });
+  }));
+
+  app.put('/api/admin/expenses/:id', requireAdmin('manage_settings'), validateParams(paramSchemas.expenseId), validateBody(bodySchemas.businessExpenseUpdate), asyncHandler(async (req: AuthedRequest, res) => {
+    res.json({ expense: await getBusinessAnalytics().updateExpense(req.params.id, req.body, req.authUser!.uid) });
+  }));
+
+  app.delete('/api/admin/expenses/:id', requireAdmin('manage_settings'), validateParams(paramSchemas.expenseId), asyncHandler(async (req: AuthedRequest, res) => {
+    await getBusinessAnalytics().deleteExpense(req.params.id, req.authUser!.uid);
+    res.status(204).end();
+  }));
+
   app.get(
     '/api/admin/cart-analytics/export.csv',
     requireAdmin('view_analytics'),
@@ -868,6 +961,11 @@ export function createApp() {
         error: err.message,
         ...(err.fieldErrors ? { fieldErrors: err.fieldErrors } : {}),
       });
+      return;
+    }
+
+    if (err instanceof AnalyticsServiceError) {
+      res.status(err.statusCode).json({ error: err.message });
       return;
     }
 

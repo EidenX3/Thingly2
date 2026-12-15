@@ -86,12 +86,40 @@ enum ShoppingCartStatus {
 }
 
 enum CartActivityType {
+  PRODUCT_VIEWED
+  CART_VIEWED
   ITEM_ADDED
   QUANTITY_CHANGED
   ITEM_REMOVED
   CHECKOUT_STARTED
   CHECKOUT_DETAILS_UPDATED
   ORDER_CONVERTED
+  SHIPPING_INFO_ADDED
+  PAYMENT_METHOD_SELECTED
+}
+
+enum InventoryMovementType {
+  INITIAL_STOCK
+  ORDER_SALE
+  ORDER_CANCELLED
+  MANUAL_ADJUSTMENT
+  RESTOCK
+  RETURN_RESTOCK
+}
+
+enum RefundRecordStatus {
+  RECORDED
+  PENDING
+  FAILED
+  VOIDED
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  RECEIVED
+  REJECTED
+  COMPLETED
 }
 
 model User {
@@ -114,6 +142,10 @@ model User {
   orderHistory     OrderStatusHistory[]
   auditLogs        AuditLog[]
   shoppingCarts    ShoppingCart[]
+  recordedExpenses BusinessExpense[]
+  inventoryMovements InventoryMovement[]
+  refundRecords RefundRecord[]
+  returnsReviewed OrderReturn[] @relation("ReturnReviewer")
 
   @@index([phone])
   @@index([role])
@@ -194,6 +226,8 @@ model Product {
   reviews    Review[]
   cartLines  CartLine[]
   cartActivities CartActivity[]
+  inventoryMovements InventoryMovement[]
+  returnItems OrderReturnItem[]
 
   @@index([status, salesCount(sort: Desc)])
   @@index([categoryId, status])
@@ -210,6 +244,7 @@ model ProductVariant {
   sku         String   @unique @db.VarChar(100)
   price       Decimal  @db.Decimal(12, 2)
   stock       Int      @default(0)
+  costPerItem Decimal? @db.Decimal(12, 2)
   mediaId     String?  @db.VarChar(191)
   sortOrder   Int      @default(0)
   createdAt   DateTime @default(now())
@@ -220,6 +255,8 @@ model ProductVariant {
   orderItems OrderItem[]
   cartLines  CartLine[]
   cartActivities CartActivity[]
+  inventoryMovements InventoryMovement[]
+  returnItems OrderReturnItem[]
 
   @@index([productId, sortOrder])
   @@index([mediaId])
@@ -299,9 +336,13 @@ model Order {
   payments          Payment[]
   statusHistory     OrderStatusHistory[]
   shoppingCart      ShoppingCart?
+  attribution MarketingAttribution?
+  returns OrderReturn[]
+  refundRecords RefundRecord[]
 
   @@index([userId, createdAt(sort: Desc)])
   @@index([customerEmail])
+  @@index([customerEmail, createdAt])
   @@index([customerPhone, createdAt(sort: Desc)])
   @@index([orderStatus, createdAt(sort: Desc)])
   @@map("orders")
@@ -319,10 +360,12 @@ model OrderItem {
   unitPrice          Decimal  @db.Decimal(12, 2)
   quantity           Int
   lineTotal          Decimal  @db.Decimal(12, 2)
+  unitCostSnapshot   Decimal? @db.Decimal(12, 2)
 
   order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
   variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  returnItems OrderReturnItem[]
 
   @@index([orderId])
   @@index([productId])
@@ -557,6 +600,144 @@ model CartActivity {
   @@index([productId, type, createdAt])
   @@index([type, createdAt])
   @@map("cart_activities")
+}
+
+model ExpenseCategory {
+  id          String   @id @default(cuid()) @db.VarChar(191)
+  name        String   @unique @db.VarChar(100)
+  slug        String   @unique @db.VarChar(120)
+  description String?  @db.VarChar(255)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  expenses BusinessExpense[]
+
+  @@map("expense_categories")
+}
+
+model BusinessExpense {
+  id             String   @id @default(cuid()) @db.VarChar(191)
+  categoryId     String   @db.VarChar(191)
+  amount         Decimal  @db.Decimal(12, 2)
+  description    String   @db.VarChar(500)
+  vendor         String?  @db.VarChar(160)
+  reference      String?  @db.VarChar(120)
+  incurredAt     DateTime
+  recordedById   String?  @db.VarChar(191)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  category ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  recordedBy User? @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([incurredAt, categoryId])
+  @@index([categoryId, incurredAt])
+  @@map("business_expenses")
+}
+
+model InventoryMovement {
+  id              String                @id @default(cuid()) @db.VarChar(191)
+  eventKey        String?               @unique @db.VarChar(191)
+  productId       String?               @db.VarChar(191)
+  variantId       String?               @db.VarChar(191)
+  actorUserId     String?               @db.VarChar(191)
+  type            InventoryMovementType
+  quantityChange  Int
+  stockBefore     Int
+  stockAfter      Int
+  referenceType   String?               @db.VarChar(40)
+  referenceId     String?               @db.VarChar(191)
+  note            String?               @db.VarChar(500)
+  createdAt       DateTime              @default(now())
+
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([productId, createdAt])
+  @@index([variantId, createdAt])
+  @@index([type, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("inventory_movements")
+}
+
+model RefundRecord {
+  id              String            @id @default(cuid()) @db.VarChar(191)
+  orderId         String            @db.VarChar(191)
+  recordedById    String?           @db.VarChar(191)
+  amount          Decimal           @db.Decimal(12, 2)
+  status          RefundRecordStatus @default(RECORDED)
+  reference       String?           @db.VarChar(120)
+  note            String?           @db.VarChar(500)
+  createdAt       DateTime          @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  recordedBy User? @relation(fields: [recordedById], references: [id], onDelete: SetNull)
+
+  @@index([orderId, createdAt])
+  @@index([status, createdAt])
+  @@map("refund_records")
+}
+
+model OrderReturn {
+  id              String      @id @default(cuid()) @db.VarChar(191)
+  orderId         String      @db.VarChar(191)
+  status          ReturnStatus @default(REQUESTED)
+  reason          String      @db.VarChar(500)
+  reviewedById    String?     @db.VarChar(191)
+  refundAmount    Decimal     @default(0) @db.Decimal(12, 2)
+  requestedAt     DateTime    @default(now())
+  resolvedAt      DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  reviewedBy User? @relation("ReturnReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  items OrderReturnItem[]
+
+  @@index([orderId, createdAt])
+  @@index([status, createdAt])
+  @@map("order_returns")
+}
+
+model OrderReturnItem {
+  returnId       String  @db.VarChar(191)
+  orderItemId    String  @db.VarChar(191)
+  productId      String? @db.VarChar(191)
+  variantId      String? @db.VarChar(191)
+  quantity       Int
+  unitPrice      Decimal @db.Decimal(12, 2)
+  unitCostSnapshot Decimal? @db.Decimal(12, 2)
+
+  orderReturn OrderReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@id([returnId, orderItemId])
+  @@index([productId])
+  @@index([variantId])
+  @@map("order_return_items")
+}
+
+model MarketingAttribution {
+  id             String   @id @default(cuid()) @db.VarChar(191)
+  orderId        String   @unique @db.VarChar(191)
+  source         String?  @db.VarChar(160)
+  medium         String?  @db.VarChar(160)
+  campaign       String?  @db.VarChar(200)
+  term           String?  @db.VarChar(200)
+  content        String?  @db.VarChar(200)
+  landingPage    String?  @db.VarChar(512)
+  referrer       String?  @db.VarChar(512)
+  capturedAt     DateTime @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([source, capturedAt])
+  @@index([campaign, capturedAt])
+  @@map("marketing_attributions")
 }
 
 model CartAnalyticsSetting {

@@ -43,6 +43,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
     setAuthModalOpen,
     refreshStorefront,
     recordProductView,
+    trackCartActivity,
     toast,
   } = useStore();
 
@@ -111,6 +112,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
       setQuantity(1);
       setOpenAccordion('desc');
       recordProductView(product.id);
+      void trackCartActivity({ type: 'PRODUCT_VIEWED', productId: product.id });
       trackAnalyticsEvent('view_item', {
         currency: 'BDT',
         value: initialVariant?.price ?? product.basePrice,
@@ -125,7 +127,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
         }],
       });
     }
-  }, [categories, product?.id, recordProductView]);
+  }, [categories, product?.id, recordProductView, trackCartActivity]);
 
   if (!product) {
     return (

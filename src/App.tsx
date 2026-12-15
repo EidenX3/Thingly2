@@ -4,7 +4,7 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Navbar } from './components/Navbar.tsx';
 import { Footer } from './components/Footer.tsx';
 import { DrawersAndModals } from './components/DrawersAndModals.tsx';
-import { trackAnalyticsEvent } from './lib/analytics.ts';
+import { captureMarketingAttribution, trackAnalyticsEvent } from './lib/analytics.ts';
 import { getPageSeo, setSeoMetadata } from './lib/seo.ts';
 
 const HomePage = lazy(() => import('./pages/HomePage.tsx').then((module) => ({ default: module.HomePage })));
@@ -26,7 +26,7 @@ function PageLoadingState() {
 }
 
 function AppShell() {
-  const { route, products } = useStore();
+  const { route, products, isCartOpen, trackCartActivity } = useStore();
   const pathname = route.split('?')[0];
 
   useEffect(() => {
@@ -34,11 +34,16 @@ function AppShell() {
   }, [pathname, products]);
 
   useEffect(() => {
+    captureMarketingAttribution(window.location.search, pathname, document.referrer);
     trackAnalyticsEvent('page_view', {
       page_path: pathname,
       page_title: document.title,
     });
   }, [pathname]);
+
+  useEffect(() => {
+    if (isCartOpen) void trackCartActivity({ type: 'CART_VIEWED' });
+  }, [isCartOpen, trackCartActivity]);
 
   if (pathname.startsWith('/admin')) {
     return (

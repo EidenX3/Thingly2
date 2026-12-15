@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Item } from 'firebase/analytics';
 import { CheckCircle2, CreditCard, Lock, Smartphone, Truck, UserCheck, UserPlus } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
-import { trackAnalyticsEvent } from '../lib/analytics.ts';
+import { readMarketingAttribution, trackAnalyticsEvent } from '../lib/analytics.ts';
 import { ProductVisual } from '../components/ProductVisual.tsx';
 import {
   BKASH_SEND_MONEY_NUMBER,
@@ -190,6 +190,17 @@ export function CheckoutPage() {
     return () => window.clearTimeout(timer);
   }, [cart.length, route, customerEmail, customerName, phone, idempotencyKey, trackCartActivity]);
 
+  useEffect(() => {
+    if (cart.length === 0 || !route.startsWith('/checkout')) return;
+    void trackCartActivity({ type: 'PAYMENT_METHOD_SELECTED', eventKey: `payment_${idempotencyKey}_${paymentMethod}` });
+  }, [cart.length, route, idempotencyKey, paymentMethod, trackCartActivity]);
+
+  useEffect(() => {
+    if (cart.length === 0 || !route.startsWith('/checkout')) return;
+    if (![line1, city, stateRegion, postalCode].every((value) => value.trim().length > 0)) return;
+    void trackCartActivity({ type: 'SHIPPING_INFO_ADDED', eventKey: `shipping_${idempotencyKey}` });
+  }, [cart.length, route, idempotencyKey, line1, city, stateRegion, postalCode, trackCartActivity]);
+
   if (cart.length === 0) {
     return (
       <main className="max-w-3xl mx-auto px-4 sm:px-6 py-20 text-center">
@@ -279,6 +290,7 @@ export function CheckoutPage() {
       bkashNumber: paymentMethod === 'ONLINE' ? bkashNumber : undefined,
       bkashTransactionId: paymentMethod === 'ONLINE' ? bkashTransactionId : undefined,
       couponCode: appliedCoupon?.code,
+      marketingAttribution: readMarketingAttribution(),
       items: cart,
     };
 
