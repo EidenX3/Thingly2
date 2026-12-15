@@ -979,8 +979,9 @@ export class StoreRepository {
         const candidate = rawItem as { id?: unknown; type?: unknown; url?: unknown };
         const cleanUrl = typeof candidate.url === 'string' ? candidate.url.trim() : '';
         const type = candidate.type === 'video' ? 'video' : 'image';
+        const isHostingerReviewUpload = getStorageKeyFromUrl(cleanUrl)?.startsWith('reviews/') ?? false;
         const valid =
-          cleanUrl.startsWith('https://') &&
+          (/^https:\/\//i.test(cleanUrl) || isHostingerReviewUpload) &&
           (type === 'video' ? isSafeReviewVideoSource(cleanUrl) : isSafeReviewImageSource(cleanUrl));
         if (valid) {
           list.push({

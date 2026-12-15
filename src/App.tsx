@@ -1,9 +1,11 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { Navbar } from './components/Navbar.tsx';
 import { Footer } from './components/Footer.tsx';
 import { DrawersAndModals } from './components/DrawersAndModals.tsx';
+import { trackAnalyticsEvent } from './lib/analytics.ts';
+import { getPageSeo, setSeoMetadata } from './lib/seo.ts';
 
 const HomePage = lazy(() => import('./pages/HomePage.tsx').then((module) => ({ default: module.HomePage })));
 const ShopPage = lazy(() => import('./pages/ShopPage.tsx').then((module) => ({ default: module.ShopPage })));
@@ -24,8 +26,19 @@ function PageLoadingState() {
 }
 
 function AppShell() {
-  const { route } = useStore();
+  const { route, products } = useStore();
   const pathname = route.split('?')[0];
+
+  useEffect(() => {
+    setSeoMetadata(getPageSeo(pathname, products));
+  }, [pathname, products]);
+
+  useEffect(() => {
+    trackAnalyticsEvent('page_view', {
+      page_path: pathname,
+      page_title: document.title,
+    });
+  }, [pathname]);
 
   if (pathname.startsWith('/admin')) {
     return (

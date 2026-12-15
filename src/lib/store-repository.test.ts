@@ -33,6 +33,27 @@ test('checkout request validation drops client totals and rejects invalid line q
   assert.equal(bodySchemas.checkout.safeParse({ ...payload, items: [{ productId: 'prod-test', quantity: 0 }] }).success, false);
 });
 
+test('customer and admin review validation accepts safe Hostinger image and video upload paths', () => {
+  const customerReview = {
+    productId: 'prod-test',
+    rating: 5,
+    comment: 'A lovely addition to my room.',
+    media: [
+      { type: 'image', url: '/uploads/reviews/review-photo-a1b2.jpg' },
+      { type: 'video', url: '/uploads/reviews/review-video-a1b2.mp4' },
+    ],
+  };
+  assert.equal(bodySchemas.review.safeParse(customerReview).success, true);
+  assert.equal(bodySchemas.adminReview.safeParse({
+    ...customerReview,
+    authorName: 'Customer',
+  }).success, true);
+  assert.equal(bodySchemas.review.safeParse({
+    ...customerReview,
+    media: [{ type: 'image', url: '/uploads/reviews/../private.jpg' }],
+  }).success, false);
+});
+
 const testDatabaseUrl = process.env.THINGLY_TEST_DATABASE_URL;
 test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review integration', {
   skip: testDatabaseUrl ? false : 'Set THINGLY_TEST_DATABASE_URL to an isolated MySQL database ending in _test.',

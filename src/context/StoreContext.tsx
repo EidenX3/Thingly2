@@ -17,6 +17,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { requireFirebaseAuth } from '../lib/firebase.ts';
+import { trackAnalyticsEvent } from '../lib/analytics.ts';
 import {
   normalizeStoreSettings,
   pushRecentlyViewedProduct,
@@ -347,6 +348,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      trackAnalyticsEvent('add_to_cart', {
+        currency: 'BDT',
+        value: (variant?.price ?? product.basePrice) * quantity,
+        items: [{
+          item_id: variant?.sku || product.sku,
+          item_name: product.title,
+          item_brand: 'Thingly',
+          item_category: categories.find((category) => category.id === product.categoryId)?.name,
+          item_variant: variant?.name,
+          price: variant?.price ?? product.basePrice,
+          quantity,
+        }],
+      });
+
       setCart((prev) => {
         const existingIdx = prev.findIndex(
           (item) => item.productId === productId && item.variantId === targetVariantId,
@@ -366,7 +381,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast(`Added ${product.title} to your bag.`);
       if (openDrawer) setCartOpen(true);
     },
-    [products, toast],
+    [categories, products, toast],
   );
 
   const updateCartQty = useCallback(

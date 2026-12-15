@@ -1709,7 +1709,8 @@ var StoreRepository = class {
         const candidate = rawItem;
         const cleanUrl = typeof candidate.url === "string" ? candidate.url.trim() : "";
         const type = candidate.type === "video" ? "video" : "image";
-        const valid = cleanUrl.startsWith("https://") && (type === "video" ? isSafeReviewVideoSource(cleanUrl) : isSafeReviewImageSource(cleanUrl));
+        const isHostingerReviewUpload = getStorageKeyFromUrl(cleanUrl)?.startsWith("reviews/") ?? false;
+        const valid = (/^https:\/\//i.test(cleanUrl) || isHostingerReviewUpload) && (type === "video" ? isSafeReviewVideoSource(cleanUrl) : isSafeReviewImageSource(cleanUrl));
         if (valid) {
           list.push({
             id: typeof candidate.id === "string" && candidate.id.trim() ? candidate.id.trim().slice(0, 48) : `med-${crypto2.randomBytes(4).toString("hex")}`,
@@ -2589,7 +2590,17 @@ import { z } from "zod";
 var id = z.string().trim().min(1).max(191).regex(/^[A-Za-z0-9_-]+$/, "Invalid identifier.");
 var phone = z.string().trim().min(6).max(32).refine(isValidBangladeshPhoneNumber, "Enter a valid Bangladesh mobile number.");
 var email = z.string().trim().email().max(191);
-var mediaUrl = z.string().trim().url().max(512).refine((value) => value.startsWith("https://"), "Media URL must use HTTPS.");
+var localUploadMediaUrl = /^\/uploads\/(?:products|reviews)\/[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(png|jpe?g|webp|gif|mp4|webm|ogg|mov)$/i;
+var mediaUrl = z.string().trim().max(512).refine((value) => {
+  if (/^https:\/\//i.test(value)) {
+    try {
+      return new URL(value).protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+  return localUploadMediaUrl.test(value) && !value.includes("..");
+}, "Media must use HTTPS or a valid Hostinger uploads path.");
 var productMediaUrl = z.string().trim().max(512).refine(
   (value) => /^https:\/\//i.test(value) || /^\/products\/[a-z0-9._/-]+$/i.test(value) && !value.includes("..") || /^svg:[a-z0-9-]+$/i.test(value),
   "Use HTTPS, a public product image path, or a studio graphic token."
@@ -3387,6 +3398,136 @@ function attachFrontendRoutes(app2) {
       res.status(500).send("Production build missing dist/index.html. Run npm run build.");
     }
   };
+  const siteOrigin = (process.env.APP_URL || "https://thingly.store").replace(/\/+$/, "");
+  const htmlEscape = (value) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const replaceHeadMeta = (html, attribute, key, content) => {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const expression = new RegExp(`<meta\\s+${attribute}=["']${escapedKey}["'][^>]*\\/?\\s*>`, "i");
+    const tag = `<meta ${attribute}="${key}" content="${htmlEscape(content)}" />`;
+    return expression.test(html) ? html.replace(expression, tag) : html.replace("</head>", `  ${tag}
+  </head>`);
+  };
+  const renderSeoIndex = (input) => {
+    const indexFile = path2.join(distDir, "index.html");
+    if (!fs.existsSync(indexFile)) return null;
+    let html = fs.readFileSync(indexFile, "utf8");
+    const description = input.description.slice(0, 300);
+    html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${htmlEscape(input.title)}</title>`);
+    html = replaceHeadMeta(html, "name", "description", description);
+    html = replaceHeadMeta(html, "name", "robots", input.indexable === false ? "noindex,nofollow" : "index,follow");
+    html = replaceHeadMeta(html, "property", "og:site_name", "Thingly");
+    html = replaceHeadMeta(html, "property", "og:title", input.title);
+    html = replaceHeadMeta(html, "property", "og:description", description);
+    html = replaceHeadMeta(html, "property", "og:type", input.type);
+    html = replaceHeadMeta(html, "property", "og:url", input.url);
+    html = replaceHeadMeta(html, "property", "og:image", input.image);
+    html = replaceHeadMeta(html, "property", "og:image:alt", input.title);
+    html = replaceHeadMeta(html, "name", "twitter:card", "summary_large_image");
+    html = replaceHeadMeta(html, "name", "twitter:title", input.title);
+    html = replaceHeadMeta(html, "name", "twitter:description", description);
+    html = replaceHeadMeta(html, "name", "twitter:image", input.image);
+    const canonicalTag = `<link rel="canonical" href="${htmlEscape(input.url)}" />`;
+    const canonicalPattern = /<link\s+rel=["']canonical["'][^>]*\/?\s*>/i;
+    html = canonicalPattern.test(html) ? html.replace(canonicalPattern, canonicalTag) : html.replace("</head>", `  ${canonicalTag}
+  </head>`);
+    if (input.schema) {
+      const safeSchema = JSON.stringify(input.schema).replace(/</g, "\\u003c");
+      html = html.replace(/<script[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/i, "");
+      html = html.replace("</head>", `  <script id="thingly-seo-schema" type="application/ld+json">${safeSchema}</script>
+  </head>`);
+    }
+    return html;
+  };
+  app2.get("/robots.txt", (_req, res) => {
+    res.type("text/plain").send([
+      "User-agent: *",
+      "Allow: /",
+      "Disallow: /api/",
+      `Sitemap: ${siteOrigin}/sitemap.xml`,
+      ""
+    ].join("\n"));
+  });
+  app2.get("/sitemap.xml", asyncHandler(async (_req, res) => {
+    const products = await getPrisma().product.findMany({
+      where: { status: "ACTIVE" },
+      select: { slug: true, updatedAt: true },
+      orderBy: { updatedAt: "desc" }
+    });
+    const pages = [
+      { url: `${siteOrigin}/` },
+      { url: `${siteOrigin}/shop` },
+      { url: `${siteOrigin}/about` },
+      ...products.map((product) => ({
+        url: `${siteOrigin}/product/${encodeURIComponent(product.slug)}`,
+        lastmod: product.updatedAt.toISOString().slice(0, 10)
+      }))
+    ];
+    const entries = pages.map(
+      (page) => `  <url><loc>${page.url}</loc>${"lastmod" in page ? `<lastmod>${page.lastmod}</lastmod>` : ""}</url>`
+    ).join("\n");
+    res.type("application/xml").set("Cache-Control", "public, max-age=600").send(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${entries}
+</urlset>`
+    );
+  }));
+  app2.get("/product/:slug", asyncHandler(async (req, res) => {
+    const product = await getPrisma().product.findFirst({
+      where: { slug: req.params.slug, status: "ACTIVE" },
+      include: {
+        category: { select: { name: true } },
+        media: { where: { mediaType: "IMAGE" }, orderBy: { sortOrder: "asc" }, select: { url: true } }
+      }
+    });
+    if (!product) {
+      res.status(404);
+      const missingPage = renderSeoIndex({
+        title: "Product not found | Thingly",
+        description: "This product could not be found in the Thingly store.",
+        url: `${siteOrigin}/product/${encodeURIComponent(req.params.slug)}`,
+        image: `${siteOrigin}/products/hero_starry_projector_1797063300249.jpg`,
+        type: "website",
+        indexable: false
+      });
+      if (missingPage) res.type("html").send(missingPage);
+      else serveBuiltDist(res);
+      return;
+    }
+    const url = `${siteOrigin}/product/${encodeURIComponent(product.slug)}`;
+    const imagePath = product.media[0]?.url || "/products/hero_starry_projector_1797063300249.jpg";
+    const image = /^https:\/\//i.test(imagePath) ? imagePath : new URL(imagePath, siteOrigin).toString();
+    const description = (product.shortDescription || product.description).replace(/\s+/g, " ").trim();
+    const schema = {
+      "@context": "https://schema.org",
+      "@type": "Product",
+      name: product.name,
+      description,
+      sku: product.sku,
+      category: product.category.name,
+      image: product.media.map((media) => /^https:\/\//i.test(media.url) ? media.url : new URL(media.url, siteOrigin).toString()),
+      brand: { "@type": "Brand", name: "Thingly" },
+      offers: {
+        "@type": "Offer",
+        url,
+        priceCurrency: "BDT",
+        price: product.price.toString(),
+        availability: product.stock > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+        itemCondition: "https://schema.org/NewCondition"
+      }
+    };
+    const rating = Number(product.rating);
+    if (rating > 0 && product.reviewCount > 0) {
+      schema.aggregateRating = { "@type": "AggregateRating", ratingValue: rating, reviewCount: product.reviewCount };
+    }
+    const title = `${product.name} | Thingly`;
+    const html = renderSeoIndex({ title, description, url, image, type: "product", schema });
+    if (!html) {
+      res.status(500).send("Production build missing dist/index.html. Run npm run build.");
+      return;
+    }
+    res.type("html").send(html);
+  }));
   app2.use("/uploads", express.static(getMediaStorageDirectory(), {
     dotfiles: "deny",
     fallthrough: true,
@@ -3398,7 +3539,39 @@ function attachFrontendRoutes(app2) {
   }));
   if (IS_PRODUCTION) {
     app2.use(express.static(distDir, { index: false }));
-    app2.get("*", (_req, res) => serveBuiltDist(res));
+    app2.get("*", (req, res) => {
+      const pathname = req.path.replace(/\/+$/, "") || "/";
+      const isPrivate = pathname === "/checkout" || pathname === "/account" || pathname === "/track-order" || pathname.startsWith("/admin") || pathname.startsWith("/order/");
+      const page = pathname === "/" ? {
+        title: "Thingly | Aesthetic Room Decor & Ambient Lighting",
+        description: "Shop curated lifestyle objects, ambient lighting, kinetic desk sculptures, and thoughtful room decor from Thingly Bangladesh.",
+        url: `${siteOrigin}/`
+      } : pathname === "/shop" ? {
+        title: "Shop Lifestyle Objects & Ambient Lighting | Thingly",
+        description: "Browse ambient lighting, kinetic desk objects, and curated decor from Thingly. Delivery across Bangladesh.",
+        url: `${siteOrigin}/shop`
+      } : pathname === "/about" ? {
+        title: "About Thingly | Thoughtful Objects for Everyday Spaces",
+        description: "Learn about Thingly and our collection of expressive lifestyle objects, ambient lighting, and room decor.",
+        url: `${siteOrigin}/about`
+      } : {
+        title: isPrivate ? "Thingly | Your Store" : "Thingly | Page not found",
+        description: "Shop curated lifestyle objects, ambient lighting, kinetic desk sculptures, and thoughtful room decor from Thingly Bangladesh.",
+        url: `${siteOrigin}${pathname}`
+      };
+      const html = renderSeoIndex({
+        ...page,
+        image: `${siteOrigin}/products/hero_starry_projector_1797063300249.jpg`,
+        type: "website",
+        indexable: !isPrivate && (pathname === "/" || pathname === "/shop" || pathname === "/about")
+      });
+      if (!html) {
+        serveBuiltDist(res);
+        return;
+      }
+      if (!isPrivate && !["/", "/shop", "/about"].includes(pathname)) res.status(404);
+      res.type("html").send(html);
+    });
     return;
   }
   let viteMiddleware = null;

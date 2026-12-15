@@ -23,6 +23,7 @@ import {
   resolveVariantImageIndex,
 } from '../lib/catalog-utils.ts';
 import { readReviewMediaFiles } from '../lib/image-upload.ts';
+import { trackAnalyticsEvent } from '../lib/analytics.ts';
 import type { Order, ProductVariant, ReviewMediaItem } from '../lib/types.ts';
 
 interface ProductDetailPageProps {
@@ -110,8 +111,21 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
       setQuantity(1);
       setOpenAccordion('desc');
       recordProductView(product.id);
+      trackAnalyticsEvent('view_item', {
+        currency: 'BDT',
+        value: initialVariant?.price ?? product.basePrice,
+        items: [{
+          item_id: initialVariant?.sku || product.sku,
+          item_name: product.title,
+          item_brand: 'Thingly',
+          item_category: categories.find((category) => category.id === product.categoryId)?.name,
+          item_variant: initialVariant?.name,
+          price: initialVariant?.price ?? product.basePrice,
+          quantity: 1,
+        }],
+      });
     }
-  }, [product?.id, recordProductView]);
+  }, [categories, product?.id, recordProductView]);
 
   if (!product) {
     return (
@@ -211,7 +225,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
       setReviewComment('');
       setReviewMedia([]);
       await refreshStorefront();
-      toast('Review published.');
+      toast('Review submitted. It will appear after an admin approves it.');
     } catch {
       toast('Could not submit review.', 'error');
     } finally {
@@ -647,7 +661,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                               </span>
                               <input
                                 type="file"
-                                accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                              accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/ogg,video/quicktime"
                                 multiple
                                 disabled={uploadingMedia || reviewMedia.length >= 4}
                                 onChange={(e) => void handleMediaFilesChange(e)}

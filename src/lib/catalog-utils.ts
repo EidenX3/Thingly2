@@ -492,7 +492,8 @@ export function isSafeReviewImageSource(src: string | undefined | null): boolean
 export function isSafeUploadedImageDataUrl(src: string | undefined | null): boolean {
   if (!src || typeof src !== 'string') return false;
   const trimmed = src.trim();
-  if (!trimmed || trimmed.length > 2_000_000) return false;
+  // A 5MB raster image is about 6.7MB after base64 encoding.
+  if (!trimmed || trimmed.length > 7_000_000) return false;
   return RASTER_DATA_URL_RE.test(trimmed);
 }
 

@@ -5,7 +5,17 @@ import { isValidBangladeshPhoneNumber } from '../src/lib/catalog-utils.ts';
 const id = z.string().trim().min(1).max(191).regex(/^[A-Za-z0-9_-]+$/, 'Invalid identifier.');
 const phone = z.string().trim().min(6).max(32).refine(isValidBangladeshPhoneNumber, 'Enter a valid Bangladesh mobile number.');
 const email = z.string().trim().email().max(191);
-const mediaUrl = z.string().trim().url().max(512).refine((value) => value.startsWith('https://'), 'Media URL must use HTTPS.');
+const localUploadMediaUrl = /^\/uploads\/(?:products|reviews)\/[A-Za-z0-9][A-Za-z0-9._-]{0,159}\.(png|jpe?g|webp|gif|mp4|webm|ogg|mov)$/i;
+const mediaUrl = z.string().trim().max(512).refine((value) => {
+  if (/^https:\/\//i.test(value)) {
+    try {
+      return new URL(value).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+  return localUploadMediaUrl.test(value) && !value.includes('..');
+}, 'Media must use HTTPS or a valid Hostinger uploads path.');
 const productMediaUrl = z.string().trim().max(512).refine(
   (value) => /^https:\/\//i.test(value) || /^\/products\/[a-z0-9._/-]+$/i.test(value) && !value.includes('..') || /^svg:[a-z0-9-]+$/i.test(value),
   'Use HTTPS, a public product image path, or a studio graphic token.',

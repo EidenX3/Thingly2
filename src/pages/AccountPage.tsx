@@ -308,7 +308,7 @@ export function AccountPage() {
         return;
       }
       await refreshStorefront();
-      toast('Review published.');
+      toast('Review submitted. It will appear after an admin approves it.');
       setReviewTarget(null);
       setReviewComment('');
       setReviewMedia([]);
@@ -825,7 +825,7 @@ export function AccountPage() {
                   </span>
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/ogg,video/quicktime"
                     multiple
                     disabled={uploadingMedia || reviewMedia.length >= 4}
                     onChange={(e) => void handleOrderReviewMedia(e)}

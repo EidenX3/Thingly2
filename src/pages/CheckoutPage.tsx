@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import type { Item } from 'firebase/analytics';
 import { CheckCircle2, CreditCard, Lock, Smartphone, Truck, UserCheck, UserPlus } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
+import { trackAnalyticsEvent } from '../lib/analytics.ts';
 import { ProductVisual } from '../components/ProductVisual.tsx';
 import {
   BKASH_SEND_MONEY_NUMBER,
@@ -12,12 +14,36 @@ import {
   normalizePhoneNumber,
   validateCheckoutInput,
 } from '../lib/catalog-utils.ts';
-import type { CheckoutPayload, PaymentMethod } from '../lib/types.ts';
+import type { CartItem, Category, CheckoutPayload, PaymentMethod, Product } from '../lib/types.ts';
+
+function buildCheckoutAnalyticsItems(
+  cart: CartItem[],
+  products: Product[],
+  categories: Category[],
+): Item[] {
+  return cart.flatMap((cartItem) => {
+    const product = products.find((item) => item.id === cartItem.productId);
+    if (!product) return [];
+    const variant = product.variants.find((item) => item.id === cartItem.variantId);
+    const price = variant?.price ?? product.basePrice;
+    return [{
+      item_id: variant?.sku || product.sku,
+      item_name: product.title,
+      item_brand: 'Thingly',
+      item_category: categories.find((item) => item.id === product.categoryId)?.name,
+      item_variant: variant?.name,
+      price,
+      quantity: cartItem.quantity,
+    }];
+  });
+}
 
 export function CheckoutPage() {
   const {
+    route,
     cart,
     products,
+    categories,
     settings,
     appliedCoupon,
     user,
@@ -128,6 +154,16 @@ export function CheckoutPage() {
   }, [customerEmail, phone, user]);
 
   const totals = calculateCartTotals(cart, products, settings, 'STANDARD', appliedCoupon);
+
+  useEffect(() => {
+    if (cart.length === 0 || !route.startsWith('/checkout')) return;
+    trackAnalyticsEvent('begin_checkout', {
+      currency: 'BDT',
+      value: totals.subtotal - totals.discountAmount,
+      coupon: appliedCoupon?.code,
+      items: buildCheckoutAnalyticsItems(cart, products, categories),
+    });
+  }, [route, cart, products, categories, appliedCoupon?.code, totals.total]);
 
   if (cart.length === 0) {
     return (
@@ -244,6 +280,16 @@ export function CheckoutPage() {
         toast(data.error || 'Checkout failed.', 'error');
         return;
       }
+
+      trackAnalyticsEvent('purchase', {
+        currency: 'BDT',
+        value: totals.subtotal - totals.discountAmount,
+        transaction_id: data.order.orderNumber,
+        coupon: appliedCoupon?.code,
+        shipping: totals.shippingAmount,
+        tax: totals.taxAmount,
+        items: buildCheckoutAnalyticsItems(cart, products, categories),
+      });
 
       setIdempotencyKey(
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
