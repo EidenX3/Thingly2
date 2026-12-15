@@ -527,13 +527,13 @@ export function BusinessIntelligence() {
   if (!user?.permissions?.includes('view_analytics')) return <p role="alert" className={panel}>Analytics access requires the View Analytics permission.</p>;
   return <div className="space-y-4">
     <nav aria-label="Business intelligence reports" className="flex flex-wrap gap-2">{Object.entries(tabs).map(([id, label]) => <button key={id} aria-current={tab === id ? 'page' : undefined} className={button + (tab === id ? ' border-indigo-500 bg-indigo-50 text-indigo-700' : ' bg-white')} onClick={() => navigate(base + '/' + id)}>{label}</button>)}</nav>
-    <div className={panel + ' flex flex-wrap items-end gap-3'}>
+    {tab !== 'exports' && <div className={panel + ' flex flex-wrap items-end gap-3'}>
       <Select label="Reporting period" value={period} options={periods} onChange={(value) => setPeriod(value as Period)} />
       {period === 'custom' && <><label className="grid gap-1 text-xs">From<input className={input} type="date" value={custom.from} onChange={(event) => setCustom({ ...custom, from: event.target.value })} /></label><label className="grid gap-1 text-xs">To<input className={input} type="date" value={custom.to} onChange={(event) => setCustom({ ...custom, to: event.target.value })} /></label></>}
       {previous && <div className="text-xs text-gray-600"><p>{range.from} to {range.to} · Asia/Dhaka</p><p>Previous period {previous.from} to {previous.to}</p></div>}
-    </div>
-    {!previous ? <p role="alert">Choose a valid reporting period of up to 366 days.</p> :
-      tab === 'exports' ? <BusinessExportCentre range={range} /> : <div key={tab + range.from + range.to}>
+    </div>}
+    {tab === 'exports' ? <BusinessExportCentre range={range} /> : !previous ? <p role="alert">Choose a valid reporting period of up to 366 days.</p> :
+      <div key={tab + range.from + range.to}>
         {tab === 'overview' && <Overview range={range} previous={previous} />}
         {tab === 'sales' && <Sales range={range} />}
         {tab === 'customers' && <Customers range={range} />}

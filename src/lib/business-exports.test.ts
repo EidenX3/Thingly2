@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Writable } from 'node:stream';
+import { inflateRawSync } from 'node:zlib';
 import { JWT } from 'google-auth-library';
 import { exportCell } from '../../server/business-export-data.ts';
 import { csvCell,renderExport } from '../../server/business-export-formats.ts';
@@ -8,9 +9,33 @@ import { canExport,exportPermissions } from '../../server/business-export-jobs.t
 import { reportTable } from '../../server/business-export-reports.ts';
 import { sheetsTitle,writeSheets } from '../../server/business-export-sheets.ts';
 import type { ExportSelection } from './business-export-options.ts';
+import { calendarComparison,exportPresetDates } from './business-export-dates.ts';
+import { makeAnalyticsDateRange } from '../../server/business-analytics.ts';
 
 const selection:ExportSelection = { mode:'records',format:'csv',from:'2026-12-14',to:'2026-12-16',modules:[],
   datasets:['orders','payments'],includeBreakdowns:false,includeContact:false };
+
+function zipFiles(file: Buffer) {
+  const end=file.lastIndexOf(Buffer.from([0x50,0x4b,0x05,0x06]));
+  let offset=file.readUInt32LE(end+16);
+  if (offset===0xffffffff || file.readUInt32LE(end-20)===0x07064b50) {
+    const zip64=Number(file.readBigUInt64LE(end-12));
+    offset=Number(file.readBigUInt64LE(zip64+48));
+  }
+  const result=new Map<string,Buffer>();
+  while (file.readUInt32LE(offset)===0x02014b50) {
+    const compression=file.readUInt16LE(offset+10);
+    const bytes=file.readUInt32LE(offset+20);
+    const nameLength=file.readUInt16LE(offset+28);
+    const local=file.readUInt32LE(offset+42);
+    const name=file.toString('utf8',offset+46,offset+46+nameLength);
+    const start=local+30+file.readUInt16LE(local+26)+file.readUInt16LE(local+28);
+    const payload=file.subarray(start,start+bytes);
+    result.set(name,compression===8 ? inflateRawSync(payload) : payload);
+    offset+=46+nameLength+file.readUInt16LE(offset+30)+file.readUInt16LE(offset+32);
+  }
+  return result;
+}
 
 test('record downloads require dataset permissions and contact and Sheets access require additional grants',() => {
   assert.deepEqual(exportPermissions(selection),['view_analytics','manage_orders','verify_payments']);
@@ -32,7 +57,7 @@ test('CSV quotes text and prevents spreadsheet formulas, while obvious credentia
 
 test('PDF, TXT, CSV archive and JSON encode export records',async () => {
   const tables=[reportTable('Sales','Sales definition.',[{name:'ঢাকা Tea',value:25}]),reportTable('No rows','Empty data.',[],['id'])];
-  const output=async (mode:'pdf'|'txt'|'json'|'csv') => {
+  const output=async (mode:'pdf'|'txt'|'json'|'csv'|'package') => {
     const buffers:Buffer[]=[];
     await renderExport(mode,tables,new Writable({write(chunk,_enc,done) {buffers.push(chunk);done();}}));
     return Buffer.concat(buffers);
@@ -46,6 +71,24 @@ test('PDF, TXT, CSV archive and JSON encode export records',async () => {
   assert.equal(csv.subarray(0,2).toString(),'PK');
   assert.ok(csv.includes('1-sales.csv'));
   assert.ok(csv.includes('2-no-rows.csv'));
+  const archive=await output('package');
+  for (const entry of ['business-performance.pdf','business-summary.txt','business-data.json','1-sales.csv','2-no-rows.csv','data-dictionary.json']) {
+    assert.ok(archive.includes(entry),entry);
+  }
+  const files=zipFiles(archive);
+  assert.match(files.get('business-performance.pdf')!.subarray(0,8).toString(),/^%PDF-/);
+  assert.match(files.get('business-summary.txt')!.toString(),/Sales definition/);
+  assert.match(files.get('1-sales.csv')!.toString(),/ঢাকা Tea/);
+  assert.deepEqual(JSON.parse(files.get('business-data.json')!.toString()).datasets[0].rows,json.datasets[0].rows);
+});
+
+test('export dates support Dhaka weeks, leap-year comparison and multi-year ranges',() => {
+  const now=new Date('2024-03-03T19:00:00Z');
+  assert.deepEqual(exportPresetDates('week',now),{from:'2024-03-04',to:'2024-03-04'});
+  assert.deepEqual(exportPresetDates('previousWeek',now),{from:'2024-02-26',to:'2024-03-03'});
+  assert.deepEqual(calendarComparison({from:'2024-03-01',to:'2024-03-10'},'month'),{from:'2024-02-01',to:'2024-02-29'});
+  assert.deepEqual(calendarComparison({from:'2025-03-01',to:'2025-03-10'},'year'),{from:'2024-01-01',to:'2024-12-31'});
+  assert.equal(makeAnalyticsDateRange({from:'2021-01-01',to:'2025-12-31',allowLongRange:true}).fromDate,'2021-01-01');
 });
 
 test('Google Sheets writes separate worksheets and uses literal values',async (context) => {
@@ -74,4 +117,25 @@ test('Google Sheets writes separate worksheets and uses literal values',async (c
   } finally {
     names.forEach((name,index) => { if (prior[index] === undefined) delete process.env[name]; else process.env[name]=prior[index]; });
   }
+});
+
+test('Sheets OAuth destinations create a workbook and only refresh tracked worksheets',async (context) => {
+  const requests:Record<string,any>[]=[];
+  const auth={getAccessToken:async () => ({token:'fixture-oauth'})};
+  const title=sheetsTitle('Orders','job-prior-one',0);
+  context.mock.method(globalThis,'fetch',async (url:string,init:RequestInit) => {
+    if (url==='https://sheets.googleapis.com/v4/spreadsheets') return Response.json({spreadsheetId:'newWorkbookExample'});
+    if (init.method==='GET') return Response.json({sheets:[{properties:{sheetId:8,title}},{properties:{sheetId:9,title:'Other sheet'}}]});
+    const body=JSON.parse(String(init.body));
+    requests.push(...body.requests);
+    return Response.json({replies:body.requests.map((request:Record<string,unknown>) => request.addSheet
+      ? {addSheet:{properties:{sheetId:20}}} : request.duplicateSheet ? {duplicateSheet:{properties:{sheetId:21}}} : {})});
+  });
+  const datasets=[reportTable('Orders','Recorded orders.',[{id:'new-order',amount:'42.50'}])];
+  assert.match(await writeSheets('job-fresh',datasets,async () => {},{auth}),/newWorkbookExample/);
+  assert.match(await writeSheets('job-refresh',datasets,async () => {},{auth,spreadsheet:'existingWorkbook',priorJobId:'job-prior-one',previousSheets:[{sheetId:8,title}]}),/gid=20/);
+  assert.match(await writeSheets('job-append',datasets,async () => {},{auth,spreadsheet:'existingWorkbook',priorJobId:'job-prior-one',previousSheets:[{sheetId:8,title}],append:true}),/gid=21/);
+  assert.deepEqual(requests.filter((entry) => entry.deleteSheet).map((entry) => entry.deleteSheet.sheetId),[8,8]);
+  assert.equal(requests.find((entry) => entry.duplicateSheet)?.duplicateSheet.sourceSheetId,8);
+  assert.equal(requests.find((entry) => entry.appendCells)?.appendCells.rows[0].values[1].userEnteredValue.numberValue,42.5);
 });

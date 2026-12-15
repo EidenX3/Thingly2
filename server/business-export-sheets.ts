@@ -18,11 +18,36 @@ export function sheetsTitle(title: string, jobId: string, index: number) {
   return jobId.slice(-8) + ' ' + (index+1) + ' ' + title.replace(/[\[\]:*?/\\]/g,' ').trim().slice(0,75);
 }
 
-export async function writeSheets(jobId: string, datasets: Dataset[], check: () => Promise<void>): Promise<string> {
+export interface SheetsDestination {
+  auth: { getAccessToken(): Promise<{token?:string | null}> };
+  spreadsheet?: string;
+  priorJobId?: string;
+  previousSheets?: OwnedSheet[];
+  append?: boolean;
+}
+export type OwnedSheet = {sheetId:number;title:string};
+const decimalColumns = new Set(['subtotal','discount','deliveryCharge','taxAmount','total','refundedAmount','refundAmount','price','compareAtPrice',
+  'costPerItem','unitPrice','lineTotal','unitCostSnapshot','amount','deliveryCost','returnCost','discountValue','minimumOrderValue','maximumDiscount']);
+
+export async function writeSheets(jobId: string, datasets: Dataset[], check: () => Promise<void>, destination?: SheetsDestination,
+  onWritten?: (sheets: OwnedSheet[]) => void): Promise<string> {
   const config = settings();
-  if (!config) throw new AnalyticsServiceError('Configure the export spreadsheet and its Google service account first.',409);
-  const auth = new JWT({ email:config.email,key:config.key,scopes:['https://www.googleapis.com/auth/spreadsheets'] });
-  const base = 'https://sheets.googleapis.com/v4/spreadsheets/' + config.spreadsheet + ':batchUpdate';
+  if (!destination && !config) throw new AnalyticsServiceError('Configure the export spreadsheet and its Google service account first.',409);
+  const auth = destination?.auth ?? new JWT({ email:config!.email,key:config!.key,scopes:['https://www.googleapis.com/auth/spreadsheets'] });
+  const api = 'https://sheets.googleapis.com/v4/spreadsheets';
+  let spreadsheet = destination ? destination.spreadsheet : config!.spreadsheet;
+  async function google<T>(url:string,method:string,body?:object):Promise<T> {
+    const token = await auth.getAccessToken().catch(() => null);
+    if (!token?.token) throw new AnalyticsServiceError('Reconnect Google Sheets or check the service account credentials.',502);
+    const response = await fetch(url,{method,signal:AbortSignal.timeout(20000),headers:{Authorization:'Bearer '+token.token,'Content-Type':'application/json'},
+      ...(body ? {body:JSON.stringify(body)} : {})});
+    if (!response.ok) throw new AnalyticsServiceError('Google Sheets denied access to this destination. Confirm that the connected account can edit it.',502);
+    return response.json() as Promise<T>;
+  }
+  await check();
+  if (!spreadsheet) spreadsheet = (await google<{spreadsheetId:string}>(api,'POST',{properties:{title:'Thingly Business Report '+jobId.slice(-8)}})).spreadsheetId;
+  if (!/^[\w-]{10,120}$/.test(spreadsheet ?? '')) throw new AnalyticsServiceError('Google did not provide a valid workbook ID.',502);
+  const base = api + '/' + spreadsheet + ':batchUpdate';
   async function send(requests: object[]) {
     for (let attempt = 0; attempt < 4; attempt++) {
       const token = await auth.getAccessToken().catch(() => null);
@@ -36,25 +61,42 @@ export async function writeSheets(jobId: string, datasets: Dataset[], check: () 
         if (response.status === 403 || response.status === 404) throw new AnalyticsServiceError('Give the Sheets service account Editor access to the configured spreadsheet and enable its API.',502);
         throw new AnalyticsServiceError('Google Sheets rejected the export. Check workbook capacity and service limits.',502);
       }
-      return response.json() as Promise<{ replies?: { addSheet?: { properties?: { sheetId:number } } }[] }>;
+      return response.json() as Promise<{ replies?: { addSheet?: { properties?: { sheetId:number } }; duplicateSheet?: { properties?: { sheetId:number } } }[] }>;
     }
     throw new AnalyticsServiceError('Google Sheets write quota was exceeded.',429);
   }
   await check();
-  const created = await send(datasets.map((dataset,index) => ({ addSheet:{ properties:{
+  let prior: OwnedSheet[] = [];
+  if (destination?.priorJobId) {
+    if (!destination.previousSheets?.length) throw new AnalyticsServiceError('This workbook predates worksheet tracking. Add a fresh export to the workbook first.',409);
+    const data = await google<{sheets:{properties:{sheetId:number;title:string}}[]}>(api+'/'+spreadsheet+'?fields=sheets.properties(sheetId,title)','GET');
+    prior=[...destination.previousSheets];
+    if (!prior.every((sheet) => data.sheets.some(({properties}) => sheet.sheetId===properties.sheetId && sheet.title===properties.title))) {
+      throw new AnalyticsServiceError('A previous export worksheet was removed or renamed. Add a fresh export to the workbook.',409);
+    }
+    if (destination.append) {
+      const mapped=datasets.map((dataset,index) => prior.find((sheet) => sheet.title===sheetsTitle(dataset.title,destination.priorJobId!,index)));
+      if (mapped.length!==prior.length || mapped.some((sheet) => !sheet)) throw new AnalyticsServiceError('Append requires the original worksheet layout.',409);
+      prior=mapped as typeof prior;
+    }
+  }
+  const created = await send(datasets.map((dataset,index) => destination?.append ? {duplicateSheet:{sourceSheetId:prior[index].sheetId,
+    newSheetName:sheetsTitle(dataset.title,jobId,index)}} : ({ addSheet:{ properties:{
     title:sheetsTitle(dataset.title,jobId,index),hidden:true,
     gridProperties:{rowCount:2,columnCount:Math.max(1,dataset.columns.length),frozenRowCount:1},
   } } })));
-  const ids = created.replies?.map((reply) => reply.addSheet?.properties?.sheetId) ?? [];
+  const ids = created.replies?.map((reply) => reply.addSheet?.properties?.sheetId ?? reply.duplicateSheet?.properties?.sheetId) ?? [];
   const known = ids.filter((id): id is number => typeof id === 'number');
+  let publishing = false;
   try {
     if (known.length !== datasets.length) throw new AnalyticsServiceError('Google Sheets did not confirm every export worksheet.',502);
+    if (destination?.append) await send(known.map((sheetId) => ({updateSheetProperties:{properties:{sheetId,hidden:true},fields:'hidden'}})));
     for (const [index,dataset] of datasets.entries()) {
       const sheetId = known[index];
       const header = dataset.columns.map((name) => ({ userEnteredValue:{ stringValue:name }, userEnteredFormat:{
         backgroundColor:{red:0.15,green:0.13,blue:0.27},textFormat:{foregroundColor:{red:1,green:1,blue:1},bold:true},
       } }));
-      if (header.length) await send([{ updateCells:{ start:{sheetId,rowIndex:0,columnIndex:0},rows:[{values:header}],fields:'userEnteredValue,userEnteredFormat' } }]);
+      if (header.length && !destination?.append) await send([{ updateCells:{ start:{sheetId,rowIndex:0,columnIndex:0},rows:[{values:header}],fields:'userEnteredValue,userEnteredFormat' } }]);
       for await (const batch of dataset.batches()) {
         await check();
         if (!batch.length || !header.length) continue;
@@ -62,6 +104,7 @@ export async function writeSheets(jobId: string, datasets: Dataset[], check: () 
           const value = row[key];
           if (typeof value === 'number') return { userEnteredValue:{numberValue:value} };
           if (typeof value === 'boolean') return { userEnteredValue:{boolValue:value} };
+          if (typeof value==='string' && decimalColumns.has(key) && /^-?\d{1,12}(?:\.\d{1,2})?$/.test(value)) return {userEnteredValue:{numberValue:Number(value)}};
           // A stringValue is literal even when it begins with a formula marker.
           return value == null ? {} : { userEnteredValue:{stringValue:value} };
         }) }));
@@ -72,10 +115,13 @@ export async function writeSheets(jobId: string, datasets: Dataset[], check: () 
       }
     }
     await check();
-    await send(known.map((sheetId) => ({ updateSheetProperties:{ properties:{sheetId,hidden:false},fields:'hidden' } })));
-    return 'https://docs.google.com/spreadsheets/d/' + config.spreadsheet + '/edit#gid=' + known[0];
+    publishing = true;
+    await send([...known.map((sheetId) => ({ updateSheetProperties:{ properties:{sheetId,hidden:false},fields:'hidden' } })),
+      ...prior.map(({sheetId}) => ({deleteSheet:{sheetId}}))]);
+    onWritten?.(known.map((sheetId,index) => ({sheetId,title:sheetsTitle(datasets[index].title,jobId,index)})));
+    return 'https://docs.google.com/spreadsheets/d/' + spreadsheet + '/edit#gid=' + known[0];
   } catch (error) {
-    if (known.length) await send(known.map((sheetId) => ({deleteSheet:{sheetId}}))).catch(() => {});
+    if (!publishing && known.length) await send(known.map((sheetId) => ({deleteSheet:{sheetId}}))).catch(() => {});
     throw error;
   }
 }

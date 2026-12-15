@@ -36,6 +36,7 @@ export function makeAnalyticsDateRange(input: {
   from?: string;
   to?: string;
   now?: Date;
+  allowLongRange?: boolean;
 }): AnalyticsDateRange {
   const endDay = input.to ?? formatDhakaDate(input.now ?? new Date());
   const endDayStart = parseDate(endDay);
@@ -44,7 +45,7 @@ export function makeAnalyticsDateRange(input: {
   const start = parseDate(startDay);
   if (start >= endExclusive) throw new Error('The start date must be on or before the end date.');
   const duration = endExclusive.getTime() - start.getTime();
-  if (duration > 366 * DAY_MS) throw new Error('Analytics date ranges cannot exceed 366 days.');
+  if (!input.allowLongRange && duration > 366 * DAY_MS) throw new Error('Analytics date ranges cannot exceed 366 days.');
   return {
     fromDate: startDay,
     toDate: endDay,
@@ -111,7 +112,8 @@ export class BusinessAnalyticsService {
 
   private async financialTotals(start: Date, endExclusive: Date) {
     const rows = await this.prisma.$queryRawUnsafe<NumericRow[]>(
-      `SELECT COUNT(*) AS totalOrders,COUNT(DISTINCT CASE WHEN ${recognizedSql} THEN o.id END) AS recognizedOrders,
+      `SELECT COUNT(*) AS totalOrders,COUNT(CASE WHEN o.orderStatus='DELIVERED' AND ${recognizedSql} THEN 1 END) AS completedOrders,
+        COUNT(DISTINCT CASE WHEN ${recognizedSql} THEN o.id END) AS recognizedOrders,
         COALESCE(SUM(CASE WHEN ${recognizedSql} THEN o.subtotal ELSE 0 END), 0) AS grossRevenue,
         COALESCE(SUM(CASE WHEN ${recognizedSql} THEN GREATEST(o.total - o.refundedAmount, 0) ELSE 0 END), 0) AS netRevenue,
         COALESCE(SUM(CASE WHEN o.orderStatus = 'CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelledOrders,
@@ -136,6 +138,7 @@ export class BusinessAnalyticsService {
     const netRevenue = asNumber(row.netRevenue);
     return {
       recognizedOrders,
+      completedOrders: asNumber(row.completedOrders),
       totalOrders: asNumber(row.totalOrders),
       grossRevenue,
       netRevenue,
@@ -149,7 +152,7 @@ export class BusinessAnalyticsService {
   }
 
   async getSales(range: AnalyticsDateRange) {
-    const [current, previous, daily, products, paymentMethods, categories, orderStatuses] = await Promise.all([
+    const [current, previous, daily, products, paymentMethods, categories, orderStatuses, variants] = await Promise.all([
       this.financialTotals(range.start, range.endExclusive),
       this.financialTotals(range.previousStart, range.previousEndExclusive),
       this.prisma.$queryRawUnsafe<NumericRow[]>(
@@ -189,6 +192,12 @@ export class BusinessAnalyticsService {
          FROM orders o WHERE o.createdAt >= ? AND o.createdAt < ?
          GROUP BY o.orderStatus ORDER BY orders DESC`, range.start, range.endExclusive,
       ),
+      this.prisma.$queryRawUnsafe<NumericRow[]>(
+        `SELECT oi.productName,oi.variantName,oi.productSku,SUM(oi.quantity) AS units
+         FROM order_items oi JOIN orders o ON o.id=oi.orderId WHERE oi.variantName IS NOT NULL
+         AND o.createdAt>=? AND o.createdAt<? AND ${recognizedSql}
+         GROUP BY oi.productName,oi.variantName,oi.productSku ORDER BY units DESC,oi.productSku LIMIT 25`,range.start,range.endExclusive,
+      ),
     ]);
     return {
       period: { from: range.fromDate, to: range.toDate, timezone: 'Asia/Dhaka' },
@@ -203,7 +212,15 @@ export class BusinessAnalyticsService {
       paymentMethods: paymentMethods.map((row) => ({ method: String(row.method), orders: asNumber(row.orders), netRevenue: asNumber(row.netRevenue) })),
       categories: categories.map((row) => ({ categoryId: String(row.categoryId), categoryName: String(row.categoryName), netSales: asNumber(row.netSales) })),
       orderStatuses: orderStatuses.map((row) => ({ status: String(row.status), orders: asNumber(row.orders), recognizedRevenue: asNumber(row.recognizedRevenue) })),
+      variants: variants.map((row) => ({productName:String(row.productName),variantName:String(row.variantName),sku:String(row.productSku),units:asNumber(row.units)})),
     };
+  }
+
+  async getPeriodSalesTotals(range: AnalyticsDateRange) {
+    const [current,previous] = await Promise.all([
+      this.financialTotals(range.start,range.endExclusive),this.financialTotals(range.previousStart,range.previousEndExclusive),
+    ]);
+    return {current,previous};
   }
 
   async getSalesOrders(input: {
@@ -328,16 +345,18 @@ export class BusinessAnalyticsService {
       period: { from: range.fromDate, to: range.toDate, timezone: 'Asia/Dhaka' },
       definitions: BUSINESS_METRIC_DEFINITIONS,
       summary: { registeredCustomers: registered, activeCustomers, newCustomers, returningCustomers, retentionRate: activeCustomers ? returningCustomers / activeCustomers * 100 : 0, averageLifetimeValue: asNumber(currentRow.averageLifetimeValue) },
-      previous: { activeCustomers: asNumber(previousRow.activeCustomers), newCustomers: asNumber(previousRow.newCustomers), returningCustomers: asNumber(previousRow.returningCustomers), averageLifetimeValue: asNumber(previousRow.averageLifetimeValue) },
+      previous: { activeCustomers: asNumber(previousRow.activeCustomers), newCustomers: asNumber(previousRow.newCustomers), returningCustomers: asNumber(previousRow.returningCustomers), averageLifetimeValue: asNumber(previousRow.averageLifetimeValue),
+        retentionRate: asNumber(previousRow.activeCustomers) ? 100*asNumber(previousRow.returningCustomers)/asNumber(previousRow.activeCustomers) : 0 },
       total: asNumber(totalRows[0]?.total), page, pageSize, customers: list,
       acquisition: trend.map((row) => ({ date: String(row.day), customers: asNumber(row.customers) })),
     };
   }
 
-  async getProducts(range: AnalyticsDateRange, page: number, pageSize: number, sort: 'revenue' | 'units' | 'cartAdds' | 'conversion' | 'customers' | 'profit' | 'stock', categoryId?: string) {
+  async getProducts(range: AnalyticsDateRange, page: number, pageSize: number, sort: 'revenue' | 'units' | 'cartAdds' | 'conversion' | 'customers' | 'profit' | 'stock' | 'slow' | 'demand', categoryId?: string, productId?: string) {
     const orderBy = {
       revenue: 'recognizedRevenue DESC', units: 'unitsSold DESC', cartAdds: 'cartAdds DESC', conversion: 'conversionRate DESC',
       customers: 'uniqueCustomers DESC', profit: 'grossProfit DESC', stock: 'stock ASC',
+      slow: 'unitsSold ASC', demand: 'CASE WHEN addingCarts > 0 THEN 0 ELSE 1 END ASC, conversionRate ASC, cartAdds DESC',
     }[sort];
     const rows = await this.prisma.$queryRawUnsafe<NumericRow[]>(
       `SELECT p.id AS productId,p.name AS productName,p.stock,p.sku,p.price,
@@ -383,13 +402,13 @@ export class BusinessAnalyticsService {
          SELECT a.productId,SUM(a.quantity) AS cartAdds
          FROM cart_activities a WHERE a.type='ITEM_ADDED' AND a.createdAt >= ? AND a.createdAt < ? GROUP BY a.productId
        ) cp ON cp.productId=p.id
-       ${categoryId ? 'WHERE p.categoryId=?' : ''}
+       WHERE 1=1 ${categoryId ? 'AND p.categoryId=?' : ''} ${productId ? 'AND p.id=?' : ''}
        ORDER BY ${orderBy},p.name ASC,p.id ASC LIMIT ? OFFSET ?`,
       range.start, range.endExclusive, range.start, range.endExclusive, range.start, range.endExclusive,
       range.previousStart, range.previousEndExclusive, range.previousStart, range.previousEndExclusive,
-      ...(categoryId ? [categoryId] : []), pageSize, (page - 1) * pageSize,
+      ...(categoryId ? [categoryId] : []), ...(productId ? [productId] : []), pageSize, (page - 1) * pageSize,
     );
-    const totalRows = await this.prisma.product.count({ where: categoryId ? { categoryId } : {} });
+    const totalRows = await this.prisma.product.count({ where:{ categoryId,id:productId } });
     return {
       period: { from: range.fromDate, to: range.toDate, timezone: 'Asia/Dhaka' },
       total: totalRows, page, pageSize,
@@ -407,6 +426,39 @@ export class BusinessAnalyticsService {
           cartAdds: percentChange(asNumber(row.cartAdds), asNumber(row.previousCartAdds)),
         },
       })),
+    };
+  }
+
+  async getProductEngagement(range: AnalyticsDateRange, productId?: string, categoryId?: string) {
+    const params = [...(productId ? [productId] : []),...(categoryId ? [categoryId] : [])];
+    const filter = `${productId ? 'AND p.id=?' : ''} ${categoryId ? 'AND p.categoryId=?' : ''}`;
+    const [views,returns,units] = await Promise.all([
+      this.prisma.$queryRawUnsafe<NumericRow[]>(
+        `SELECT p.id AS id,p.name AS name,p.sku,COUNT(*) AS views FROM cart_activities e JOIN products p ON p.id=e.productId
+         WHERE e.type='PRODUCT_VIEWED' AND e.createdAt>=? AND e.createdAt<? ${filter} GROUP BY p.id,p.name,p.sku ORDER BY views DESC,p.id LIMIT 25`,
+        range.start,range.endExclusive,...params,
+      ),
+      this.prisma.$queryRawUnsafe<NumericRow[]>(
+        `WITH sold AS (SELECT oi.productId,SUM(oi.quantity) units FROM order_items oi JOIN orders o ON o.id=oi.orderId
+         WHERE o.createdAt>=? AND o.createdAt<? AND ${recognizedSql} GROUP BY oi.productId),
+         received AS (SELECT oi.productId,SUM(ri.quantity) units FROM order_return_items ri JOIN order_returns r ON r.id=ri.returnId
+         JOIN order_items oi ON oi.id=ri.orderItemId JOIN orders o ON o.id=oi.orderId
+         WHERE o.createdAt>=? AND o.createdAt<? AND ${recognizedSql} AND r.status IN ('RECEIVED','COMPLETED') GROUP BY oi.productId)
+         SELECT p.id,p.name,p.sku,sold.units AS soldUnits,received.units AS returnedUnits,100*received.units/NULLIF(sold.units,0) AS returnRate
+         FROM received JOIN sold ON sold.productId=received.productId JOIN products p ON p.id=sold.productId WHERE 1=1 ${filter}
+         ORDER BY returnRate DESC,p.id LIMIT 25`,range.start,range.endExclusive,range.start,range.endExclusive,...params,
+      ),
+      this.prisma.$queryRawUnsafe<NumericRow[]>(
+        `SELECT COALESCE(SUM(CASE WHEN o.createdAt>=? AND o.createdAt<? THEN oi.quantity END),0) AS currentUnits,
+          COALESCE(SUM(CASE WHEN o.createdAt>=? AND o.createdAt<? THEN oi.quantity END),0) AS previousUnits
+         FROM order_items oi JOIN orders o ON o.id=oi.orderId LEFT JOIN products p ON p.id=oi.productId
+         WHERE ((o.createdAt>=? AND o.createdAt<?) OR (o.createdAt>=? AND o.createdAt<?)) AND ${recognizedSql} ${filter}`,
+        range.start,range.endExclusive,range.previousStart,range.previousEndExclusive,range.start,range.endExclusive,range.previousStart,range.previousEndExclusive,...params),
+    ]);
+    return {
+      views:views.map((row) => ({...row,views:asNumber(row.views)})),
+      returns:returns.map((row) => ({...row,soldUnits:asNumber(row.soldUnits),returnedUnits:asNumber(row.returnedUnits),returnRate:asNumber(row.returnRate)})),
+      currentUnits:asNumber(units[0]?.currentUnits),previousUnits:asNumber(units[0]?.previousUnits),
     };
   }
 

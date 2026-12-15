@@ -45,33 +45,52 @@ export const recordDatasets = {
 } as const;
 
 export const selectedMetricOptions = {
-  sales: ['Gross revenue','Net revenue','Recognized orders','Total orders','Confirmed payments','Delivered COD sales','Refunds','Cancelled orders','Pending orders','Average order value'],
-  profit: ['Recognized product revenue','Recorded product cost','Gross profit','Estimated gross profit','Cost snapshot coverage percent','Recorded expenses','Estimated net profit','Actual net profit'],
-  customers: ['Registered customers','Active customers','New customers','Returning customers','Retention rate','Average lifetime value'],
+  sales: ['Gross revenue','Net revenue','Recognized orders','Completed orders','Total orders','Confirmed payments','Delivered COD sales','Refunds','Cancelled orders','Pending orders','Average order value'],
+  profit: ['Recognized product revenue','Recorded product cost','Gross profit','Estimated gross profit','Cost snapshot coverage percent','Recorded expenses','Estimated net profit','Actual net profit','Gross margin percent'],
+  products: ['Units sold'],
+  customers: ['Registered customers','Active customers','New customers','Returning customers','Retention rate','Average lifetime value','Average customer spending'],
   cart: ['Active carts','Abandoned carts','Unique customers','Add to cart events','Products added','Active cart quantity','Abandoned cart quantity','Potential revenue','Conversion rate'],
   website: ['Total users','New users','Sessions','Engagement (seconds)','Ecommerce purchases','Items viewed','Page views','Returning users'],
   funnel: ['Product viewed','Added to cart','Cart viewed','Checkout opened','Shipping information','Payment selected','Purchase placed'],
   marketing: ['Attributed recognized orders','Attributed net revenue','Recorded advertising expenses'],
   inventory: ['Current stock units','Known inventory value','Units missing cost','Low stock products','Out of stock products','Units sold'],
-  delivery: ['Dispatched','Delivered','Pending','Failed','Cancelled','Returned','Delivery success','Return rate','Average delivery days','Recorded delivery costs','Recorded return costs'],
+  delivery: ['Dispatched','Delivered','Pending','Failed','Cancelled','Returned','Failed COD deliveries','Delivery success','Return rate','Average delivery days','Recorded delivery costs','Recorded return costs'],
   discovery: ['Recorded searches','Zero result searches','Wishlist additions'],
   returns: ['Cancelled orders','Cancellation rate','Returned orders','Return rate','Refusal rate','Refunds recorded','Recorded refunds plus return courier costs'],
   location: ['Orders in known districts','Recognized district revenue','Cancellation rate'],
 } as const;
 
-export const formats = { pdf: 'PDF report', txt: 'TXT report', csv: 'CSV datasets (ZIP)', json: 'JSON datasets', sheets: 'Google Sheets' } as const;
+export const formats = { pdf: 'PDF report', txt: 'TXT report', csv: 'CSV datasets (ZIP)', csvFile: 'Single CSV dataset', json: 'JSON datasets', package: 'Complete business ZIP', sheets: 'Google Sheets' } as const;
 export type ReportModule = keyof typeof reportModules;
 export type RecordDataset = keyof typeof recordDatasets;
 export type ExportFormat = keyof typeof formats;
 export interface ExportSelection {
-  mode: 'performance' | 'records';
+  mode: 'performance' | 'records' | 'custom';
   format: ExportFormat;
   from: string;
   to: string;
+  scope?: 'period' | 'all' | 'snapshot';
+  comparison?: { from: string; to: string };
+  filters?: ExportFilters;
+  sheets?: { destination: 'configured' | 'new' | 'existing' | 'refresh' | 'append'; spreadsheetId?: string; previousJobId?: string };
   modules: ReportModule[];
   datasets: RecordDataset[];
   recordIds?: Partial<Record<RecordDataset, string[]>>;
   metrics?: Partial<Record<ReportModule, string[]>>;
   includeBreakdowns: boolean;
+  includeCharts?: boolean;
+  includeAggregates?: boolean;
   includeContact: boolean;
+}
+
+export interface ExportFilters {
+  productId?: string;
+  categoryId?: string;
+  customerId?: string;
+  segment?: 'new' | 'returning';
+  status?: string;
+  paymentMethod?: string;
+  courier?: string;
+  division?: string;
+  district?: string;
 }

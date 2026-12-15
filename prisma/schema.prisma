@@ -166,6 +166,7 @@ model BusinessExportJob {
   fileName        String?  @db.VarChar(191)
   contentType     String?  @db.VarChar(100)
   externalUrl     String?  @db.VarChar(512)
+  sheetManifest   Json?
   sizeBytes       Int?
   lease           String?  @db.VarChar(40)
   heartbeatAt     DateTime?

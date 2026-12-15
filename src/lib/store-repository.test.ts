@@ -5,6 +5,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { once } from 'node:events';
+import { OAuth2Client } from 'google-auth-library';
 import { AppError, StoreRepository } from '../../server/store-repository.ts';
 import { BusinessAnalyticsService, makeAnalyticsDateRange } from '../../server/business-analytics.ts';
 import { runNextExport } from '../../server/business-export-jobs.ts';
@@ -491,7 +492,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           const payload = await downloaded.json();
           assert.equal(downloaded.status,200,JSON.stringify(payload));
           assert.equal(downloaded.headers.get('cache-control'),'private, no-store');
-          assert.equal(payload.datasets.length, Object.keys(recordDatasets).length+2);
+          assert.equal(payload.datasets.length, Object.keys(recordDatasets).length+3);
           const exportOrders = payload.datasets.find((dataset:{title:string}) => dataset.title === 'Orders');
           assert.ok(exportOrders.rows.some((row:{id:string}) => row.id === created.order.id));
           assert.ok(!exportOrders.columns.includes('customerEmail'));
@@ -509,6 +510,67 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           const reportFile = await fetch(exportPath+'/'+reportJob.id+'/download',{headers});
           assert.equal(reportFile.status,200);
           assert.match(Buffer.from(await reportFile.arrayBuffer()).subarray(0,8).toString(),/^%PDF-/);
+          const comparison={from:'2024-01-01',to:'2024-01-31'};
+          const reconciled=await (await queueExport({mode:'performance',format:'json',modules:['sales'],datasets:[],comparison,includeBreakdowns:false})).json();
+          assert.equal(await runNextExport(prisma),true);
+          const reconciledData=await (await fetch(exportPath+'/'+reconciled.id+'/download',{headers})).json();
+          const reconciliation=reconciledData.datasets.find((dataset:{title:string}) => dataset.title==='Revenue and orders KPIs').rows;
+          assert.equal(reconciliation.find((row:{metric:string}) => row.metric==='Net revenue').selectedPeriod,sales.current.netRevenue);
+          assert.equal(reconciledData.datasets[0].rows[0].previousFrom,comparison.from);
+          const archived = await (await queueExport({mode:'custom',format:'package',modules:['sales','profit'],datasets:['orders','orderItems'],
+            filters:{customerId:customerProfile!.uid},comparison:{from:'2024-01-01',to:'2024-01-31'}})).json();
+          assert.equal(await runNextExport(prisma),true);
+          const archivedFile = await fetch(exportPath+'/'+archived.id+'/download',{headers});
+          assert.equal(archivedFile.status,200);
+          const zipBytes = Buffer.from(await archivedFile.arrayBuffer());
+          for (const entry of ['business-performance.pdf','business-summary.txt','business-data.json','-order-items.csv','-orders.csv']) assert.ok(zipBytes.includes(entry),entry);
+          assert.equal(await prisma.businessExportChunk.count({where:{jobId:archived.id,ordinal:{lt:0}}}),0);
+          await prisma.order.update({where:{id:created.order.id},data:{createdAt:new Date('2022-01-12T10:00:00Z')}});
+          try {
+            const historical = await (await queueExport({datasets:['orders'],scope:'all',recordIds:{orders:[created.order.orderNumber]}})).json();
+            assert.equal(await runNextExport(prisma),true);
+            const fullHistory = await (await fetch(exportPath+'/'+historical.id+'/download',{headers})).json();
+            assert.equal(fullHistory.datasets.find((dataset:{title:string}) => dataset.title==='Orders').rows[0].id,created.order.id);
+            assert.equal(fullHistory.datasets[0].rows[0].from,'2022-01-12');
+          } finally {
+            await prisma.order.update({where:{id:created.order.id},data:{createdAt:new Date(created.order.createdAt)}});
+          }
+          const cancelled = await (await queueExport({datasets:['orders']})).json();
+          assert.equal((await fetch(exportPath+'/'+cancelled.id+'/cancel',{method:'POST',headers})).status,204);
+          const history = await (await fetch(exportPath,{headers})).json();
+          assert.ok(history.jobs.some((job:{id:string;status:string}) => job.id===cancelled.id && job.status==='CANCELLED'));
+          const retryJob = await fetch(exportPath+'/'+cancelled.id+'/retry',{method:'POST',headers});
+          assert.equal(retryJob.status,202);
+          assert.equal(await runNextExport(prisma),true);
+          const template = await fetch(exportPath+'/templates',{method:'POST',headers:jsonHeaders,body:JSON.stringify({name:'Finance fixture',selection:{
+            mode:'custom',format:'json',from:range.fromDate,to:range.toDate,modules:['profit'],datasets:['orders'],includeBreakdowns:false,includeContact:false,
+          }})});
+          assert.equal(template.status,201);
+          const savedTemplate = await template.json();
+          assert.equal((await (await fetch(exportPath+'/templates',{headers:{Authorization:'Bearer other-admin'}})).json()).templates.length,0);
+          assert.equal((await fetch(exportPath+'/templates/'+savedTemplate.id,{method:'DELETE',headers})).status,204);
+          const oauthEnv={BUSINESS_EXPORT_OAUTH_CLIENT_ID:'fake-oauth-client',BUSINESS_EXPORT_OAUTH_CLIENT_SECRET:'fake-oauth-secret',
+            BUSINESS_EXPORT_OAUTH_REDIRECT_URI:exportPath+'/google/callback',BUSINESS_EXPORT_OAUTH_ENCRYPTION_KEY:crypto.randomBytes(32).toString('base64')};
+          const previousEnv=Object.fromEntries(Object.keys(oauthEnv).map((key) => [key,process.env[key]]));
+          Object.assign(process.env,oauthEnv);
+          try {
+            httpTest.mock.method(OAuth2Client.prototype,'getToken',async () => ({tokens:{refresh_token:'fixture-refresh-token',scope:'https://www.googleapis.com/auth/spreadsheets'}}));
+            httpTest.mock.method(OAuth2Client.prototype,'revokeToken',async () => ({}));
+            const connect=await fetch(exportPath+'/google/connect',{method:'POST',headers});
+            assert.equal(connect.status,200);
+            const cookie=connect.headers.get('set-cookie')!.split(';')[0];
+            assert.match(connect.headers.get('set-cookie')!,/HttpOnly/);
+            const google=new URL((await connect.json()).url);
+            assert.equal(google.searchParams.get('code_challenge_method'),'S256');
+            const callback=exportPath+'/google/callback?code=fixture-code&state='+google.searchParams.get('state');
+            assert.match((await fetch(callback,{headers:{Cookie:cookie},redirect:'manual'})).headers.get('location')!,/sheets=connected/);
+            const encrypted=await prisma.storeSetting.findUniqueOrThrow({where:{key:'export-sheets-token:'+admin.id}});
+            assert.ok(!JSON.stringify(encrypted).includes('fixture-refresh-token'));
+            assert.match((await fetch(callback,{headers:{Cookie:cookie},redirect:'manual'})).headers.get('location')!,/sheets=failed/);
+            assert.equal((await fetch(exportPath+'/google/connection',{method:'DELETE',headers})).status,204);
+          } finally {
+            for (const [key,value] of Object.entries(previousEnv)) { if (value===undefined) delete process.env[key]; else process.env[key]=value; }
+          }
           const bigIds: string[] = [];
           try {
             for (let index=0;index<5;index++) {

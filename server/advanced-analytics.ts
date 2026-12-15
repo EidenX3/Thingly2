@@ -121,7 +121,7 @@ export class AdvancedAnalyticsService {
 
   private deliveryCte(window: Window) {
     return sql`WITH shipments AS (
-      SELECT o.id,o.orderStatus,COALESCE(NULLIF(o.trackingCarrier,''),'Unrecorded') AS carrier,${district} AS district,
+      SELECT o.id,o.orderStatus,o.paymentMethod,COALESCE(NULLIF(o.trackingCarrier,''),'Unrecorded') AS carrier,${district} AS district,
         COALESCE(r.dispatchedAt,(SELECT MIN(h.createdAt) FROM order_status_history h WHERE h.orderId=o.id AND h.nextFulfillmentStatus='SHIPPED')) AS dispatched,
         COALESCE(r.resolvedAt,(SELECT MIN(h.createdAt) FROM order_status_history h WHERE h.orderId=o.id AND h.nextFulfillmentStatus='DELIVERED')) AS resolved,
         COALESCE(r.outcome,CASE WHEN o.orderStatus IN ('DELIVERED','CANCELLED') THEN o.orderStatus WHEN o.orderStatus='SHIPPED' THEN 'PENDING' ELSE 'NOT_DISPATCHED' END) AS outcome,
@@ -167,13 +167,14 @@ export class AdvancedAnalyticsService {
     if (module === 'delivery') {
       const [row] = await this.rows(sql`${this.deliveryCte(window)} SELECT
         COUNT(dispatched) dispatched,COUNT(CASE WHEN outcome='DELIVERED' THEN 1 END) delivered,
-        COUNT(CASE WHEN outcome='FAILED' THEN 1 END) failed,COUNT(CASE WHEN outcome='RETURNED' THEN 1 END) returned,
+        COUNT(CASE WHEN outcome='FAILED' THEN 1 END) failed,COUNT(CASE WHEN outcome='FAILED' AND paymentMethod='COD' THEN 1 END) failedCod,
+        COUNT(CASE WHEN outcome='RETURNED' THEN 1 END) returned,
         COUNT(CASE WHEN outcome='PENDING' THEN 1 END) pending,COUNT(CASE WHEN outcome='CANCELLED' THEN 1 END) cancelled,
         AVG(CASE WHEN outcome='DELIVERED' AND resolved>=dispatched THEN TIMESTAMPDIFF(SECOND,dispatched,resolved)/86400 END) days,
         SUM(deliveryCost) deliveryCost,SUM(returnCost) returnCost FROM shipments`);
       const terminal = number(row.delivered)+number(row.failed)+number(row.returned);
       return [make('Dispatched',row.dispatched),make('Delivered',row.delivered),make('Pending',row.pending),make('Failed',row.failed),
-        make('Cancelled',row.cancelled),make('Returned',row.returned),make('Delivery success',pct(row.delivered,terminal),'percent'),
+        make('Cancelled',row.cancelled),make('Returned',row.returned),make('Failed COD deliveries',row.failedCod),make('Delivery success',pct(row.delivered,terminal),'percent'),
         make('Return rate',pct(row.returned,terminal),'percent'),make('Average delivery days',row.days,'days'),
         make('Recorded delivery costs',row.deliveryCost,'money'),make('Recorded return costs',row.returnCost,'money')];
     }

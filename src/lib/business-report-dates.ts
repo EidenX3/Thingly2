@@ -27,11 +27,11 @@ export function comparisonRange({ from, to }: ReportRange): ReportRange | null {
   return days >= 1 && days <= 366 ? { from: shift(from, -days), to: shift(from, -1) } : null;
 }
 
-export function salesBuckets<T extends { date: string; orders: number; netRevenue: number }>(rows: T[], interval: 'daily' | 'weekly' | 'monthly') {
+export function salesBuckets<T extends { date: string; orders: number; netRevenue: number }>(rows: T[], interval: 'daily' | 'weekly' | 'monthly' | 'yearly') {
   const buckets = new Map<string, { date: string; orders: number; netRevenue: number }>();
   for (const row of rows) {
     const weekday = new Date(row.date).getUTCDay();
-    const date = interval === 'monthly' ? row.date.slice(0, 7) : interval === 'weekly' ? shift(row.date, -((weekday + 6) % 7)) : row.date;
+    const date = interval === 'yearly' ? row.date.slice(0, 4) : interval === 'monthly' ? row.date.slice(0, 7) : interval === 'weekly' ? shift(row.date, -((weekday + 6) % 7)) : row.date;
     const bucket = buckets.get(date) ?? { date, orders: 0, netRevenue: 0 };
     bucket.orders += row.orders;
     bucket.netRevenue += row.netRevenue;

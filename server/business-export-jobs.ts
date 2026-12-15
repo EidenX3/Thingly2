@@ -2,13 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { Prisma, type BusinessExportJob, type PrismaClient } from '@prisma/client';
 import type { ExportSelection, RecordDataset } from '../src/lib/business-export-options.ts';
-import { datasetPermission, operationalDataset, type Dataset } from './business-export-data.ts';
-import { comparisonDates, performanceReport, reportTable } from './business-export-reports.ts';
+import { datasetPermission, operationalDataset, type Dataset, type Row } from './business-export-data.ts';
+import { comparisonDates, executiveSummary, performanceReport, reportTable } from './business-export-reports.ts';
+import { exportRange } from './business-export-range.ts';
+import { reportModules } from '../src/lib/business-export-options.ts';
 import { AnalyticsServiceError, makeAnalyticsDateRange } from './business-analytics.ts';
 import { localFormats, renderExport } from './business-export-formats.ts';
-import { sheetsAvailable, writeSheets } from './business-export-sheets.ts';
+import { sheetsAvailable, writeSheets, type OwnedSheet } from './business-export-sheets.ts';
+import { sheetsOAuthClient, sheetsOAuthConnected } from './business-export-oauth.ts';
 
-const lifetime = 24 * 60 * 60 * 1000;
+const lifetime = () => Math.min(168,Math.max(1,Number(process.env.BUSINESS_EXPORT_RETENTION_HOURS)||24))*60*60*1000;
 const leaseTime = 5 * 60 * 1000;
 const chunkSize = 256 * 1024;
 const maxBytes = 100 * 1024 * 1024;
@@ -16,7 +19,7 @@ type ExportActor = { role: string; permissions?: readonly string[] };
 
 export function exportPermissions(selection: ExportSelection): string[] {
   const keys = ['view_analytics'];
-  if (selection.mode === 'records') keys.push(...selection.datasets.map(datasetPermission));
+  if (selection.datasets.length) keys.push(...selection.datasets.map(datasetPermission));
   if (selection.includeContact) keys.push('manage_customers','manage_orders');
   if (selection.format === 'sheets') keys.push('manage_settings');
   return [...new Set(keys)];
@@ -32,20 +35,43 @@ export function viewExport(job: BusinessExportJob) {
     sizeBytes:job.sizeBytes, createdAt:job.createdAt, expiresAt:job.expiresAt,
     mode: (job.selection as unknown as ExportSelection).mode, format: (job.selection as unknown as ExportSelection).format,
     from: (job.selection as unknown as ExportSelection).from, to: (job.selection as unknown as ExportSelection).to,
+    scope: (job.selection as unknown as ExportSelection).scope,
   };
 }
 
 export async function createExportJob(db: PrismaClient, ownerId: string, selection: ExportSelection) {
-  try { makeAnalyticsDateRange(selection); }
+  try {
+    makeAnalyticsDateRange({...selection,allowLongRange:true});
+    if (selection.comparison) makeAnalyticsDateRange({...selection.comparison,allowLongRange:true});
+  }
   catch (error) { throw new AnalyticsServiceError(error instanceof Error ? error.message : 'Invalid reporting period.',400); }
-  if (selection.format === 'sheets' && !sheetsAvailable()) throw new AnalyticsServiceError('Google Sheets export needs a configured destination and service account.',409);
+  if (selection.format === 'sheets') {
+    const configured = !selection.sheets || selection.sheets.destination === 'configured';
+    if (configured ? !sheetsAvailable() : !await sheetsOAuthConnected(db,ownerId)) {
+      throw new AnalyticsServiceError('Configure the business workbook or connect a Google account first.',409);
+    }
+  }
   return db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM users WHERE id=${ownerId} FOR UPDATE`;
     const count = await tx.businessExportJob.count({ where:{ownerId,status:{in:['QUEUED','RUNNING']},expiresAt:{gt:new Date()}} });
     if (count >= 2) throw new AnalyticsServiceError('Wait for an existing export to finish before queuing another.',429);
-    const job = await tx.businessExportJob.create({ data:{ownerId,selection:selection as unknown as Prisma.InputJsonValue,expiresAt:new Date(Date.now()+lifetime)} });
+    if (selection.sheets?.previousJobId) {
+      const target=await tx.businessExportJob.findFirst({where:{id:selection.sheets.previousJobId,ownerId,status:'READY',expiresAt:{gt:new Date()}}});
+      if (!target?.externalUrl) throw new AnalyticsServiceError('Select one of your available Google Sheets exports.',404);
+      const running=await tx.businessExportJob.count({where:{ownerId,status:{in:['QUEUED','RUNNING']},selection:{path:'$.sheets.previousJobId',equals:target.id}}});
+      if (running) throw new AnalyticsServiceError('Another job is already updating this workbook export.',409);
+      if (selection.sheets.destination === 'append') {
+        const before=target.selection as unknown as ExportSelection;
+        if (before.mode!=='records' || selection.scope!=='period' || before.to>=selection.from || before.recordIds || before.filters ||
+          before.includeAggregates || selection.includeAggregates ||
+          before.includeContact!==selection.includeContact || JSON.stringify(before.datasets)!==JSON.stringify(selection.datasets)) {
+          throw new AnalyticsServiceError('Append requires the same record datasets and contact settings, with a later non-overlapping period.',409);
+        }
+      }
+    }
+    const job = await tx.businessExportJob.create({ data:{ownerId,selection:selection as unknown as Prisma.InputJsonValue,expiresAt:new Date(Date.now()+lifetime())} });
     await tx.auditLog.create({ data:{ actorUserId:ownerId,action:'BUSINESS_EXPORT_REQUESTED',entityType:'business_export',entityId:job.id,
-      metadata:{ mode:selection.mode,format:selection.format,contact:selection.includeContact } } });
+      metadata:{ mode:selection.mode,format:selection.format,contact:selection.includeContact,datasets:selection.datasets,modules:selection.modules } } });
     return viewExport(job);
   });
 }
@@ -60,6 +86,18 @@ export async function ownedExport(db: PrismaClient, id: string, ownerId: string,
 export async function listExports(db: PrismaClient, ownerId: string, actor: ExportActor) {
   const jobs = await db.businessExportJob.findMany({where:{ownerId,expiresAt:{gt:new Date()}},orderBy:{createdAt:'desc'},take:25});
   return jobs.filter((job) => canExport(actor,job.selection as unknown as ExportSelection)).map(viewExport);
+}
+
+export async function cancelExport(db: PrismaClient, job: BusinessExportJob) {
+  if ((job.selection as unknown as ExportSelection).format === 'sheets' && job.status === 'RUNNING') {
+    throw new AnalyticsServiceError('Wait for the in-progress Google Sheets write to finish before creating a new export.',409);
+  }
+  await db.$transaction(async (tx) => {
+    const changed = await tx.businessExportJob.updateMany({where:{id:job.id,status:{in:['QUEUED','RUNNING']}},
+      data:{status:'CANCELLED',lease:null,error:null}});
+    if (!changed.count) throw new AnalyticsServiceError('This job has already finished.',409);
+    await tx.businessExportChunk.deleteMany({where:{jobId:job.id}});
+  });
 }
 
 class ExportStorage extends Writable {
@@ -113,6 +151,48 @@ export async function* downloadChunks(db: PrismaClient,id: string) {
   }
 }
 
+function repeatablePackageRows(db:PrismaClient,id:string,source:Dataset,index:number,check:() => Promise<void>,budget:{used:number}):Dataset {
+  const base=-(index+1)*1000000;
+  let materialized=false;
+  return {...source,async *batches() {
+    if (materialized) {
+      let cursor=base;
+      for (;;) {
+        await check();
+        const chunks=await db.businessExportChunk.findMany({where:{jobId:id,ordinal:{lt:cursor,gt:base-1000000}},orderBy:{ordinal:'desc'},take:4});
+        if (!chunks.length) break;
+        for (const chunk of chunks) { yield JSON.parse(Buffer.from(chunk.content).toString('utf8')) as Row[]; cursor=chunk.ordinal; }
+      }
+      return;
+    }
+    let ordinal=base;
+    for await (const batch of source.batches()) {
+      let rows:Row[]=[];
+      let size=2;
+      const store=async () => {
+        if (!rows.length) return;
+        await check();
+        const content=Buffer.from(JSON.stringify(rows));
+        budget.used+=content.length;
+        if (budget.used>maxBytes) throw new AnalyticsServiceError('The underlying records exceed the package staging limit. Narrow the period or choose fewer datasets.',413);
+        await db.$transaction(async (tx) => {
+          const [locked]=await tx.$queryRaw<{status:string}[]>`SELECT status FROM business_export_jobs WHERE id=${id} FOR UPDATE`;
+          if (locked?.status!=='RUNNING') throw new AnalyticsServiceError('This export was cancelled.',409);
+          await tx.businessExportChunk.create({data:{jobId:id,ordinal:--ordinal,content:Uint8Array.from(content)}});
+        });
+      };
+      for (const row of batch) {
+        const next=Buffer.byteLength(JSON.stringify(row))+1;
+        if (rows.length && size+next>chunkSize) { await store(); rows=[];size=2; }
+        rows.push(row);size+=next;
+      }
+      await store();
+      yield batch;
+    }
+    materialized=true;
+  }};
+}
+
 export async function runNextExport(db: PrismaClient) {
   await db.businessExportJob.deleteMany({where:{expiresAt:{lte:new Date()}}});
   const stale = await db.businessExportJob.findMany({
@@ -149,23 +229,36 @@ export async function runNextExport(db: PrismaClient) {
   const interval = setInterval(() => { void touch().catch(() => {}); },30000).unref();
   try {
     await authorize();
-    const range = makeAnalyticsDateRange(selection);
+    const range = await exportRange(db,selection);
     const previous = comparisonDates(range);
     const datasets: Dataset[] = [reportTable('Reporting period','Ranges are inclusive Asia/Dhaka business dates. BDT is the reporting currency.',[{
-      mode:selection.mode === 'records' ? 'Complete business data' : 'Business performance',
+      mode:selection.mode === 'records' ? 'Complete business data' : selection.mode === 'custom' ? 'Custom report' : 'Business performance',
       from:range.fromDate,to:range.toDate,previousFrom:previous.from,previousTo:previous.to,timezone:'Asia/Dhaka',
       generatedAt:new Date().toISOString(),
     }])];
-    if (selection.mode === 'records') {
-      for (const name of selection.datasets) {
-        datasets.push(operationalDataset(db,name as RecordDataset,range,selection.includeContact,selection.recordIds?.[name]));
-      }
-    } else {
-      for (const [index,module] of selection.modules.entries()) {
-        datasets.push(...await performanceReport(db,selection,range,module));
-        await touch(5+Math.floor(40*(index+1)/selection.modules.length));
-      }
+    const presentation = [...datasets];
+    const modules = selection.mode === 'records' && selection.scope!=='snapshot' && (selection.format === 'package' || (selection.includeAggregates && selection.format!=='csvFile'))
+      ? Object.keys(reportModules) as (keyof typeof reportModules)[] : selection.modules;
+    const analytics: Dataset[] = [];
+    for (const [index,module] of modules.entries()) {
+      const report = await performanceReport(db,selection,range,module);
+      analytics.push(...(selection.includeCharts===false ? report.map((table) => ({...table,chart:undefined})) : report));
+      await touch(5+Math.floor(40*(index+1)/modules.length));
     }
+    if (analytics.length) presentation.push(...await executiveSummary(analytics),...analytics);
+    datasets.splice(0,datasets.length,...presentation);
+    const budget={used:0};
+    const underlying = selection.datasets.map((name,index) => {
+      const table=operationalDataset(db,name as RecordDataset,range,selection.includeContact,selection.recordIds?.[name],selection.filters);
+      return selection.format==='package' ? repeatablePackageRows(db,job.id,table,index,async () => { await authorize();await touch(); },budget) : table;
+    });
+    datasets.push(...underlying);
+    datasets.push(reportTable('Data availability','Scope and source limitations.',[
+      {area:'Catalog and stock',availability:'Current values are snapshots. Historical inventory changes come from recorded movements.'},
+      {area:'Location',availability:'District and division reports depend on captured address data. Upazila is unavailable when it was not stored.'},
+      {area:'Cart and wishlist',availability:'Cart events are historical from the time tracking started. Browser-only wishlist saves are unavailable unless an event was recorded.'},
+      {area:'Payments',availability:'Payment credentials and transaction references are excluded. Amounts and statuses come from payment records.'},
+    ]));
     datasets.push(reportTable('Dataset guide','Record timing and report definitions.',datasets.map(({title,description}) => ({dataset:title,description}))));
     const tracked = datasets.map((dataset,index) => ({
       ...dataset,
@@ -177,16 +270,29 @@ export async function runNextExport(db: PrismaClient) {
     }));
     await touch(49);
     if (selection.format === 'sheets') {
-      const url = await writeSheets(job.id,tracked,async () => { await authorize(); await touch(); });
-      await db.businessExportJob.updateMany({where,data:{status:'READY',externalUrl:url,progress:100,lease:null,expiresAt:new Date(Date.now()+lifetime)}});
+      const destination=selection.sheets?.destination;
+      const priorJobId=selection.sheets?.previousJobId;
+      const prior=priorJobId ? await db.businessExportJob.findFirst({where:{id:priorJobId,ownerId:job.ownerId,status:'READY'}}) : null;
+      if (priorJobId && !prior?.externalUrl) throw new AnalyticsServiceError('The worksheet export is no longer available for an update.',409);
+      const spreadsheet=prior?.externalUrl?.match(/^https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]+)\//)?.[1] ?? selection.sheets?.spreadsheetId;
+      const target=destination && destination!=='configured' ? {auth:await sheetsOAuthClient(db,job.ownerId),spreadsheet,priorJobId,
+        previousSheets:prior?.sheetManifest as OwnedSheet[] | undefined,append:destination==='append'} : undefined;
+      let sheetManifest: OwnedSheet[] = [];
+      const url = await writeSheets(job.id,tracked,async () => { await authorize(); await touch(); },target,(sheets) => { sheetManifest=sheets; });
+      await db.$transaction(async (tx) => {
+        const ready=await tx.businessExportJob.updateMany({where,data:{status:'READY',externalUrl:url,sheetManifest,progress:100,lease:null,expiresAt:new Date(Date.now()+lifetime())}});
+        if (ready.count && prior) await tx.businessExportJob.updateMany({where:{id:prior.id,ownerId:job.ownerId,status:'READY'},data:{status:'SUPERSEDED',externalUrl:null}});
+      });
     } else {
       const storage = new ExportStorage(db,job.id,lease);
       const format = localFormats[selection.format];
-      await renderExport(selection.format,tracked,storage);
+      await renderExport(selection.format,selection.format === 'csvFile' ? tracked.slice(presentation.length,presentation.length+1) : tracked,
+        storage,selection.format === 'package' ? presentation : undefined);
       await authorize();
+      if (selection.format==='package') await db.businessExportChunk.deleteMany({where:{jobId:job.id,ordinal:{lt:0}}});
       await db.businessExportJob.updateMany({where,data:{
         status:'READY',progress:100,lease:null,sizeBytes:storage.size,contentType:format.contentType,
-        fileName:`thingly-${selection.mode}-${range.fromDate}-${range.toDate}.${format.extension}`,expiresAt:new Date(Date.now()+lifetime),
+        fileName:`thingly-${selection.mode}-${range.fromDate}-${range.toDate}.${format.extension}`,expiresAt:new Date(Date.now()+lifetime()),
       }});
     }
   } catch (error) {

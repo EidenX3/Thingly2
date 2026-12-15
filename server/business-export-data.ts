@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client';
 import type { AnalyticsDateRange } from './business-analytics.ts';
-import { recordDatasets, type RecordDataset } from '../src/lib/business-export-options.ts';
+import { recordDatasets, type ExportFilters, type RecordDataset } from '../src/lib/business-export-options.ts';
+import { bangladeshDistricts } from '../src/lib/bangladesh-districts.ts';
 
 export type Cell = string | number | boolean | null;
 export type Row = Record<string, Cell>;
@@ -10,6 +11,8 @@ export interface Dataset {
   description: string;
   batches: () => AsyncIterable<Row[]>;
   chart?: { label: string; value: string; format?: 'money' };
+  primaryKey?: string[];
+  relationships?: Record<string,string>;
 }
 
 interface Source {
@@ -94,6 +97,57 @@ export function datasetRecordKeyLength(dataset: RecordDataset) {
   return sources[dataset].key?.length ?? 1;
 }
 
+export function snapshotDatasets() {
+  return (Object.keys(sources) as RecordDataset[]).filter((name) => !sources[name].date);
+}
+
+export function recordConditions(dataset: RecordDataset, filters: ExportFilters | undefined, range: AnalyticsDateRange): Prisma.Sql[] {
+  if (!filters) return [];
+  const all: Prisma.Sql[] = [];
+  const orderReferences: Partial<Record<RecordDataset,string>> = {
+    orders:'r.id',orderItems:'r.orderId',orderHistory:'r.orderId',payments:'r.orderId',refunds:'r.orderId',delivery:'r.id',
+    carts:'r.orderId',marketingAttribution:'r.orderId',returns:'r.orderId',returnItems:'parent.orderId',couponRedemptions:'r.orderId',
+  };
+  const productReferences: Partial<Record<RecordDataset,string>> = {
+    products:'r.id',productVariants:'r.productId',productMedia:'r.productId',productTags:'r.productId',orderItems:'r.productId',
+    inventoryMovements:'r.productId',cartItems:'r.productId',cartActivity:'r.productId',returnItems:'r.productId',reviews:'r.productId',reviewMedia:'parent.productId',
+  };
+  const product = productReferences[dataset];
+  const matchProduct = (id: Prisma.Sql) => [
+    ...(filters.productId ? [Prisma.sql`${id}=${filters.productId}`] : []),
+    ...(filters.categoryId ? [Prisma.sql`EXISTS(SELECT 1 FROM products pc WHERE pc.id=${id} AND pc.categoryId=${filters.categoryId})`] : []),
+  ];
+  if (product) all.push(...matchProduct(Prisma.raw(product)));
+  if (dataset === 'categories' && filters.categoryId) all.push(Prisma.sql`r.id=${filters.categoryId}`);
+  const customer = dataset === 'customers' ? Prisma.sql`r.id` : dataset === 'addresses' || dataset === 'carts' ? Prisma.sql`r.userId` : null;
+  if (customer && filters.customerId) all.push(Prisma.sql`${customer}=${filters.customerId}`);
+  const order = orderReferences[dataset];
+  const district = Prisma.sql`LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(o.shippingAddressSnapshot,'$.district'))))`;
+  const districts = filters.division ? bangladeshDistricts[filters.division]?.map((name) => name.toLowerCase()) ?? [] : [];
+  const segment = (id: Prisma.Sql) => filters.segment ? Prisma.sql`EXISTS (
+    SELECT 1 FROM orders purchase WHERE purchase.userId=${id} AND purchase.createdAt>=${range.start} AND purchase.createdAt<${range.endExclusive}
+      AND purchase.orderStatus<>'CANCELLED' AND ((purchase.paymentMethod='COD' AND purchase.orderStatus='DELIVERED') OR (purchase.paymentMethod='ONLINE' AND purchase.paymentStatus IN ('PAID','PARTIAL_REFUND','REFUNDED')))
+  ) AND ${filters.segment === 'new' ? Prisma.sql`NOT` : Prisma.empty} EXISTS (
+    SELECT 1 FROM orders earlier WHERE earlier.userId=${id} AND earlier.createdAt<${range.start} AND earlier.orderStatus<>'CANCELLED'
+      AND ((earlier.paymentMethod='COD' AND earlier.orderStatus='DELIVERED') OR (earlier.paymentMethod='ONLINE' AND earlier.paymentStatus IN ('PAID','PARTIAL_REFUND','REFUNDED')))
+  )` : Prisma.empty;
+  if (dataset === 'customers' && filters.segment) all.push(segment(Prisma.sql`r.id`));
+  const orderConditions = [
+    ...(filters.customerId && !customer ? [Prisma.sql`o.userId=${filters.customerId}`] : []),
+    ...(filters.segment ? [Prisma.sql`o.userId IS NOT NULL`,segment(Prisma.sql`o.userId`)] : []),
+    ...(filters.status ? [Prisma.sql`o.orderStatus=${filters.status}`] : []),
+    ...(filters.paymentMethod ? [Prisma.sql`o.paymentMethod=${filters.paymentMethod}`] : []),
+    ...(filters.courier ? [Prisma.sql`o.trackingCarrier=${filters.courier}`] : []),
+    ...(filters.district ? [Prisma.sql`${district}=${filters.district.trim().toLowerCase()}`] : []),
+    ...(districts.length ? [Prisma.sql`${district} IN (${Prisma.join(districts)})`] : []),
+  ];
+  if (!product && (filters.productId || filters.categoryId)) orderConditions.push(Prisma.sql`EXISTS(
+    SELECT 1 FROM order_items filteredLine WHERE filteredLine.orderId=o.id AND ${Prisma.join(matchProduct(Prisma.sql`filteredLine.productId`),' AND ')}
+  )`);
+  if (order && orderConditions.length) all.push(Prisma.sql`EXISTS(SELECT 1 FROM orders o WHERE o.id=${Prisma.raw(order)} AND ${Prisma.join(orderConditions,' AND ')})`);
+  return all;
+}
+
 const column = (name: string) => Prisma.raw('r.`' + name + '`');
 const redact = (value: string) => value
   .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/gi, '[redacted private key]')
@@ -110,7 +164,7 @@ export function exportCell(value: unknown): Cell {
   return null;
 }
 
-export function operationalDataset(db: PrismaClient, dataset: RecordDataset, range: AnalyticsDateRange, contact: boolean, ids?: string[]): Dataset {
+export function operationalDataset(db: PrismaClient, dataset: RecordDataset, range: AnalyticsDateRange, contact: boolean, ids?: string[], filters?: ExportFilters): Dataset {
   const source = sources[dataset];
   const fields = (source.fields + (contact && source.sensitive ? ',' + source.sensitive : '')).split(',');
   const extraAddressFields = dataset === 'orders' ? ['shippingDistrict', 'shippingCity', ...(contact ? ['shippingLine1', 'shippingLine2', 'shippingPostalCode'] : [])] : [];
@@ -133,12 +187,20 @@ export function operationalDataset(db: PrismaClient, dataset: RecordDataset, ran
     Prisma.sql`courier.reason`,Prisma.sql`courier.deliveryCost`,Prisma.sql`courier.returnCost`,Prisma.sql`courier.updatedAt AS courierUpdatedAt`,
   ] : [];
   const selectors = [...fields.map((field) => column(field)), ...extraAddressSql, ...deliverySql];
+  const scope = recordConditions(dataset,filters,range);
   const period = date ? Prisma.sql`${date}>=${range.start} AND ${date}<${range.endExclusive}` : Prisma.sql`1=1`;
   const timeFilter = dataset === 'customers' ? Prisma.sql`(${period} OR EXISTS (
     SELECT 1 FROM orders customerOrder WHERE customerOrder.userId=r.id AND customerOrder.createdAt>=${range.start} AND customerOrder.createdAt<${range.endExclusive}
   ))` : period;
   return {
     title: recordDatasets[dataset], columns: [...fields, ...extraAddressFields, ...deliveryFields],
+    primaryKey:key,
+    relationships:Object.fromEntries(fields.flatMap((field) => {
+      const foreign = ({orderId:'Orders.id',productId:'Products.id',variantId:'Product variants.id',orderItemId:'Order items.id',
+        returnId:'Returns.id',userId:'Customers.id',cartId:'Carts.id',tagId:'Tags.id',couponId:'Coupons.id',reviewId:'Product reviews.id',
+        mediaId:'Product media.id',categoryId:dataset==='expenses' ? 'Expense categories.id' : 'Categories.id'} as Record<string,string>)[field];
+      return foreign ? [[field,foreign]] : dataset==='delivery' && field==='id' ? [['id','Orders.id']] : [];
+    })),
     description: dataset === 'customers' ? 'Customers who registered or placed a linked order in the period. Guest customers are represented in order records.'
       : date ? `Selected period uses ${source.date} (${source.date?.startsWith('parent.') ? 'parent record' : 'this record'}). Timestamps are UTC and mutable fields show current values.`
       : 'Current reference data snapshot. A historical catalog or stock snapshot is unavailable.',
@@ -153,6 +215,7 @@ export function operationalDataset(db: PrismaClient, dataset: RecordDataset, ran
           WHERE ${source.where ? Prisma.raw(source.where) : Prisma.sql`1=1`}
           AND ${timeFilter}
           ${selection}
+          ${scope.length ? Prisma.sql`AND ${Prisma.join(scope,' AND ')}` : Prisma.empty}
           ${after || Prisma.empty}
           ORDER BY ${Prisma.join(key.map(column))} LIMIT 500
         `);

@@ -1,4 +1,4 @@
-import { Readable, type Writable } from 'node:stream';
+import { PassThrough, Readable, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -12,6 +12,8 @@ export const localFormats = {
   pdf: { extension: 'pdf', contentType: 'application/pdf' },
   txt: { extension: 'txt', contentType: 'text/plain; charset=utf-8' },
   csv: { extension: 'zip', contentType: 'application/zip' },
+  csvFile: { extension: 'csv', contentType: 'text/csv; charset=utf-8' },
+  package: { extension: 'zip', contentType: 'application/zip' },
   json: { extension: 'json', contentType: 'application/json; charset=utf-8' },
 };
 
@@ -39,7 +41,7 @@ async function* json(datasets: Dataset[]) {
   yield '{"datasets":[';
   for (const [index,dataset] of datasets.entries()) {
     if (index > 0) yield ',';
-    yield JSON.stringify({ title:dataset.title,definition:dataset.description,columns:dataset.columns }).slice(0,-1) + ',"rows":[';
+    yield JSON.stringify({ title:dataset.title,definition:dataset.description,columns:dataset.columns,primaryKey:dataset.primaryKey,relationships:dataset.relationships }).slice(0,-1) + ',"rows":[';
     let first = true;
     for await (const batch of dataset.batches()) {
       for (const row of batch) {
@@ -67,7 +69,7 @@ async function* text(datasets: Dataset[]) {
   }
 }
 
-async function zip(datasets: Dataset[], destination: Writable) {
+async function zip(datasets: Dataset[], destination: Writable, presentation?: Dataset[]) {
   const archive = new ZipArchive({ zlib: { level: 4 }, forceZip64: true });
   const output = pipeline(archive,destination);
   void output.catch(() => {});
@@ -75,6 +77,9 @@ async function zip(datasets: Dataset[], destination: Writable) {
     const guide = JSON.stringify(datasets.map((dataset,index) => ({
       file: (index + 1) + '-' + cleanFileName(dataset.title) + '.csv',
       description: dataset.description,
+      columns: dataset.columns,
+      primaryKey: dataset.primaryKey,
+      relationships: dataset.relationships,
     })),null,2);
     let archived = once(archive,'entry');
     archive.append(guide,{ name:'data-dictionary.json' });
@@ -86,6 +91,22 @@ async function zip(datasets: Dataset[], destination: Writable) {
       archived = once(archive,'entry');
       archive.append(input,{ name:(index + 1) + '-' + cleanFileName(dataset.title) + '.csv' });
       await Promise.race([archived,output]);
+    }
+    if (presentation) {
+      for (const [name,input] of [
+        ['business-summary.txt',Readable.from(text(presentation))],
+        ['business-data.json',Readable.from(json(datasets))],
+      ] as const) {
+        const entry = once(archive,'entry');
+        input.on('error',(error) => archive.destroy(error));
+        archive.append(input,{name});
+        await Promise.race([entry,output]);
+      }
+      const input = new PassThrough();
+      const entry = once(archive,'entry');
+      input.on('error',(error) => archive.destroy(error));
+      archive.append(input,{name:'business-performance.pdf'});
+      await Promise.all([pdf(presentation,input), Promise.race([entry,output])]);
     }
     await Promise.race([archive.finalize(),output]);
     await output;
@@ -162,7 +183,7 @@ async function pdf(datasets: Dataset[], destination: Writable) {
       document.font('Helvetica').fontSize(9).fillColor('#494961').text(dataset.description,{width});
       document.moveDown(0.7);
       let total = 0;
-      const compact = dataset.columns.join(',') === 'metric,selectedPeriod,previousPeriod,changePercent,unit';
+      const compact = dataset.columns.join(',') === 'metric,selectedPeriod,previousPeriod,absoluteChange,changePercent,unit';
       for await (const rows of dataset.batches()) {
         if (!total) drawChart(dataset,rows);
         for (const row of rows) {
@@ -173,7 +194,7 @@ async function pdf(datasets: Dataset[], destination: Writable) {
           if (compact) {
             const format = (value: Cell) => typeof value === 'number' ? value.toLocaleString('en-BD',{maximumFractionDigits:2}) : display(value);
             labelValue(display(row.metric), format(row.selectedPeriod) + (row.unit ? ' ' + row.unit : ''));
-            labelValue('Previous',format(row.previousPeriod) + (row.unit ? ' ' + row.unit : '') + '    Change ' + format(row.changePercent) + (row.changePercent === null ? '' : '%'));
+            labelValue('Previous',format(row.previousPeriod) + (row.unit ? ' ' + row.unit : '') + '    Change ' + format(row.absoluteChange) + ' (' + format(row.changePercent) + (row.changePercent === null ? '' : '%') + ')');
           } else {
             for (const column of dataset.columns) { room(26); labelValue(heading(column), row[column] ?? null); }
           }
@@ -195,8 +216,13 @@ async function pdf(datasets: Dataset[], destination: Writable) {
   }
 }
 
-export async function renderExport(format: LocalFormat, datasets: Dataset[], destination: Writable) {
+export async function renderExport(format: LocalFormat, datasets: Dataset[], destination: Writable, presentation?: Dataset[]) {
   if (format === 'csv') return zip(datasets,destination);
+  if (format === 'package') return zip(datasets,destination,presentation ?? datasets);
+  if (format === 'csvFile') {
+    if (datasets.length !== 1) throw new Error('Single CSV needs exactly one dataset.');
+    return pipeline(Readable.from(csv(datasets[0])),destination);
+  }
   if (format === 'pdf') return pdf(datasets,destination);
   await pipeline(Readable.from(format === 'json' ? json(datasets) : text(datasets)),destination);
 }
