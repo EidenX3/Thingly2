@@ -89,11 +89,706 @@ function createOrderNumber(): string {
   return `TH-${num}`;
 }
 
+function csvValue(value: unknown): string {
+  let text = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
 export class StoreRepository {
   private readonly prisma: StoreDbClient;
 
   constructor(prisma: StoreDbClient) {
     this.prisma = prisma;
+  }
+
+  async ensureCartSession(sessionHash: string, userId?: string): Promise<boolean> {
+    const cart = await this.prisma.shoppingCart.findUnique({ where: { sessionHash } });
+    if (cart) {
+      if (cart.status === 'CONVERTED') return false;
+      if (cart.userId && cart.userId !== userId) return false;
+      if (userId && !cart.userId) {
+        const linked = await this.prisma.shoppingCart.updateMany({ where: { id: cart.id, userId: null }, data: { userId } });
+        if (linked.count === 0) {
+          const current = await this.prisma.shoppingCart.findUnique({ where: { id: cart.id }, select: { userId: true } });
+          return Boolean(current && current.userId === userId);
+        }
+      }
+      return true;
+    }
+    try {
+      await this.prisma.shoppingCart.create({ data: { sessionHash, userId: userId ?? null } });
+      return true;
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+        const raced = await this.prisma.shoppingCart.findUnique({ where: { sessionHash } });
+        return Boolean(raced && (!raced.userId || raced.userId === userId));
+      }
+      throw error;
+    }
+  }
+
+  async syncShoppingCart(input: {
+    sessionHash: string;
+    userId?: string;
+    items: { productId: string; variantId?: string; quantity: number }[];
+    customerName?: string;
+    customerEmail?: string;
+    customerPhone?: string;
+  }): Promise<void> {
+    const ok = await this.ensureCartSession(input.sessionHash, input.userId);
+    if (!ok) throw new AppError(409, 'Cart session changed. Please refresh the page and try again.');
+    await this.prisma.$transaction(async (tx) => {
+      const cart = await tx.shoppingCart.findUnique({ where: { sessionHash: input.sessionHash } });
+      if (!cart) throw new AppError(404, 'Cart session was not found.');
+      let importedLegacyItem = false;
+      for (const item of input.items) {
+        const row = await tx.product.findUnique({ where: { id: item.productId }, include: PRODUCT_RELATIONS });
+        if (!row || row.status !== 'ACTIVE') continue;
+        const product = mapProductToDto(row);
+        const variant = item.variantId ? product.variants.find((candidate) => candidate.id === item.variantId) : undefined;
+        if (item.variantId && !variant) continue;
+        const key = `${item.productId}:${item.variantId || 'base'}`;
+        const existing = await tx.cartLine.findUnique({ where: { cartId_lineKey: { cartId: cart.id, lineKey: key } }, select: { id: true } });
+        if (existing) continue;
+        const maxStock = variant?.stock ?? product.stock;
+        const quantity = Math.min(item.quantity, maxStock);
+        if (quantity <= 0) continue;
+        const now = new Date();
+        await tx.cartLine.create({
+          data: {
+            cartId: cart.id,
+            lineKey: key,
+            productId: product.id,
+            variantId: variant?.id ?? null,
+            productName: product.title,
+            variantName: variant?.name ?? null,
+            productSku: variant?.sku ?? product.sku,
+            productImage: getVariantImageSource(product, variant),
+            unitPrice: roundMoney(variant?.price ?? product.basePrice),
+            quantity,
+            isActive: true,
+            firstAddedAt: now,
+            lastAddedAt: now,
+          },
+        });
+        importedLegacyItem = true;
+      }
+      await tx.shoppingCart.update({
+        where: { id: cart.id },
+        data: {
+          ...(importedLegacyItem ? { status: 'ACTIVE' as const, abandonedAt: null, lastActivityAt: new Date() } : {}),
+          ...(input.userId ? { userId: input.userId } : {}),
+          ...(input.customerName ? { customerName: input.customerName } : {}),
+          ...(input.customerEmail ? { customerEmail: input.customerEmail.toLowerCase() } : {}),
+          ...(input.customerPhone ? { customerPhone: normalizePhoneNumber(input.customerPhone) } : {}),
+        },
+      });
+    });
+  }
+
+  async recordCartActivity(input: {
+    sessionHash: string;
+    userId?: string;
+    eventKey: string;
+    type: 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED';
+    productId?: string;
+    variantId?: string;
+    quantity?: number;
+    customerName?: string;
+    customerEmail?: string;
+    customerPhone?: string;
+  }): Promise<void> {
+    const ok = await this.ensureCartSession(input.sessionHash, input.userId);
+    if (!ok) throw new AppError(409, 'Cart session changed. Please refresh the page and try again.');
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        if (await tx.cartActivity.findUnique({ where: { eventKey: input.eventKey }, select: { id: true } })) return;
+        const cart = await tx.shoppingCart.findUnique({ where: { sessionHash: input.sessionHash } });
+        if (!cart) throw new AppError(404, 'Cart session was not found.');
+        const now = new Date();
+        const data = {
+          status: 'ACTIVE' as const,
+          abandonedAt: null,
+          lastActivityAt: now,
+          ...(input.userId ? { userId: input.userId } : {}),
+          ...(input.customerName ? { customerName: input.customerName } : {}),
+          ...(input.customerEmail ? { customerEmail: input.customerEmail.toLowerCase() } : {}),
+          ...(input.customerPhone ? { customerPhone: normalizePhoneNumber(input.customerPhone) } : {}),
+        };
+
+        let product: Product | undefined;
+        let variant: ProductVariant | undefined;
+        if (input.productId) {
+          const row = await tx.product.findUnique({ where: { id: input.productId }, include: PRODUCT_RELATIONS });
+          if (!row || row.status !== 'ACTIVE') throw new AppError(404, 'This product is no longer available.');
+          product = mapProductToDto(row);
+          variant = input.variantId ? product.variants.find((candidate) => candidate.id === input.variantId) : undefined;
+          if (product.variants.length > 0 && !variant) throw new AppError(400, 'Choose a valid product option.');
+          if (input.variantId && !variant) throw new AppError(404, 'This product option is no longer available.');
+        }
+
+        if (product && input.type === 'ITEM_ADDED') {
+          const quantity = Math.max(1, Math.min(99, input.quantity || 1));
+          const stock = variant?.stock ?? product.stock;
+          if (stock <= 0) throw new AppError(409, 'This product option is out of stock.');
+          const lineKey = `${product.id}:${variant?.id || 'base'}`;
+          const existing = await tx.cartLine.findUnique({ where: { cartId_lineKey: { cartId: cart.id, lineKey } } });
+          await tx.cartLine.upsert({
+            where: { cartId_lineKey: { cartId: cart.id, lineKey } },
+            create: {
+              cartId: cart.id,
+              lineKey,
+              productId: product.id,
+              variantId: variant?.id ?? null,
+              productName: product.title,
+              variantName: variant?.name ?? null,
+              productSku: variant?.sku ?? product.sku,
+              productImage: getVariantImageSource(product, variant),
+              unitPrice: roundMoney(variant?.price ?? product.basePrice),
+              quantity: Math.min(stock, quantity),
+              firstAddedAt: now,
+              lastAddedAt: now,
+            },
+            update: {
+              productId: product.id,
+              variantId: variant?.id ?? null,
+              productName: product.title,
+              variantName: variant?.name ?? null,
+              productSku: variant?.sku ?? product.sku,
+              productImage: getVariantImageSource(product, variant),
+              unitPrice: roundMoney(variant?.price ?? product.basePrice),
+              quantity: existing?.isActive ? Math.min(stock, existing.quantity + quantity) : Math.min(stock, quantity),
+              isActive: true,
+              lastAddedAt: now,
+            },
+          });
+        } else if (product && input.type === 'QUANTITY_CHANGED') {
+          const lineKey = `${product.id}:${variant?.id || 'base'}`;
+          const line = await tx.cartLine.findUnique({ where: { cartId_lineKey: { cartId: cart.id, lineKey } } });
+          if (line) {
+            const stock = variant?.stock ?? product.stock;
+            const quantity = Math.max(0, Math.min(stock, input.quantity || 0));
+            await tx.cartLine.update({ where: { id: line.id }, data: { quantity, isActive: quantity > 0 } });
+          }
+        } else if (product && input.type === 'ITEM_REMOVED') {
+          const lineKey = `${product.id}:${variant?.id || 'base'}`;
+          await tx.cartLine.updateMany({ where: { cartId: cart.id, lineKey }, data: { isActive: false, quantity: 0 } });
+        }
+
+        await tx.shoppingCart.update({ where: { id: cart.id }, data });
+        await tx.cartActivity.create({
+          data: {
+            cartId: cart.id,
+            eventKey: input.eventKey,
+            type: input.type,
+            productId: product?.id ?? null,
+            variantId: variant?.id ?? null,
+            productName: product?.title ?? null,
+            variantName: variant?.name ?? null,
+            productSku: variant?.sku ?? product?.sku ?? null,
+            productImage: product ? getVariantImageSource(product, variant) : null,
+            unitPrice: product ? roundMoney(variant?.price ?? product.basePrice) : null,
+            quantity: input.quantity ?? 0,
+          },
+        });
+      });
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002') {
+        const duplicate = await this.prisma.cartActivity.findUnique({ where: { eventKey: input.eventKey }, select: { id: true } });
+        if (duplicate) return;
+      }
+      throw error;
+    }
+  }
+
+  private async getCartCustomerRows(input: {
+    from: Date;
+    to: Date;
+    search?: string;
+    page: number;
+    pageSize: number;
+  }): Promise<{ rows: Record<string, unknown>[]; total: number }> {
+    const pattern = `%${(input.search || '').replace(/[\\%_]/g, '\\$&')}%`;
+    const cte = `
+      WITH base AS (
+        SELECT c.id, c.userId, c.customerName, c.customerEmail, c.customerPhone, c.createdAt, c.lastActivityAt,
+          u.fullName AS registeredName, u.email AS registeredEmail, u.phone AS registeredPhone,
+          CASE WHEN c.userId IS NOT NULL THEN CONCAT('u:', c.userId)
+            WHEN c.customerEmail IS NOT NULL THEN CONCAT('e:', LOWER(c.customerEmail))
+            ELSE CONCAT('g:', c.id) END AS customerKey
+        FROM shopping_carts c LEFT JOIN users u ON u.id = c.userId
+        WHERE c.createdAt >= ? AND c.createdAt <= ?
+          AND (EXISTS (SELECT 1 FROM cart_activities seen WHERE seen.cartId = c.id AND seen.type = 'ITEM_ADDED')
+            OR EXISTS (SELECT 1 FROM cart_lines seenLine WHERE seenLine.cartId = c.id))
+      ),
+      activity_stats AS (
+        SELECT b.customerKey, COALESCE(SUM(a.quantity), 0) AS productsAdded,
+          COUNT(DISTINCT a.productId) AS uniqueProducts, MIN(a.createdAt) AS firstActivityAt
+        FROM base b LEFT JOIN cart_activities a ON a.cartId = b.id AND a.type = 'ITEM_ADDED'
+          AND a.createdAt >= ? AND a.createdAt <= ?
+        GROUP BY b.customerKey
+      ),
+      cart_stats AS (
+        SELECT b.customerKey,
+          COALESCE(SUM(CASE WHEN c.status IN ('ACTIVE', 'ABANDONED') AND l.isActive = 1
+            THEN l.unitPrice * l.quantity ELSE 0 END), 0) AS currentCartValue
+        FROM base b JOIN shopping_carts c ON c.id = b.id
+          LEFT JOIN cart_lines l ON l.cartId = c.id
+        GROUP BY b.customerKey
+      ),
+      people AS (
+        SELECT b.customerKey, MAX(b.userId) AS customerId,
+          COALESCE(MAX(b.registeredName), MAX(b.customerName), 'Guest shopper') AS name,
+          COALESCE(MAX(b.registeredEmail), MAX(b.customerEmail)) AS email,
+          COALESCE(MAX(b.registeredPhone), MAX(b.customerPhone)) AS phone,
+          MIN(b.createdAt) AS firstActivityAt, MAX(b.lastActivityAt) AS lastActivityAt
+        FROM base b GROUP BY b.customerKey
+      ),
+      order_stats AS (
+        SELECT CASE WHEN COALESCE(o.userId, eu.id) IS NOT NULL
+            THEN CONCAT('u:', COALESCE(o.userId, eu.id))
+            ELSE CONCAT('e:', LOWER(o.customerEmail)) END AS customerKey,
+          COUNT(DISTINCT CASE WHEN o.orderStatus <> 'CANCELLED' THEN o.id END) AS totalOrders,
+          COALESCE(SUM(CASE WHEN o.orderStatus <> 'CANCELLED'
+            THEN GREATEST(o.total - o.refundedAmount, 0) ELSE 0 END), 0) AS totalSpent
+        FROM orders o LEFT JOIN users eu ON LOWER(eu.email) = LOWER(o.customerEmail)
+        GROUP BY customerKey
+      )
+      SELECT p.customerKey, p.customerId, p.name, p.email, p.phone,
+        COALESCE(a.productsAdded, 0) AS productsAdded,
+        COALESCE(a.uniqueProducts, 0) AS uniqueProducts,
+        COALESCE(c.currentCartValue, 0) AS currentCartValue,
+        COALESCE(o.totalOrders, 0) AS totalOrders,
+        COALESCE(o.totalSpent, 0) AS totalSpent,
+        COALESCE(a.firstActivityAt, p.firstActivityAt) AS firstActivityAt, p.lastActivityAt,
+        CASE WHEN COALESCE(o.totalOrders, 0) > 0 THEN 'EXISTING_CUSTOMER'
+          WHEN p.customerId IS NOT NULL THEN 'REGISTERED' ELSE 'GUEST' END AS status
+      FROM people p LEFT JOIN activity_stats a ON a.customerKey = p.customerKey
+        LEFT JOIN cart_stats c ON c.customerKey = p.customerKey
+        LEFT JOIN order_stats o ON o.customerKey = p.customerKey`;
+    const where = ` WHERE p.name LIKE ? OR p.email LIKE ? OR p.phone LIKE ? OR p.customerKey LIKE ? OR p.customerId LIKE ?`;
+    const [countRows, rows] = await Promise.all([
+      this.prisma.$queryRawUnsafe<Array<{ total: bigint | number }>>(
+        `${cte} SELECT COUNT(*) AS total FROM people p${where}`,
+        input.from, input.to, input.from, input.to, input.from, input.to,
+        pattern, pattern, pattern, pattern, pattern,
+      ),
+      this.prisma.$queryRawUnsafe<Record<string, unknown>[]>(
+        `${cte}${where} ORDER BY p.lastActivityAt DESC LIMIT ? OFFSET ?`,
+        input.from, input.to, input.from, input.to, input.from, input.to,
+        pattern, pattern, pattern, pattern, pattern, input.pageSize, (input.page - 1) * input.pageSize,
+      ),
+    ]);
+    return { rows, total: Number(countRows[0]?.total || 0) };
+  }
+
+  async getCartAnalytics(input: {
+    view: 'overview' | 'carts' | 'products' | 'customers' | 'abandoned';
+    from: Date;
+    to: Date;
+    search?: string;
+    status?: 'ACTIVE' | 'ABANDONED' | 'CONVERTED';
+    sort: 'uniqueCustomers' | 'quantity' | 'activeCarts' | 'abandonedCarts' | 'potentialRevenue' | 'conversionRate';
+    page: number;
+    pageSize: number;
+  }) {
+    if (input.from > input.to) throw new AppError(400, 'The date range is invalid.');
+    const config = await this.prisma.cartAnalyticsSetting.upsert({
+      where: { id: 'default' },
+      create: { id: 'default', abandonedAfterMinutes: 60 },
+      update: {},
+    });
+    const cutoff = new Date(Date.now() - config.abandonedAfterMinutes * 60_000);
+    await this.prisma.shoppingCart.updateMany({
+      where: {
+        status: 'ABANDONED',
+        lastActivityAt: { gt: cutoff },
+        items: { some: { isActive: true } },
+      },
+      data: { status: 'ACTIVE', abandonedAt: null },
+    });
+    await this.prisma.shoppingCart.updateMany({
+      where: {
+        status: 'ACTIVE',
+        lastActivityAt: { lte: cutoff },
+        items: { some: { isActive: true } },
+      },
+      data: { status: 'ABANDONED', abandonedAt: cutoff },
+    });
+
+    const rangeWhere = { createdAt: { gte: input.from, lte: input.to }, items: { some: { isActive: true } } };
+    const [activeCarts, abandonedCarts, convertedCarts, shoppers, additions, cartQuantities, potentialRows, statusRows, trendRows, valueRows] = await Promise.all([
+      this.prisma.shoppingCart.count({ where: { ...rangeWhere, status: 'ACTIVE' } }),
+      this.prisma.shoppingCart.count({ where: { ...rangeWhere, status: 'ABANDONED' } }),
+      this.prisma.shoppingCart.count({ where: { ...rangeWhere, status: 'CONVERTED' } }),
+      this.prisma.$queryRawUnsafe<Array<{ total: bigint | number }>>(
+        `SELECT COUNT(DISTINCT CASE WHEN c.userId IS NOT NULL THEN CONCAT('u:', c.userId)
+          WHEN c.customerEmail IS NOT NULL THEN CONCAT('e:', LOWER(c.customerEmail)) ELSE CONCAT('g:', c.id) END) AS total
+         FROM shopping_carts c WHERE c.createdAt >= ? AND c.createdAt <= ? AND EXISTS
+          (SELECT 1 FROM cart_lines l WHERE l.cartId = c.id AND l.isActive = 1)`, input.from, input.to,
+      ),
+      this.prisma.cartActivity.aggregate({ where: { type: 'ITEM_ADDED', createdAt: { gte: input.from, lte: input.to } }, _count: { _all: true }, _sum: { quantity: true } }),
+      this.prisma.$queryRawUnsafe<Array<{ activeQuantity: number | string; abandonedQuantity: number | string }>>(
+        `SELECT COALESCE(SUM(CASE WHEN c.status = 'ACTIVE' THEN l.quantity ELSE 0 END), 0) AS activeQuantity,
+          COALESCE(SUM(CASE WHEN c.status = 'ABANDONED' THEN l.quantity ELSE 0 END), 0) AS abandonedQuantity
+         FROM cart_lines l JOIN shopping_carts c ON c.id = l.cartId
+         WHERE l.isActive = 1 AND c.createdAt >= ? AND c.createdAt <= ? AND c.status IN ('ACTIVE', 'ABANDONED')`,
+        input.from, input.to,
+      ),
+      this.prisma.$queryRawUnsafe<Array<{ total: number | string | null }>>(
+        `SELECT COALESCE(SUM(l.unitPrice * l.quantity), 0) AS total FROM cart_lines l
+          JOIN shopping_carts c ON c.id = l.cartId
+          WHERE l.isActive = 1 AND c.status IN ('ACTIVE', 'ABANDONED')
+            AND c.createdAt >= ? AND c.createdAt <= ?`, input.from, input.to,
+      ),
+      this.prisma.shoppingCart.groupBy({ by: ['status'], where: { ...rangeWhere }, _count: { _all: true } }),
+      this.prisma.$queryRawUnsafe<Array<{ date: string; additions: bigint | number; conversions: bigint | number }>>(
+        `SELECT DATE_FORMAT(createdAt, '%Y-%m-%d') AS date,
+          SUM(CASE WHEN type = 'ITEM_ADDED' THEN quantity ELSE 0 END) AS additions,
+          SUM(CASE WHEN type = 'ORDER_CONVERTED' THEN 1 ELSE 0 END) AS conversions
+         FROM cart_activities WHERE createdAt >= ? AND createdAt <= ?
+         GROUP BY DATE_FORMAT(createdAt, '%Y-%m-%d') ORDER BY date`, input.from, input.to,
+      ),
+      this.prisma.$queryRawUnsafe<Array<{ band: string; count: bigint | number }>>(
+        `SELECT CASE WHEN totals.value < 1000 THEN 'Under ৳1,000'
+          WHEN totals.value < 5000 THEN '৳1,000–৳4,999'
+          WHEN totals.value < 10000 THEN '৳5,000–৳9,999' ELSE '৳10,000+' END AS band,
+          COUNT(*) AS count FROM (
+            SELECT c.id, COALESCE(SUM(l.unitPrice * l.quantity), 0) AS value
+            FROM shopping_carts c LEFT JOIN cart_lines l ON l.cartId = c.id AND l.isActive = 1
+            WHERE c.status IN ('ACTIVE', 'ABANDONED') AND c.createdAt >= ? AND c.createdAt <= ?
+            GROUP BY c.id
+          ) totals GROUP BY band ORDER BY MIN(totals.value)`, input.from, input.to,
+      ),
+    ]);
+
+    const sortSql: Record<typeof input.sort, string> = {
+      uniqueCustomers: 'uniqueCustomers DESC, totalQuantityAdded DESC',
+      quantity: 'totalQuantityAdded DESC, uniqueCustomers DESC',
+      activeCarts: 'activeCarts DESC, uniqueCustomers DESC',
+      abandonedCarts: 'abandonedCarts DESC, uniqueCustomers DESC',
+      potentialRevenue: 'potentialRevenue DESC, uniqueCustomers DESC',
+      conversionRate: 'conversionRate DESC, uniqueCustomers DESC',
+    };
+    const productLimit = input.view === 'products' ? input.pageSize : 10;
+    const productOffset = input.view === 'products' ? (input.page - 1) * input.pageSize : 0;
+    const productRows = await this.prisma.$queryRawUnsafe<Array<Record<string, unknown>>>(
+      `SELECT d.productId, COALESCE(MAX(p.name), MAX(d.productName)) AS productName,
+        COALESCE(MAX(d.productImage), '') AS productImage,
+        COUNT(DISTINCT CASE WHEN c.userId IS NOT NULL THEN CONCAT('u:', c.userId)
+          WHEN c.customerEmail IS NOT NULL THEN CONCAT('e:', LOWER(c.customerEmail)) ELSE CONCAT('g:', c.id) END) AS uniqueCustomers,
+        SUM(d.quantity) AS totalQuantityAdded,
+        COALESCE(MAX(currentCounts.activeCarts), 0) AS activeCarts,
+        COALESCE(MAX(currentCounts.abandonedCarts), 0) AS abandonedCarts,
+        COALESCE(MAX(currentCounts.activeQuantity), 0) AS activeQuantity,
+        COALESCE(MAX(currentCounts.abandonedQuantity), 0) AS abandonedQuantity,
+        COUNT(DISTINCT CASE WHEN c.status = 'CONVERTED'
+          AND convertedItem.id IS NOT NULL AND convertedOrder.paymentStatus IN ('PAID', 'PARTIAL_REFUND', 'REFUNDED')
+          THEN c.id END) AS convertedCarts,
+        COUNT(DISTINCT c.id) AS cartsWithAdditions,
+        COALESCE(MAX(purchaseStats.successfulPurchases), 0) AS successfulPurchases,
+        COALESCE(MAX(purchaseStats.purchasedQuantity), 0) AS purchasedQuantity,
+        SUM(COALESCE(d.unitPrice, 0) * d.quantity) AS potentialRevenue
+      FROM (
+        SELECT a.productId, a.cartId, MAX(a.productName) AS productName,
+          MAX(a.productImage) AS productImage, a.unitPrice, SUM(a.quantity) AS quantity
+        FROM cart_activities a WHERE a.type = 'ITEM_ADDED' AND a.productId IS NOT NULL
+          AND a.createdAt >= ? AND a.createdAt <= ? GROUP BY a.productId, a.cartId, a.unitPrice
+      ) d
+      JOIN shopping_carts c ON c.id = d.cartId
+      LEFT JOIN products p ON p.id = d.productId
+      LEFT JOIN (
+        SELECT l.productId,
+          COUNT(DISTINCT CASE WHEN c.status = 'ACTIVE' THEN c.id END) AS activeCarts,
+          COUNT(DISTINCT CASE WHEN c.status = 'ABANDONED' THEN c.id END) AS abandonedCarts,
+          SUM(CASE WHEN c.status = 'ACTIVE' THEN l.quantity ELSE 0 END) AS activeQuantity,
+          SUM(CASE WHEN c.status = 'ABANDONED' THEN l.quantity ELSE 0 END) AS abandonedQuantity
+        FROM cart_lines l JOIN shopping_carts c ON c.id = l.cartId
+        WHERE l.isActive = 1 AND c.createdAt >= ? AND c.createdAt <= ? GROUP BY l.productId
+      ) currentCounts ON currentCounts.productId = d.productId
+      LEFT JOIN orders convertedOrder ON convertedOrder.id = c.orderId AND convertedOrder.orderStatus <> 'CANCELLED'
+      LEFT JOIN order_items convertedItem ON convertedItem.orderId = convertedOrder.id AND convertedItem.productId = d.productId
+      LEFT JOIN (
+        SELECT oi.productId, COUNT(DISTINCT oi.orderId) AS successfulPurchases, SUM(oi.quantity) AS purchasedQuantity
+        FROM order_items oi JOIN orders o ON o.id = oi.orderId
+        WHERE oi.productId IS NOT NULL AND o.orderStatus <> 'CANCELLED'
+          AND o.paymentStatus IN ('PAID', 'PARTIAL_REFUND', 'REFUNDED') AND o.createdAt >= ? AND o.createdAt <= ?
+        GROUP BY oi.productId
+      ) purchaseStats ON purchaseStats.productId = d.productId
+      GROUP BY d.productId ORDER BY ${sortSql[input.sort]} LIMIT ? OFFSET ?`,
+      input.from, input.to, input.from, input.to, input.from, input.to, productLimit, productOffset,
+    );
+    const productCountRows = input.view === 'products'
+      ? await this.prisma.$queryRawUnsafe<Array<{ total: bigint | number }>>(
+          `SELECT COUNT(DISTINCT productId) AS total FROM cart_activities
+           WHERE type = 'ITEM_ADDED' AND productId IS NOT NULL AND createdAt >= ? AND createdAt <= ?`, input.from, input.to,
+        )
+      : [];
+    const products = productRows.map((row) => {
+      const converted = Number(row.convertedCarts || 0);
+      const total = Number(row.cartsWithAdditions || 0);
+      return {
+        productId: String(row.productId),
+        productName: String(row.productName || 'Removed product'),
+        productImage: String(row.productImage || ''),
+        uniqueCustomers: Number(row.uniqueCustomers || 0),
+        totalQuantityAdded: Number(row.totalQuantityAdded || 0),
+        activeCarts: Number(row.activeCarts || 0),
+        abandonedCarts: Number(row.abandonedCarts || 0),
+        activeQuantity: Number(row.activeQuantity || 0),
+        abandonedQuantity: Number(row.abandonedQuantity || 0),
+        successfulPurchases: Number(row.successfulPurchases || 0),
+        purchasedQuantity: Number(row.purchasedQuantity || 0),
+        conversionRate: total > 0 ? Math.round((converted / total) * 1000) / 10 : 0,
+        potentialRevenue: Number(row.potentialRevenue || 0),
+      };
+    });
+
+    let carts: Record<string, unknown>[] = [];
+    let customers: Record<string, unknown>[] = [];
+    let total = 0;
+    const pageSize = input.pageSize;
+    if (input.view === 'customers') {
+      const result = await this.getCartCustomerRows({ from: input.from, to: input.to, search: input.search, page: input.page, pageSize });
+      customers = result.rows;
+      total = result.total;
+    } else if (input.view === 'carts' || input.view === 'abandoned') {
+      const status = input.view === 'abandoned' ? 'ABANDONED' : input.status;
+      const search = input.search?.trim();
+      const where: Prisma.ShoppingCartWhereInput = {
+        createdAt: { gte: input.from, lte: input.to },
+        AND: [{ OR: [
+          { activities: { some: { type: 'ITEM_ADDED' } } },
+          { items: { some: { isActive: true } } },
+        ] }],
+        ...(status ? { status } : {}),
+        ...(search ? {
+          OR: [
+            { id: { contains: search } },
+            { userId: { contains: search } },
+            { customerName: { contains: search } },
+            { customerEmail: { contains: search } },
+            { customerPhone: { contains: search } },
+            { user: { is: { fullName: { contains: search } } } },
+            { user: { is: { email: { contains: search } } } },
+            { user: { is: { phone: { contains: search } } } },
+          ],
+        } : {}),
+      };
+      const [count, rows] = await Promise.all([
+        this.prisma.shoppingCart.count({ where }),
+        this.prisma.shoppingCart.findMany({
+          where,
+          include: { user: { select: { fullName: true, email: true, phone: true } }, order: { select: { orderNumber: true } }, items: { orderBy: { firstAddedAt: 'asc' } } },
+          orderBy: { lastActivityAt: 'desc' },
+          skip: (input.page - 1) * pageSize,
+          take: pageSize,
+        }),
+      ]);
+      total = count;
+      const emails = rows.map((row) => row.customerEmail || row.user?.email).filter((value): value is string => Boolean(value));
+      const userIds = rows.map((row) => row.userId).filter((value): value is string => Boolean(value));
+      const priorOrders = await this.prisma.order.findMany({
+        where: {
+          orderStatus: { not: 'CANCELLED' },
+          OR: [
+            ...(userIds.length ? [{ userId: { in: userIds } }] : []),
+            ...(emails.length ? [{ customerEmail: { in: emails } }] : []),
+          ],
+        },
+        select: { id: true, userId: true, customerEmail: true, createdAt: true },
+      });
+      carts = rows.map((row) => {
+        const email = row.customerEmail || row.user?.email;
+        const hasPreviousPurchase = priorOrders.some((order) => order.id !== row.orderId && order.createdAt < row.createdAt && (
+          (row.userId && order.userId === row.userId) ||
+          (email && order.customerEmail.toLowerCase() === email.toLowerCase())
+        ));
+        const items = row.items.map((item) => ({
+          id: item.id,
+          productId: item.productId || undefined,
+          variantId: item.variantId || undefined,
+          productName: item.productName,
+          variantName: item.variantName || undefined,
+          productSku: item.productSku,
+          productImage: item.productImage,
+          unitPrice: decimalToNumber(item.unitPrice),
+          quantity: item.quantity,
+          isActive: item.isActive,
+          firstAddedAt: item.firstAddedAt.toISOString(),
+          lastAddedAt: item.lastAddedAt.toISOString(),
+        }));
+        return {
+          id: row.id,
+          userId: row.userId || undefined,
+          customerName: row.customerName || row.user?.fullName || undefined,
+          customerEmail: email || undefined,
+          customerPhone: row.customerPhone || row.user?.phone || undefined,
+          customerType: row.userId ? 'REGISTERED' : 'GUEST',
+          status: row.status,
+          orderId: row.orderId || undefined,
+          orderNumber: row.order?.orderNumber || undefined,
+          createdAt: row.createdAt.toISOString(),
+          lastActivityAt: row.lastActivityAt.toISOString(),
+          abandonedAt: row.abandonedAt?.toISOString(),
+          totalValue: items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
+          items,
+          hasPreviousPurchase,
+        };
+      });
+    } else if (input.view === 'products') {
+      total = Number(productCountRows[0]?.total || 0);
+    } else {
+      total = products.length;
+    }
+
+    return {
+      generatedAt: new Date().toISOString(),
+      abandonedAfterMinutes: config.abandonedAfterMinutes,
+      summary: {
+        activeCarts,
+        abandonedCarts,
+        uniqueCustomers: Number(shoppers[0]?.total || 0),
+        addToCartEvents: additions._count._all,
+        productsAdded: Number(additions._sum.quantity || 0),
+        activeCartQuantity: Number(cartQuantities[0]?.activeQuantity || 0),
+        abandonedCartQuantity: Number(cartQuantities[0]?.abandonedQuantity || 0),
+        potentialRevenue: Number(potentialRows[0]?.total || 0),
+        conversionRate: activeCarts + abandonedCarts + convertedCarts > 0
+          ? Math.round((convertedCarts / (activeCarts + abandonedCarts + convertedCarts)) * 1000) / 10
+          : 0,
+      },
+      additionsOverTime: trendRows.map((row) => ({ date: String(row.date), additions: Number(row.additions || 0), conversions: Number(row.conversions || 0) })),
+      cartStatusBreakdown: statusRows.map((row) => ({ status: row.status, count: row._count._all })),
+      cartValueDistribution: valueRows.map((row) => ({ label: String(row.band), count: Number(row.count || 0) })),
+      products,
+      carts,
+      customers: customers.map((row) => ({
+        customerKey: String(row.customerKey),
+        customerId: row.customerId ? String(row.customerId) : undefined,
+        name: String(row.name || 'Guest shopper'),
+        email: row.email ? String(row.email) : undefined,
+        phone: row.phone ? String(row.phone) : undefined,
+        productsAdded: Number(row.productsAdded || 0),
+        uniqueProducts: Number(row.uniqueProducts || 0),
+        currentCartValue: Number(row.currentCartValue || 0),
+        totalOrders: Number(row.totalOrders || 0),
+        totalSpent: Number(row.totalSpent || 0),
+        firstActivityAt: new Date(String(row.firstActivityAt)).toISOString(),
+        lastActivityAt: new Date(String(row.lastActivityAt)).toISOString(),
+        status: String(row.status) as 'GUEST' | 'REGISTERED' | 'EXISTING_CUSTOMER',
+      })),
+      pagination: { page: input.page, pageSize, total },
+    };
+  }
+
+  async getCartAnalyticsCartDetail(cartId: string) {
+    const row = await this.prisma.shoppingCart.findUnique({
+      where: { id: cartId },
+      include: {
+        user: { select: { fullName: true, email: true, phone: true } },
+        order: { select: { orderNumber: true } },
+        items: { orderBy: { firstAddedAt: 'asc' } },
+        activities: { orderBy: { createdAt: 'desc' }, take: 100 },
+      },
+    });
+    if (!row) throw new AppError(404, 'Cart not found.');
+    const email = row.customerEmail || row.user?.email;
+    const previousOrder = await this.prisma.order.findFirst({
+      where: {
+        id: { not: row.orderId || '' },
+        orderStatus: { not: 'CANCELLED' },
+        createdAt: { lt: row.createdAt },
+        OR: [
+          ...(row.userId ? [{ userId: row.userId }] : []),
+          ...(email ? [{ customerEmail: email }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+    const items = row.items.map((item) => ({
+      id: item.id, productId: item.productId || undefined, variantId: item.variantId || undefined,
+      productName: item.productName, variantName: item.variantName || undefined, productSku: item.productSku,
+      productImage: item.productImage, unitPrice: decimalToNumber(item.unitPrice), quantity: item.quantity,
+      isActive: item.isActive, firstAddedAt: item.firstAddedAt.toISOString(), lastAddedAt: item.lastAddedAt.toISOString(),
+    }));
+    return {
+      id: row.id, userId: row.userId || undefined, customerName: row.customerName || row.user?.fullName || undefined,
+      customerEmail: email || undefined, customerPhone: row.customerPhone || row.user?.phone || undefined,
+      customerType: row.userId ? 'REGISTERED' : 'GUEST', status: row.status, orderId: row.orderId || undefined,
+      orderNumber: row.order?.orderNumber || undefined, createdAt: row.createdAt.toISOString(),
+      lastActivityAt: row.lastActivityAt.toISOString(), abandonedAt: row.abandonedAt?.toISOString(),
+      totalValue: items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0), items,
+      hasPreviousPurchase: Boolean(previousOrder),
+      activities: row.activities.map((event) => ({ id: event.id, type: event.type,
+        productName: event.productName || undefined, variantName: event.variantName || undefined,
+        quantity: event.quantity, unitPrice: event.unitPrice ? decimalToNumber(event.unitPrice) : undefined,
+        createdAt: event.createdAt.toISOString() })),
+    };
+  }
+
+  async getCustomerCartHistory(customerKey: string) {
+    const [kind, value] = customerKey.split(':', 2);
+    const where = kind === 'u'
+      ? { userId: value }
+      : kind === 'e'
+        ? { customerEmail: value }
+        : { id: value };
+    const rows = await this.prisma.shoppingCart.findMany({
+      where,
+      orderBy: { lastActivityAt: 'desc' },
+      take: 100,
+      select: { id: true },
+    });
+    const carts = await Promise.all(rows.map((row) => this.getCartAnalyticsCartDetail(row.id)));
+    return { carts, truncated: rows.length === 100 };
+  }
+
+  async updateCartAbandonmentThreshold(minutes: number, actorUserId: string): Promise<number> {
+    return this.prisma.$transaction(async (tx) => {
+      const config = await tx.cartAnalyticsSetting.upsert({
+        where: { id: 'default' }, create: { id: 'default', abandonedAfterMinutes: minutes },
+        update: { abandonedAfterMinutes: minutes },
+      });
+      await this.recordAdminMutationTx(tx, actorUserId, 'CART_ABANDONMENT_THRESHOLD_UPDATED', 'CART_ANALYTICS_SETTINGS', 'default', { abandonedAfterMinutes: minutes });
+      return config.abandonedAfterMinutes;
+    });
+  }
+
+  async exportCartAnalytics(input: {
+    type: 'carts' | 'customers';
+    from: Date;
+    to: Date;
+    status?: 'ACTIVE' | 'ABANDONED' | 'CONVERTED';
+  }): Promise<string> {
+    if (input.from > input.to) throw new AppError(400, 'The date range is invalid.');
+    if (input.type === 'customers') {
+      const { rows } = await this.getCartCustomerRows({ from: input.from, to: input.to, page: 1, pageSize: 10000 });
+      const columns = ['Customer ID', 'Customer Name', 'Email', 'Phone', 'Products Added', 'Unique Products', 'Current Cart Value (BDT)', 'Total Orders', 'Total Spent (BDT)', 'First Activity', 'Last Activity', 'Customer Status'];
+      return [columns, ...rows.map((row) => [row.customerId, row.name, row.email, row.phone, row.productsAdded, row.uniqueProducts, row.currentCartValue, row.totalOrders, row.totalSpent, row.firstActivityAt, row.lastActivityAt, row.status])]
+        .map((line) => line.map(csvValue).join(',')).join('\r\n');
+    }
+    const rows = await this.prisma.shoppingCart.findMany({
+      where: {
+        createdAt: { gte: input.from, lte: input.to },
+        OR: [
+          { activities: { some: { type: 'ITEM_ADDED' } } },
+          { items: { some: { isActive: true } } },
+        ],
+        ...(input.status ? { status: input.status } : {}),
+      },
+      include: { user: { select: { fullName: true, email: true, phone: true } }, order: { select: { orderNumber: true } }, items: { orderBy: { firstAddedAt: 'asc' } } },
+      orderBy: { lastActivityAt: 'desc' },
+      take: 10000,
+    });
+    const columns = ['Cart ID', 'Customer ID', 'Customer Name', 'Email', 'Phone', 'Status', 'Cart Value (BDT)', 'Products', 'Created At', 'Last Activity', 'Abandoned At', 'Order Number'];
+    return [columns, ...rows.map((row) => {
+      const email = row.customerEmail || row.user?.email;
+      const items = row.items.map((item) => `${item.productName}${item.variantName ? ` (${item.variantName})` : ''} x${item.quantity} @ ${decimalToNumber(item.unitPrice)}`).join('; ');
+      const value = row.items.reduce((sum, item) => sum + decimalToNumber(item.unitPrice) * item.quantity, 0);
+      return [row.id, row.userId, row.customerName || row.user?.fullName, email, row.customerPhone || row.user?.phone, row.status, value.toFixed(2), items, row.createdAt.toISOString(), row.lastActivityAt.toISOString(), row.abandonedAt?.toISOString(), row.order?.orderNumber];
+    })].map((line) => line.map(csvValue).join(',')).join('\r\n');
   }
 
   private async loadSettingsFromDb(db: TxClient | StoreDbClient = this.prisma): Promise<StoreSettings> {
@@ -432,8 +1127,9 @@ export class StoreRepository {
   async createOrderCheckout(input: {
     payload: CheckoutPayload;
     authUser?: UserProfile | null;
+    cartSessionHash?: string;
   }): Promise<{ order: Order; idempotentReplay: boolean }> {
-    const { payload, authUser } = input;
+    const { payload, authUser, cartSessionHash } = input;
     const normalizedPayload: CheckoutPayload = {
       ...payload,
       shippingMethod: 'STANDARD',
@@ -780,6 +1476,68 @@ export class StoreRepository {
           payments: { orderBy: { createdAt: 'desc' } },
         },
       });
+
+      if (cartSessionHash) {
+        const cart = await tx.shoppingCart.findUnique({ where: { sessionHash: cartSessionHash } });
+        if (cart) {
+          const lineKeys = resolvedItems.map((item) => `${item.productId}:${item.variantId || 'base'}`);
+          await tx.cartLine.updateMany({
+            where: { cartId: cart.id, isActive: true, ...(lineKeys.length ? { lineKey: { notIn: lineKeys } } : {}) },
+            data: { isActive: false, quantity: 0 },
+          });
+          for (const item of resolvedItems) {
+            const lineKey = `${item.productId}:${item.variantId || 'base'}`;
+            await tx.cartLine.upsert({
+              where: { cartId_lineKey: { cartId: cart.id, lineKey } },
+              create: {
+                cartId: cart.id,
+                lineKey,
+                productId: item.productId,
+                variantId: item.variantId ?? null,
+                productName: item.title,
+                variantName: item.variantName ?? null,
+                productSku: item.sku,
+                productImage: item.image,
+                unitPrice: roundMoney(item.price),
+                quantity: item.quantity,
+                isActive: true,
+              },
+              update: {
+                productId: item.productId,
+                variantId: item.variantId ?? null,
+                productName: item.title,
+                variantName: item.variantName ?? null,
+                productSku: item.sku,
+                productImage: item.image,
+                unitPrice: roundMoney(item.price),
+                quantity: item.quantity,
+                isActive: true,
+              },
+            });
+          }
+          await tx.shoppingCart.update({
+            where: { id: cart.id },
+            data: {
+              userId: authUser?.uid ?? cart.userId,
+              customerName: cleanName,
+              customerEmail: cleanEmail,
+              customerPhone: normalizedPhone,
+              status: 'CONVERTED',
+              orderId: created.id,
+              lastActivityAt: created.createdAt,
+              abandonedAt: null,
+            },
+          });
+          await tx.cartActivity.create({
+            data: {
+              cartId: cart.id,
+              eventKey: `order_${created.id}`,
+              type: 'ORDER_CONVERTED',
+              quantity: resolvedItems.reduce((sum, item) => sum + item.quantity, 0),
+            },
+          });
+        }
+      }
 
       return { order: mapOrderToDto(created), idempotentReplay: false };
       }, { isolationLevel: 'ReadCommitted', maxWait: 5000, timeout: 15000 });

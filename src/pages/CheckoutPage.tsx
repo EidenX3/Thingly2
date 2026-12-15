@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Item } from 'firebase/analytics';
 import { CheckCircle2, CreditCard, Lock, Smartphone, Truck, UserCheck, UserPlus } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
@@ -12,6 +12,7 @@ import {
   getEffectiveUnitPrice,
   getVariantImageSource,
   normalizePhoneNumber,
+  isValidBangladeshPhoneNumber,
   validateCheckoutInput,
 } from '../lib/catalog-utils.ts';
 import type { CartItem, Category, CheckoutPayload, PaymentMethod, Product } from '../lib/types.ts';
@@ -51,6 +52,8 @@ export function CheckoutPage() {
     loginWithEmail,
     registerWithEmail,
     clearCart,
+    trackCartActivity,
+    flushCartActivity,
     setLastOrder,
     navigate,
     refreshStorefront,
@@ -75,6 +78,7 @@ export function CheckoutPage() {
       ? crypto.randomUUID()
       : `chk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   );
+  const checkoutEventKey = useRef<string | null>(null);
 
   // Registration check & inline auth state (preserves all cart items and checkout fields)
   const [regCheck, setRegCheck] = useState<{
@@ -157,13 +161,34 @@ export function CheckoutPage() {
 
   useEffect(() => {
     if (cart.length === 0 || !route.startsWith('/checkout')) return;
+    if (checkoutEventKey.current !== idempotencyKey) {
+      checkoutEventKey.current = idempotencyKey;
+      trackCartActivity({ type: 'CHECKOUT_STARTED', eventKey: `checkout_${idempotencyKey}` });
+    }
     trackAnalyticsEvent('begin_checkout', {
       currency: 'BDT',
       value: totals.subtotal - totals.discountAmount,
       coupon: appliedCoupon?.code,
       items: buildCheckoutAnalyticsItems(cart, products, categories),
     });
-  }, [route, cart, products, categories, appliedCoupon?.code, totals.total]);
+  }, [route, cart, products, categories, appliedCoupon?.code, totals.total, idempotencyKey, trackCartActivity]);
+
+  useEffect(() => {
+    if (cart.length === 0 || !route.startsWith('/checkout')) return;
+    const timer = window.setTimeout(() => {
+      const cleanEmail = customerEmail.trim();
+      const cleanName = customerName.trim();
+      const cleanPhone = isValidBangladeshPhoneNumber(phone) ? phone.trim() : undefined;
+      trackCartActivity({
+        type: 'CHECKOUT_DETAILS_UPDATED',
+        eventKey: `details_${idempotencyKey}_${Date.now()}`,
+        ...(cleanName.length >= 2 ? { customerName: cleanName } : {}),
+        ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ? { customerEmail: cleanEmail } : {}),
+        ...(cleanPhone ? { customerPhone: cleanPhone } : {}),
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [cart.length, route, customerEmail, customerName, phone, idempotencyKey, trackCartActivity]);
 
   if (cart.length === 0) {
     return (
@@ -267,6 +292,7 @@ export function CheckoutPage() {
     setFieldErrors({});
     setSubmitting(true);
     try {
+      await flushCartActivity();
       const headers: HeadersInit = { 'Content-Type': 'application/json' };
       if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
       const res = await fetch('/api/checkout', {

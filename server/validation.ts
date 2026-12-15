@@ -86,6 +86,33 @@ export const bodySchemas = {
     })).min(1).max(50),
   }),
   tracking: z.object({ phone, otp: z.string().trim().min(1).max(32) }),
+  cartSession: z.object({
+    items: z.array(z.object({ productId: id, variantId: id.optional(), quantity: z.coerce.number().int().min(1).max(99) })).max(50),
+    customerName: z.string().trim().min(2).max(120).optional(),
+    customerEmail: email.optional(),
+    customerPhone: phone.optional(),
+  }),
+  cartEvent: z.object({
+    eventKey: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9_-]+$/),
+    type: z.enum(['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'CHECKOUT_STARTED', 'CHECKOUT_DETAILS_UPDATED']),
+    productId: id.optional(),
+    variantId: id.optional(),
+    quantity: z.coerce.number().int().min(0).max(99).optional(),
+    customerName: z.string().trim().min(2).max(120).optional(),
+    customerEmail: email.optional(),
+    customerPhone: phone.optional(),
+  }).superRefine((event, ctx) => {
+    if (['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED'].includes(event.type) && !event.productId) {
+      ctx.addIssue({ code: 'custom', path: ['productId'], message: 'A product is required for this cart event.' });
+    }
+    if (event.type === 'ITEM_ADDED' && (!event.quantity || event.quantity < 1)) {
+      ctx.addIssue({ code: 'custom', path: ['quantity'], message: 'Added quantity must be at least one.' });
+    }
+    if (event.type === 'QUANTITY_CHANGED' && event.quantity === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['quantity'], message: 'A new quantity is required.' });
+    }
+  }),
+  cartAbandonmentSettings: z.object({ abandonedAfterMinutes: z.coerce.number().int().min(10).max(10080) }),
   couponValidation: z.object({ code: z.string().trim().min(1).max(60), subtotal: z.coerce.number().finite().nonnegative().max(9999999999) }),
   address: z.object({
     label: z.string().max(60).optional(),
@@ -127,11 +154,24 @@ export const bodySchemas = {
 
 export const querySchemas = {
   orderLookup: z.object({ orderNumber: z.string().trim().min(1).max(40), phone: phone.optional(), otp: z.string().max(32).optional() }),
+  cartAnalytics: z.object({
+    view: z.enum(['overview', 'carts', 'products', 'customers', 'abandoned']).default('overview'),
+    from: z.string().datetime().optional(),
+    to: z.string().datetime().optional(),
+    search: z.string().trim().max(120).optional(),
+    status: z.enum(['ACTIVE', 'ABANDONED', 'CONVERTED']).optional(),
+    sort: z.enum(['uniqueCustomers', 'quantity', 'activeCarts', 'abandonedCarts', 'potentialRevenue', 'conversionRate']).default('uniqueCustomers'),
+    page: z.coerce.number().int().min(1).max(100000).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  }),
+  cartExport: z.object({ type: z.enum(['carts', 'customers']), from: z.string().datetime().optional(), to: z.string().datetime().optional(), status: z.enum(['ACTIVE', 'ABANDONED', 'CONVERTED']).optional() }),
+  cartCustomerHistory: z.object({ key: z.string().trim().min(3).max(210).regex(/^(u|e|g):[A-Za-z0-9@._+\-]+$/) }),
 } as const;
 
 export const paramSchemas = {
   id: z.object({ id }),
   orderId: z.object({ orderId: id }),
+  cartId: z.object({ cartId: id }),
 } as const;
 
 export function validateBody(schema: z.ZodType) {

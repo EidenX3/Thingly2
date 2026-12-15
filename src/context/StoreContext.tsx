@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -25,6 +26,7 @@ import {
 import { INITIAL_STORE_SETTINGS } from '../lib/seed-data.ts';
 import type {
   CartItem,
+  CartActivityKind,
   Category,
   Coupon,
   CustomerSummary,
@@ -77,6 +79,17 @@ interface StoreContextValue {
   updateCartQty: (productId: string, variantId: string | undefined, qty: number) => void;
   removeFromCart: (productId: string, variantId?: string) => void;
   clearCart: () => void;
+  trackCartActivity: (event: {
+    type: Exclude<CartActivityKind, 'ORDER_CONVERTED'>;
+    productId?: string;
+    variantId?: string;
+    quantity?: number;
+    eventKey?: string;
+    customerName?: string;
+    customerEmail?: string;
+    customerPhone?: string;
+  }) => Promise<void>;
+  flushCartActivity: () => Promise<void>;
   appliedCoupon: Coupon | null;
   setAppliedCoupon: (coupon: Coupon | null) => void;
 
@@ -133,6 +146,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return [];
     }
   });
+  const cartRef = useRef(cart);
+  cartRef.current = cart;
+  const cartActivityQueue = useRef<Promise<void>>(Promise.resolve());
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
@@ -223,6 +239,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void refreshStorefront();
   }, [refreshStorefront]);
+
+  useEffect(() => {
+    if (!authReady || loadingStorefront) return;
+    let cancelled = false;
+    const headers: HeadersInit = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const request = cartActivityQueue.current.catch(() => undefined).then(async () => {
+      const response = await fetch('/api/cart/session', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ items: cartRef.current }),
+      });
+      if (!response.ok) throw new Error('Cart session could not be synchronized.');
+    });
+    cartActivityQueue.current = request.catch((error) => {
+      if (!cancelled) console.warn('Cart session could not be synchronized.', error);
+    });
+    return () => { cancelled = true; };
+  }, [authReady, authToken, loadingStorefront]);
 
   // Firebase persists the identity; the server resolves roles and permissions from MySQL.
   useEffect(() => {
@@ -339,6 +375,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setRecentlyViewedIds([]);
   }, []);
 
+  const trackCartActivity = useCallback((event: {
+    type: Exclude<CartActivityKind, 'ORDER_CONVERTED'>;
+    productId?: string;
+    variantId?: string;
+    quantity?: number;
+    eventKey?: string;
+    customerName?: string;
+    customerEmail?: string;
+    customerPhone?: string;
+  }): Promise<void> => {
+    const headers: HeadersInit = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const eventKey = event.eventKey || (typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `cart${Date.now()}${Math.random().toString(36).slice(2, 10)}`);
+    const request = cartActivityQueue.current.catch(() => undefined).then(async () => {
+      let lastError: unknown;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const response = await fetch('/api/cart/events', {
+            method: 'POST',
+            credentials: 'include',
+            headers,
+            body: JSON.stringify({ ...event, eventKey }),
+          });
+          if (!response.ok) throw new Error('Cart activity could not be saved.');
+          return;
+        } catch (error) {
+          lastError = error;
+          if (attempt === 0) await new Promise((resolve) => window.setTimeout(resolve, 400));
+        }
+      }
+      throw lastError;
+    });
+    cartActivityQueue.current = request.catch((error) => console.warn('Cart activity could not be saved.', error));
+    return cartActivityQueue.current;
+  }, [authToken]);
+
+  const flushCartActivity = useCallback(() => cartActivityQueue.current, []);
+
   const addToCart = useCallback(
     (productId: string, variantId?: string, quantity = 1, openDrawer = true) => {
       const product = products.find((p) => p.id === productId);
@@ -368,6 +444,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           quantity,
         }],
       });
+      trackCartActivity({ type: 'ITEM_ADDED', productId, variantId: targetVariantId, quantity });
 
       setCart((prev) => {
         const existingIdx = prev.findIndex(
@@ -388,7 +465,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast(`Added ${product.title} to your bag.`);
       if (openDrawer) setCartOpen(true);
     },
-    [categories, products, toast],
+    [categories, products, toast, trackCartActivity],
   );
 
   const updateCartQty = useCallback(
@@ -399,6 +476,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
       if (qty > maxStock) {
         toast(`Only ${maxStock} left in stock for ${product?.title || 'this item'}.`, 'info');
+      }
+      if (product && maxStock > 0) {
+        if (qty <= 0) trackCartActivity({ type: 'ITEM_REMOVED', productId, variantId, quantity: 0 });
+        else trackCartActivity({ type: 'QUANTITY_CHANGED', productId, variantId, quantity: Math.min(maxStock, qty) });
       }
 
       setCart((prev) => {
@@ -415,14 +496,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         );
       });
     },
-    [products, toast],
+    [products, toast, trackCartActivity],
   );
 
   const removeFromCart = useCallback((productId: string, variantId?: string) => {
-    setCart((prev) =>
-      prev.filter((item) => !(item.productId === productId && item.variantId === variantId)),
-    );
-  }, []);
+    trackCartActivity({ type: 'ITEM_REMOVED', productId, variantId, quantity: 0 });
+    setCart((prev) => prev.filter((item) => !(item.productId === productId && item.variantId === variantId)));
+  }, [trackCartActivity]);
 
   const clearCart = useCallback(() => {
     setCart([]);
@@ -521,6 +601,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     updateCartQty,
     removeFromCart,
     clearCart,
+    trackCartActivity,
+    flushCartActivity,
     appliedCoupon,
     setAppliedCoupon,
     isSearchOpen,

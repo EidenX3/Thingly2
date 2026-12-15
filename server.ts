@@ -41,6 +41,45 @@ function getRepo(): StoreRepository {
   return new StoreRepository(getPrisma());
 }
 
+const CART_SESSION_COOKIE = 'thingly_cart_session';
+
+function newCartSessionToken(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+function hashCartSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function readCartSessionToken(req: Request): string | undefined {
+  const cookie = req.headers.cookie?.split(';').map((part) => part.trim())
+    .find((part) => part.startsWith(`${CART_SESSION_COOKIE}=`));
+  const token = cookie?.slice(CART_SESSION_COOKIE.length + 1);
+  return token && /^[A-Za-z0-9_-]{40,64}$/.test(token) ? token : undefined;
+}
+
+function writeCartSessionCookie(req: Request, res: Response, token: string): void {
+  const secure = IS_PRODUCTION || req.secure;
+  res.append('Set-Cookie', `${CART_SESSION_COOKIE}=${token}; Path=/; Max-Age=15552000; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
+}
+
+async function ensureRequestCartSession(req: AuthedRequest, res: Response): Promise<string> {
+  let token = readCartSessionToken(req);
+  if (!token) {
+    token = newCartSessionToken();
+    writeCartSessionCookie(req, res, token);
+  }
+  let hash = hashCartSessionToken(token);
+  const ownerId = req.authUser?.uid;
+  if (!(await getRepo().ensureCartSession(hash, ownerId))) {
+    token = newCartSessionToken();
+    writeCartSessionCookie(req, res, token);
+    hash = hashCartSessionToken(token);
+    await getRepo().ensureCartSession(hash, ownerId);
+  }
+  return hash;
+}
+
 function asyncHandler(
   fn: (req: AuthedRequest, res: Response, next: NextFunction) => Promise<void>,
 ) {
@@ -229,6 +268,14 @@ export function createApp() {
     message: { error: 'Upload rate limit reached. Please wait a few minutes.' },
   });
 
+  const cartActivityLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Cart activity limit reached. Please wait a few minutes.' },
+  });
+
   // Health/readiness information excludes database credentials and provider secrets.
   app.get(
     '/api/health',
@@ -310,11 +357,55 @@ export function createApp() {
     validateBody(bodySchemas.checkout),
     asyncHandler(async (req: AuthedRequest, res) => {
       const payload = req.body as CheckoutPayload;
+      const cartSessionHash = await ensureRequestCartSession(req, res);
       const result = await getRepo().createOrderCheckout({
         payload,
         authUser: req.authUser,
+        cartSessionHash,
       });
       res.status(result.idempotentReplay ? 200 : 201).json(result);
+    }),
+  );
+
+  app.post(
+    '/api/cart/session',
+    cartActivityLimiter,
+    optionalAuth,
+    validateBody(bodySchemas.cartSession),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const sessionHash = await ensureRequestCartSession(req, res);
+      await getRepo().syncShoppingCart({
+        sessionHash,
+        userId: req.authUser?.uid,
+        items: req.body.items,
+        customerName: req.body.customerName,
+        customerEmail: req.body.customerEmail,
+        customerPhone: req.body.customerPhone,
+      });
+      res.json({ ok: true });
+    }),
+  );
+
+  app.post(
+    '/api/cart/events',
+    cartActivityLimiter,
+    optionalAuth,
+    validateBody(bodySchemas.cartEvent),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const sessionHash = await ensureRequestCartSession(req, res);
+      await getRepo().recordCartActivity({
+        sessionHash,
+        userId: req.authUser?.uid,
+        eventKey: req.body.eventKey,
+        type: req.body.type,
+        productId: req.body.productId,
+        variantId: req.body.variantId,
+        quantity: req.body.quantity,
+        customerName: req.body.customerName,
+        customerEmail: req.body.customerEmail,
+        customerPhone: req.body.customerPhone,
+      });
+      res.status(202).json({ ok: true });
     }),
   );
 
@@ -437,6 +528,70 @@ export function createApp() {
     asyncHandler(async (_req, res) => {
       const overview = await getRepo().getAdminOverview();
       res.json(overview);
+    }),
+  );
+
+  app.get(
+    '/api/admin/cart-analytics/export.csv',
+    requireAdmin('view_analytics'),
+    validateQuery(querySchemas.cartExport),
+    asyncHandler(async (req, res) => {
+      const from = req.query.from ? new Date(String(req.query.from)) : new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+      const to = req.query.to ? new Date(String(req.query.to)) : new Date();
+      const csv = await getRepo().exportCartAnalytics({ type: req.query.type as 'carts' | 'customers', from, to, status: req.query.status as 'ACTIVE' | 'ABANDONED' | 'CONVERTED' | undefined });
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="thingly-cart-${req.query.type}-${new Date().toISOString().slice(0, 10)}.csv"`);
+      res.send(csv);
+    }),
+  );
+
+  app.get(
+    '/api/admin/cart-analytics/customer-history',
+    requireAdmin('view_analytics'),
+    validateQuery(querySchemas.cartCustomerHistory),
+    asyncHandler(async (req, res) => {
+      const data = await getRepo().getCustomerCartHistory(String(req.query.key));
+      res.json(data);
+    }),
+  );
+
+  app.get(
+    '/api/admin/cart-analytics/carts/:cartId',
+    requireAdmin('view_analytics'),
+    validateParams(paramSchemas.cartId),
+    asyncHandler(async (req, res) => {
+      res.json({ cart: await getRepo().getCartAnalyticsCartDetail(req.params.cartId) });
+    }),
+  );
+
+  app.get(
+    '/api/admin/cart-analytics',
+    requireAdmin('view_analytics'),
+    validateQuery(querySchemas.cartAnalytics),
+    asyncHandler(async (req, res) => {
+      const from = req.query.from ? new Date(String(req.query.from)) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const to = req.query.to ? new Date(String(req.query.to)) : new Date();
+      const data = await getRepo().getCartAnalytics({
+        view: req.query.view as 'overview' | 'carts' | 'products' | 'customers' | 'abandoned',
+        from,
+        to,
+        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+        status: req.query.status as 'ACTIVE' | 'ABANDONED' | 'CONVERTED' | undefined,
+        sort: req.query.sort as 'uniqueCustomers' | 'quantity' | 'activeCarts' | 'abandonedCarts' | 'potentialRevenue' | 'conversionRate',
+        page: Number(req.query.page || 1),
+        pageSize: Number(req.query.pageSize || 25),
+      });
+      res.json(data);
+    }),
+  );
+
+  app.put(
+    '/api/admin/cart-analytics/settings',
+    requireAdmin('manage_settings'),
+    validateBody(bodySchemas.cartAbandonmentSettings),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      const minutes = await getRepo().updateCartAbandonmentThreshold(req.body.abandonedAfterMinutes, req.authUser!.uid);
+      res.json({ abandonedAfterMinutes: minutes });
     }),
   );
 

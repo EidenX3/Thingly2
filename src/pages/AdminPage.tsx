@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  Activity,
   BarChart3,
   FolderTree,
   LogOut,
@@ -28,12 +29,14 @@ import {
 import type { Order } from '../lib/types.ts';
 
 const AdminOverview = lazy(() => import('../components/admin/AdminOverview.tsx').then((module) => ({ default: module.AdminOverview })));
+const AdminCartAnalytics = lazy(() => import('../components/admin/AdminCartAnalytics.tsx').then((module) => ({ default: module.AdminCartAnalytics })));
 
 type AdminSection =
   | 'overview'
   | 'products'
   | 'categories'
   | 'orders'
+  | 'cart-analytics'
   | 'customers'
   | 'discounts'
   | 'reviews'
@@ -71,6 +74,7 @@ export function AdminPage() {
       clean === 'products' ||
       clean === 'categories' ||
       clean === 'orders' ||
+      clean === 'cart-analytics' ||
       clean === 'customers' ||
       clean === 'discounts' ||
       clean === 'reviews' ||
@@ -146,6 +150,7 @@ export function AdminPage() {
     { id: 'products', label: 'Products', path: '/admin/products', icon: Package },
     { id: 'categories', label: 'Categories', path: '/admin/categories', icon: FolderTree },
     { id: 'orders', label: 'Orders', path: '/admin/orders', icon: ShoppingCart },
+    { id: 'cart-analytics', label: 'Shopping Activity', path: '/admin/cart-analytics', icon: Activity },
     { id: 'customers', label: 'Customers', path: '/admin/customers', icon: Users },
     { id: 'discounts', label: 'Discounts', path: '/admin/discounts', icon: Tag },
     { id: 'reviews', label: 'Reviews', path: '/admin/reviews', icon: MessageSquare },
@@ -319,6 +324,11 @@ export function AdminPage() {
                   onChanged={loadAdminData}
                   toast={toast}
                 />
+              )}
+              {activeSection === 'cart-analytics' && (
+                <Suspense fallback={<div className="p-8 text-sm text-gray-500" role="status">Loading shopping activity…</div>}>
+                  <AdminCartAnalytics />
+                </Suspense>
               )}
               {activeSection === 'customers' && (
                 <AdminCustomers customers={customers} orders={orders} />

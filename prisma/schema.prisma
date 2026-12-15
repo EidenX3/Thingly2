@@ -79,6 +79,21 @@ enum ReviewStatus {
   HIDDEN
 }
 
+enum ShoppingCartStatus {
+  ACTIVE
+  ABANDONED
+  CONVERTED
+}
+
+enum CartActivityType {
+  ITEM_ADDED
+  QUANTITY_CHANGED
+  ITEM_REMOVED
+  CHECKOUT_STARTED
+  CHECKOUT_DETAILS_UPDATED
+  ORDER_CONVERTED
+}
+
 model User {
   id               String        @id @default(cuid()) @db.VarChar(191)
   firebaseUid      String?       @unique @db.VarChar(128)
@@ -98,6 +113,7 @@ model User {
   verifiedPayments Payment[]         @relation("PaymentVerifier")
   orderHistory     OrderStatusHistory[]
   auditLogs        AuditLog[]
+  shoppingCarts    ShoppingCart[]
 
   @@index([phone])
   @@index([role])
@@ -176,6 +192,8 @@ model Product {
   productTags ProductTag[]
   orderItems OrderItem[]
   reviews    Review[]
+  cartLines  CartLine[]
+  cartActivities CartActivity[]
 
   @@index([status, salesCount(sort: Desc)])
   @@index([categoryId, status])
@@ -200,6 +218,8 @@ model ProductVariant {
   product   Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
   media     ProductMedia?  @relation(fields: [mediaId], references: [id], onDelete: SetNull)
   orderItems OrderItem[]
+  cartLines  CartLine[]
+  cartActivities CartActivity[]
 
   @@index([productId, sortOrder])
   @@index([mediaId])
@@ -278,6 +298,7 @@ model Order {
   items             OrderItem[]
   payments          Payment[]
   statusHistory     OrderStatusHistory[]
+  shoppingCart      ShoppingCart?
 
   @@index([userId, createdAt(sort: Desc)])
   @@index([customerEmail])
@@ -463,4 +484,85 @@ model AuditLog {
   @@index([actorUserId, createdAt(sort: Desc)])
   @@index([entityType, entityId, createdAt(sort: Desc)])
   @@map("audit_logs")
+}
+
+model ShoppingCart {
+  id               String            @id @default(cuid()) @db.VarChar(191)
+  sessionHash      String?           @unique @db.Char(64)
+  userId           String?           @db.VarChar(191)
+  customerName     String?           @db.VarChar(120)
+  customerEmail    String?           @db.VarChar(191)
+  customerPhone    String?           @db.VarChar(32)
+  status           ShoppingCartStatus @default(ACTIVE)
+  orderId          String?           @unique @db.VarChar(191)
+  createdAt        DateTime          @default(now())
+  lastActivityAt   DateTime          @default(now())
+  abandonedAt      DateTime?
+  user             User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  order            Order?            @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  items            CartLine[]
+  activities       CartActivity[]
+
+  @@index([userId, status, lastActivityAt])
+  @@index([status, lastActivityAt])
+  @@index([createdAt])
+  @@map("shopping_carts")
+}
+
+model CartLine {
+  id             String   @id @default(cuid()) @db.VarChar(191)
+  cartId         String   @db.VarChar(191)
+  lineKey        String   @db.VarChar(390)
+  productId      String?  @db.VarChar(191)
+  variantId      String?  @db.VarChar(191)
+  productName    String   @db.VarChar(200)
+  variantName    String?  @db.VarChar(160)
+  productSku     String   @db.VarChar(100)
+  productImage   String   @db.VarChar(512)
+  unitPrice      Decimal  @db.Decimal(12, 2)
+  quantity       Int      @default(1)
+  isActive       Boolean  @default(true)
+  firstAddedAt   DateTime @default(now())
+  lastAddedAt    DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  cart           ShoppingCart  @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product        Product?      @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant        ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@unique([cartId, lineKey])
+  @@index([cartId, isActive])
+  @@index([productId, isActive])
+  @@map("cart_lines")
+}
+
+model CartActivity {
+  id             String           @id @default(cuid()) @db.VarChar(191)
+  cartId         String           @db.VarChar(191)
+  eventKey       String           @unique @db.VarChar(80)
+  type           CartActivityType
+  productId      String?          @db.VarChar(191)
+  variantId      String?          @db.VarChar(191)
+  productName    String?          @db.VarChar(200)
+  variantName    String?          @db.VarChar(160)
+  productSku     String?          @db.VarChar(100)
+  productImage   String?          @db.VarChar(512)
+  unitPrice      Decimal?         @db.Decimal(12, 2)
+  quantity       Int              @default(0)
+  createdAt      DateTime         @default(now())
+  cart           ShoppingCart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product        Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant        ProductVariant?  @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([cartId, createdAt])
+  @@index([productId, type, createdAt])
+  @@index([type, createdAt])
+  @@map("cart_activities")
+}
+
+model CartAnalyticsSetting {
+  id                     String   @id @default("default") @db.VarChar(40)
+  abandonedAfterMinutes  Int      @default(60)
+  updatedAt              DateTime @updatedAt
+
+  @@map("cart_analytics_settings")
 }

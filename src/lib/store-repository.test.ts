@@ -54,6 +54,14 @@ test('customer and admin review validation accepts safe Hostinger image and vide
   }).success, false);
 });
 
+test('cart activity validation requires server-addressable products and stable idempotency keys', () => {
+  assert.equal(bodySchemas.cartSession.safeParse({ items: [{ productId: 'product_1', quantity: 2 }] }).success, true);
+  assert.equal(bodySchemas.cartSession.safeParse({ items: [{ productId: 'product_1', quantity: 100 }] }).success, false);
+  assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_key_0001', type: 'ITEM_ADDED', productId: 'product_1', quantity: 1 }).success, true);
+  assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_key_0001', type: 'ITEM_ADDED', productId: 'product_1', quantity: 0 }).success, false);
+  assert.equal(bodySchemas.cartEvent.safeParse({ eventKey: 'event_key_0001', type: 'ORDER_CONVERTED', quantity: 1 }).success, false);
+});
+
 const testDatabaseUrl = process.env.THINGLY_TEST_DATABASE_URL;
 test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review integration', {
   skip: testDatabaseUrl ? false : 'Set THINGLY_TEST_DATABASE_URL to an isolated MySQL database ending in _test.',
@@ -254,10 +262,58 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       });
       assert.equal(owned.orderNumber, customerOrderNumber);
     });
+
+    await t.test('cart activity is idempotent, links the order, and separates add volume from purchases', async () => {
+      const sessionHash = crypto.createHash('sha256').update(`cart-session-${suffix}`).digest('hex');
+      assert.equal(await repo.ensureCartSession(sessionHash, customerProfile!.uid), true);
+      const addEvent = {
+        sessionHash,
+        userId: customerProfile!.uid,
+        type: 'ITEM_ADDED' as const,
+        productId: ordinaryProductId,
+        quantity: 1,
+      };
+      await repo.recordCartActivity({ ...addEvent, eventKey: `cart-add-${suffix}-one` });
+      await repo.recordCartActivity({ ...addEvent, eventKey: `cart-add-${suffix}-one` });
+      await repo.recordCartActivity({ ...addEvent, eventKey: `cart-add-${suffix}-two` });
+      const cart = await prisma.shoppingCart.findUniqueOrThrow({ where: { sessionHash }, include: { items: true } });
+      assert.equal(cart.items.find((item) => item.isActive)?.quantity, 2);
+      assert.equal(await prisma.cartActivity.count({ where: { cartId: cart.id, type: 'ITEM_ADDED' } }), 2);
+
+      const created = await repo.createOrderCheckout({
+        payload: checkout(ordinaryProductId, customerProfile!.email, {
+          items: [{ productId: ordinaryProductId, quantity: 2 }],
+        }),
+        authUser: customerProfile,
+        cartSessionHash: sessionHash,
+      });
+      await repo.updateAdminOrder(created.order.id, adminId, { fulfillmentStatus: 'DELIVERED' });
+      const converted = await prisma.shoppingCart.findUniqueOrThrow({ where: { id: cart.id } });
+      assert.equal(converted.status, 'CONVERTED');
+      assert.equal(converted.orderId, created.order.id);
+
+      const now = new Date();
+      const analytics = await repo.getCartAnalytics({
+        view: 'customers', from: new Date(now.getTime() - 90 * 86400000), to: now,
+        search: customerProfile!.email, sort: 'uniqueCustomers', page: 1, pageSize: 25,
+      });
+      assert.equal(analytics.customers[0]?.productsAdded, 2);
+      assert.equal(analytics.customers[0]?.totalOrders, 2);
+      const demand = await repo.getCartAnalytics({
+        view: 'products', from: new Date(now.getTime() - 90 * 86400000), to: now,
+        sort: 'uniqueCustomers', page: 1, pageSize: 25,
+      });
+      const productDemand = demand.products.find((item) => item.productId === ordinaryProductId);
+      assert.equal(productDemand?.totalQuantityAdded, 2);
+      assert.equal(productDemand?.successfulPurchases, 1);
+      assert.equal(productDemand?.purchasedQuantity, 2);
+      assert.equal(productDemand?.conversionRate, 100);
+    });
   } finally {
     await prisma.order.deleteMany({ where: { customerEmail: { startsWith: prefix } } });
     await prisma.review.deleteMany({ where: { productId: { in: productIds } } });
     await prisma.user.deleteMany({ where: { email: { startsWith: prefix } } });
+    await prisma.shoppingCart.deleteMany({ where: { customerEmail: { startsWith: prefix } } });
     await prisma.product.deleteMany({ where: { id: { in: productIds } } });
     await prisma.category.deleteMany({ where: { id: categoryId } });
     if (previousSettings) {

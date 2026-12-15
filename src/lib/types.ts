@@ -330,3 +330,105 @@ export interface AnalyticsSummary {
   ordersByStatus: { status: string; count: number }[];
   topSellingProducts: { id: string; title: string; sales: number; revenue: number }[];
 }
+
+export type CartStatus = 'ACTIVE' | 'ABANDONED' | 'CONVERTED';
+export type CartActivityKind = 'ITEM_ADDED' | 'QUANTITY_CHANGED' | 'ITEM_REMOVED' | 'CHECKOUT_STARTED' | 'CHECKOUT_DETAILS_UPDATED' | 'ORDER_CONVERTED';
+
+export interface CartAnalyticsLine {
+  id: string;
+  productId?: string;
+  variantId?: string;
+  productName: string;
+  variantName?: string;
+  productSku: string;
+  productImage: string;
+  unitPrice: number;
+  quantity: number;
+  isActive: boolean;
+  firstAddedAt: string;
+  lastAddedAt: string;
+}
+
+export interface CartAnalyticsActivity {
+  id: string;
+  type: CartActivityKind;
+  productName?: string;
+  variantName?: string;
+  quantity: number;
+  unitPrice?: number;
+  createdAt: string;
+}
+
+export interface ShoppingCartAnalytics {
+  id: string;
+  userId?: string;
+  customerName?: string;
+  customerEmail?: string;
+  customerPhone?: string;
+  customerType: 'GUEST' | 'REGISTERED';
+  status: CartStatus;
+  orderId?: string;
+  orderNumber?: string;
+  createdAt: string;
+  lastActivityAt: string;
+  abandonedAt?: string;
+  totalValue: number;
+  items: CartAnalyticsLine[];
+  activities?: CartAnalyticsActivity[];
+  hasPreviousPurchase: boolean;
+}
+
+export interface CartProductDemand {
+  productId: string;
+  productName: string;
+  productImage: string;
+  uniqueCustomers: number;
+  totalQuantityAdded: number;
+  activeQuantity: number;
+  abandonedQuantity: number;
+  activeCarts: number;
+  abandonedCarts: number;
+  successfulPurchases: number;
+  purchasedQuantity: number;
+  conversionRate: number;
+  potentialRevenue: number;
+}
+
+export interface CartCustomerAnalytics {
+  customerKey: string;
+  customerId?: string;
+  name: string;
+  email?: string;
+  phone?: string;
+  productsAdded: number;
+  uniqueProducts: number;
+  currentCartValue: number;
+  totalOrders: number;
+  totalSpent: number;
+  firstActivityAt: string;
+  lastActivityAt: string;
+  status: 'GUEST' | 'REGISTERED' | 'EXISTING_CUSTOMER';
+}
+
+export interface CartAnalyticsResponse {
+  generatedAt: string;
+  abandonedAfterMinutes: number;
+  summary: {
+    activeCarts: number;
+    abandonedCarts: number;
+    uniqueCustomers: number;
+    addToCartEvents: number;
+    productsAdded: number;
+    activeCartQuantity: number;
+    abandonedCartQuantity: number;
+    potentialRevenue: number;
+    conversionRate: number;
+  };
+  additionsOverTime: { date: string; additions: number; conversions: number }[];
+  cartStatusBreakdown: { status: CartStatus; count: number }[];
+  cartValueDistribution: { label: string; count: number }[];
+  products: CartProductDemand[];
+  carts: ShoppingCartAnalytics[];
+  customers: CartCustomerAnalytics[];
+  pagination: { page: number; pageSize: number; total: number };
+}
