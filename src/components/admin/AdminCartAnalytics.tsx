@@ -10,6 +10,7 @@ import {
 import { useStore } from '../../context/StoreContext.tsx';
 import { formatCurrency } from '../../lib/catalog-utils.ts';
 import type { CartAnalyticsResponse, ShoppingCartAnalytics } from '../../lib/types.ts';
+import type { ReportRange } from '../../lib/business-report-dates.ts';
 
 type CartView = 'overview' | 'carts' | 'products' | 'customers' | 'abandoned';
 type Period = 'today' | 'yesterday' | '7d' | '30d' | '90d' | 'custom';
@@ -59,7 +60,7 @@ function elapsed(value: string) {
   return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
-export function AdminCartAnalytics() {
+export function AdminCartAnalytics({ reportDates, previous }: { reportDates?: ReportRange; previous?: CartAnalyticsResponse } = {}) {
   const { authToken, toast } = useStore();
   const [view, setView] = useState<CartView>('overview');
   const [period, setPeriod] = useState<Period>('30d');
@@ -80,7 +81,10 @@ export function AdminCartAnalytics() {
   const [thresholdDraft, setThresholdDraft] = useState(60);
   const [savingThreshold, setSavingThreshold] = useState(false);
 
-  const range = useMemo(() => rangeForPeriod(period, customFrom, customTo), [period, customFrom, customTo]);
+  const range = useMemo(() => reportDates ? {
+    from: new Date(reportDates.from + 'T00:00:00+06:00').toISOString(),
+    to: new Date(reportDates.to + 'T23:59:59.999+06:00').toISOString(),
+  } : rangeForPeriod(period, customFrom, customTo), [period, customFrom, customTo, reportDates]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -96,8 +100,8 @@ export function AdminCartAnalytics() {
     setError(null);
     const params = new URLSearchParams({
       view,
-      from: range.from,
-      to: range.to,
+      from: reportDates?.from ?? range.from,
+      to: reportDates?.to ?? range.to,
       page: String(page),
       pageSize: '25',
       sort,
@@ -105,7 +109,8 @@ export function AdminCartAnalytics() {
     if (search) params.set('search', search);
     if (status && view === 'carts') params.set('status', status);
     try {
-      const res = await fetch(`/api/admin/cart-analytics?${params}`, {
+      const endpoint = reportDates ? '/api/admin/analytics/cart' : '/api/admin/cart-analytics';
+      const res = await fetch(`${endpoint}?${params}`, {
         headers: { Authorization: `Bearer ${authToken}` },
         credentials: 'include',
       });
@@ -118,7 +123,7 @@ export function AdminCartAnalytics() {
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [authToken, view, range.from, range.to, page, sort, search, status]);
+  }, [authToken, view, range.from, range.to, reportDates, page, sort, search, status]);
 
   useEffect(() => {
     void load();
@@ -227,13 +232,13 @@ export function AdminCartAnalytics() {
           <p className="mt-1 text-sm text-gray-600">Persisted cart activity, product demand, and abandoned shopping sessions.</p>
         </div>
         <div className="flex flex-wrap items-end gap-2">
-          <label className="text-xs font-medium text-gray-600">Date range
+          {!reportDates && <label className="text-xs font-medium text-gray-600">Date range
             <select value={period} onChange={(event) => { setPeriod(event.target.value as Period); setPage(1); }} className="mt-1 block rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900">
               <option value="today">Today</option><option value="yesterday">Yesterday</option><option value="7d">Last 7 days</option>
               <option value="30d">Last 30 days</option><option value="90d">Last 90 days</option><option value="custom">Custom range</option>
             </select>
-          </label>
-          {period === 'custom' && <>
+          </label>}
+          {!reportDates && period === 'custom' && <>
             <label className="text-xs font-medium text-gray-600">From<input type="date" value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} className="mt-1 block rounded-lg border border-gray-300 bg-white px-2 py-2 text-sm" /></label>
             <label className="text-xs font-medium text-gray-600">To<input type="date" value={customTo} onChange={(event) => setCustomTo(event.target.value)} className="mt-1 block rounded-lg border border-gray-300 bg-white px-2 py-2 text-sm" /></label>
           </>}
@@ -249,12 +254,13 @@ export function AdminCartAnalytics() {
       {error && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"><span>{error}</span><button type="button" onClick={() => void load()} className="font-semibold underline">Retry</button></div>}
       {loading && !data ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{Array.from({ length: 6 }).map((_, index) => <div key={index} className="h-28 animate-pulse rounded-xl border border-gray-200 bg-white" />)}</div> : data && <>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          <Metric label="Active carts" value={data.summary.activeCarts.toLocaleString()} icon={ShoppingCart} caption="Items in current sessions" />
-          <Metric label="Abandoned carts" value={data.summary.abandonedCarts.toLocaleString()} icon={Timer} caption={`After ${data.abandonedAfterMinutes} minutes inactive`} />
-          <Metric label="Unique shoppers" value={data.summary.uniqueCustomers.toLocaleString()} icon={Users} caption="Registered users and anonymous sessions" />
+          <Metric label="Active carts" value={data.summary.activeCarts.toLocaleString()} icon={ShoppingCart} caption={previous ? 'Previous period: ' + previous.summary.activeCarts : 'Items in current sessions'} />
+          <Metric label="Abandoned carts" value={data.summary.abandonedCarts.toLocaleString()} icon={Timer} caption={previous ? 'Previous period: ' + previous.summary.abandonedCarts : 'After ' + data.abandonedAfterMinutes + ' minutes inactive'} />
+          <Metric label="Unique shoppers" value={data.summary.uniqueCustomers.toLocaleString()} icon={Users} caption={previous ? 'Previous period: ' + previous.summary.uniqueCustomers : 'Registered users and anonymous sessions'} />
+          <Metric label="Converted carts" value={String(data.cartStatusBreakdown.find((entry) => entry.status === 'CONVERTED')?.count ?? 0)} icon={ShoppingBag} caption={previous ? 'Previous period: ' + (previous.cartStatusBreakdown.find((entry) => entry.status === 'CONVERTED')?.count ?? 0) : 'Carts linked to an order'} />
           <Metric label="Products added" value={data.summary.productsAdded.toLocaleString()} icon={ShoppingBag} caption={`${data.summary.addToCartEvents.toLocaleString()} add actions · ${data.summary.activeCartQuantity} active / ${data.summary.abandonedCartQuantity} abandoned units`} />
-          <Metric label="Potential cart revenue" value={formatCurrency(data.summary.potentialRevenue)} icon={TrendingUp} caption="Active and abandoned carts" />
-          <Metric label="Cart conversion" value={`${data.summary.conversionRate.toFixed(1)}%`} icon={Activity} caption="Converted carts in selected period" />
+          <Metric label="Total open cart value" value={formatCurrency(data.summary.potentialRevenue)} icon={TrendingUp} caption={previous ? 'Previous period: ' + formatCurrency(previous.summary.potentialRevenue) : 'Active and abandoned carts'} />
+          <Metric label="Cart conversion" value={`${data.summary.conversionRate.toFixed(1)}%`} icon={Activity} caption={previous ? 'Previous period: ' + previous.summary.conversionRate.toFixed(1) + '%' : 'Converted carts in selected period'} />
         </div>
 
         {view === 'overview' && <div className="grid gap-4 xl:grid-cols-2">

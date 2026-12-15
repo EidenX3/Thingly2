@@ -30,9 +30,11 @@ import type { Order } from '../lib/types.ts';
 
 const AdminOverview = lazy(() => import('../components/admin/AdminOverview.tsx').then((module) => ({ default: module.AdminOverview })));
 const AdminCartAnalytics = lazy(() => import('../components/admin/AdminCartAnalytics.tsx').then((module) => ({ default: module.AdminCartAnalytics })));
+const BusinessIntelligence = lazy(() => import('../components/admin/BusinessIntelligence.tsx').then((module) => ({ default: module.BusinessIntelligence })));
 
 type AdminSection =
   | 'overview'
+  | 'business-intelligence'
   | 'products'
   | 'categories'
   | 'orders'
@@ -57,7 +59,7 @@ export function AdminPage() {
     toast,
   } = useStore();
 
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => typeof window !== 'undefined' && window.innerWidth < 768);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
   const products = adminOverview?.products ?? [];
@@ -70,6 +72,7 @@ export function AdminPage() {
 
   const sectionFromRoute = (): AdminSection => {
     const clean = route.split('?')[0].replace(/^\/admin\/?/, '');
+    if (clean.split('/')[0] === 'business-intelligence') return 'business-intelligence';
     if (
       clean === 'products' ||
       clean === 'categories' ||
@@ -86,16 +89,17 @@ export function AdminPage() {
   };
 
   const activeSection = sectionFromRoute();
+  const isBusinessIntelligence = activeSection === 'business-intelligence';
 
   const loadAdminData = useCallback(async () => {
     await refreshAdminOverview();
   }, [refreshAdminOverview]);
 
   useEffect(() => {
-    if (user?.role === 'ADMIN') {
+    if (user?.role === 'ADMIN' && !isBusinessIntelligence) {
       void refreshAdminOverview();
     }
-  }, [refreshAdminOverview, user?.role, authToken]);
+  }, [refreshAdminOverview, user?.role, authToken, isBusinessIntelligence]);
 
   const handleLogout = async () => {
     await logout();
@@ -147,6 +151,7 @@ export function AdminPage() {
 
   const navItems: { id: AdminSection; label: string; path: string; icon: typeof BarChart3 }[] = [
     { id: 'overview', label: 'Analytics', path: '/admin', icon: BarChart3 },
+    ...(user.permissions?.includes('view_analytics') ? [{ id: 'business-intelligence' as const, label: 'Business Intelligence', path: '/admin/business-intelligence', icon: BarChart3 }] : []),
     { id: 'products', label: 'Products', path: '/admin/products', icon: Package },
     { id: 'categories', label: 'Categories', path: '/admin/categories', icon: FolderTree },
     { id: 'orders', label: 'Orders', path: '/admin/orders', icon: ShoppingCart },
@@ -254,8 +259,12 @@ export function AdminPage() {
           </div>
         </header>
 
-        <main className="p-6 max-w-7xl w-full mx-auto">
-          {loadingAdmin && !adminOverview ? (
+        <main className="p-3 sm:p-6 max-w-7xl w-full mx-auto">
+          {isBusinessIntelligence ? (
+            <Suspense fallback={<div role="status" className="h-32 animate-pulse rounded-xl bg-gray-100" />}>
+              <BusinessIntelligence />
+            </Suspense>
+          ) : loadingAdmin && !adminOverview ? (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {Array.from({ length: 3 }).map((_, i) => (
                 <div key={i} className="h-32 bg-white border border-gray-200 rounded-xl animate-pulse" />

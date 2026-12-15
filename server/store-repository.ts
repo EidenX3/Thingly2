@@ -360,8 +360,8 @@ export class StoreRepository {
             THEN GREATEST(o.total - o.refundedAmount, 0) ELSE 0 END), 0) AS totalSpent
         FROM orders o LEFT JOIN users eu ON LOWER(eu.email) = LOWER(o.customerEmail)
         GROUP BY customerKey
-      )
-      SELECT p.customerKey, p.customerId, p.name, p.email, p.phone,
+      )`;
+    const detail = `SELECT p.customerKey, p.customerId, p.name, p.email, p.phone,
         COALESCE(a.productsAdded, 0) AS productsAdded,
         COALESCE(a.uniqueProducts, 0) AS uniqueProducts,
         COALESCE(c.currentCartValue, 0) AS currentCartValue,
@@ -377,12 +377,12 @@ export class StoreRepository {
     const [countRows, rows] = await Promise.all([
       this.prisma.$queryRawUnsafe<Array<{ total: bigint | number }>>(
         `${cte} SELECT COUNT(*) AS total FROM people p${where}`,
-        input.from, input.to, input.from, input.to, input.from, input.to,
+        input.from, input.to, input.from, input.to,
         pattern, pattern, pattern, pattern, pattern,
       ),
       this.prisma.$queryRawUnsafe<Record<string, unknown>[]>(
-        `${cte}${where} ORDER BY p.lastActivityAt DESC LIMIT ? OFFSET ?`,
-        input.from, input.to, input.from, input.to, input.from, input.to,
+        `${cte} ${detail}${where} ORDER BY p.lastActivityAt DESC,p.customerKey LIMIT ? OFFSET ?`,
+        input.from, input.to, input.from, input.to,
         pattern, pattern, pattern, pattern, pattern, input.pageSize, (input.page - 1) * input.pageSize,
       ),
     ]);
@@ -450,11 +450,11 @@ export class StoreRepository {
       ),
       this.prisma.shoppingCart.groupBy({ by: ['status'], where: { ...rangeWhere }, _count: { _all: true } }),
       this.prisma.$queryRawUnsafe<Array<{ date: string; additions: bigint | number; conversions: bigint | number }>>(
-        `SELECT DATE_FORMAT(createdAt, '%Y-%m-%d') AS date,
+        `SELECT DATE_FORMAT(DATE_ADD(createdAt, INTERVAL 6 HOUR), '%Y-%m-%d') AS date,
           SUM(CASE WHEN type = 'ITEM_ADDED' THEN quantity ELSE 0 END) AS additions,
           SUM(CASE WHEN type = 'ORDER_CONVERTED' THEN 1 ELSE 0 END) AS conversions
          FROM cart_activities WHERE createdAt >= ? AND createdAt <= ?
-         GROUP BY DATE_FORMAT(createdAt, '%Y-%m-%d') ORDER BY date`, input.from, input.to,
+         GROUP BY DATE_FORMAT(DATE_ADD(createdAt, INTERVAL 6 HOUR), '%Y-%m-%d') ORDER BY date`, input.from, input.to,
       ),
       this.prisma.$queryRawUnsafe<Array<{ band: string; count: bigint | number }>>(
         `SELECT CASE WHEN totals.value < 1000 THEN 'Under ৳1,000'

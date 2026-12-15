@@ -40,7 +40,7 @@ export function makeAnalyticsDateRange(input: {
   const endDay = input.to ?? formatDhakaDate(input.now ?? new Date());
   const endDayStart = parseDate(endDay);
   const endExclusive = new Date(endDayStart.getTime() + DAY_MS);
-  const startDay = input.from ?? new Date(endExclusive.getTime() - 30 * DAY_MS).toISOString().slice(0, 10);
+  const startDay = input.from ?? formatDhakaDate(new Date(endExclusive.getTime() - 30 * DAY_MS));
   const start = parseDate(startDay);
   if (start >= endExclusive) throw new Error('The start date must be on or before the end date.');
   const duration = endExclusive.getTime() - start.getTime();
@@ -111,7 +111,7 @@ export class BusinessAnalyticsService {
 
   private async financialTotals(start: Date, endExclusive: Date) {
     const rows = await this.prisma.$queryRawUnsafe<NumericRow[]>(
-      `SELECT COUNT(DISTINCT CASE WHEN ${recognizedSql} THEN o.id END) AS recognizedOrders,
+      `SELECT COUNT(*) AS totalOrders,COUNT(DISTINCT CASE WHEN ${recognizedSql} THEN o.id END) AS recognizedOrders,
         COALESCE(SUM(CASE WHEN ${recognizedSql} THEN o.subtotal ELSE 0 END), 0) AS grossRevenue,
         COALESCE(SUM(CASE WHEN ${recognizedSql} THEN GREATEST(o.total - o.refundedAmount, 0) ELSE 0 END), 0) AS netRevenue,
         COALESCE(SUM(CASE WHEN o.orderStatus = 'CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelledOrders,
@@ -136,6 +136,7 @@ export class BusinessAnalyticsService {
     const netRevenue = asNumber(row.netRevenue);
     return {
       recognizedOrders,
+      totalOrders: asNumber(row.totalOrders),
       grossRevenue,
       netRevenue,
       confirmedPayments: asNumber(payments[0]?.confirmedPayments),
@@ -209,14 +210,25 @@ export class BusinessAnalyticsService {
     range: AnalyticsDateRange;
     page: number;
     pageSize: number;
+    search?: string;
+    customerKey?: string;
     status?: 'PENDING' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED';
     paymentMethod?: 'ONLINE' | 'COD';
     sort: 'newest' | 'oldest' | 'amount';
   }) {
+    const identity = input.customerKey?.slice(2);
+    const account = identity && input.customerKey?.startsWith('u:')
+      ? await this.prisma.user.findUnique({ where: { id: identity }, select: { email: true } }) : null;
     const where = {
       createdAt: { gte: input.range.start, lt: input.range.endExclusive },
       ...(input.status ? { orderStatus: input.status } : {}),
       ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
+      AND: [
+        ...(input.search ? [{ OR: [{ orderNumber: { contains: input.search } }, { customerName: { contains: input.search } }, { customerEmail: { contains: input.search } }] }] : []),
+        ...(identity ? [input.customerKey?.startsWith('u:')
+          ? { OR: [{ userId: identity }, ...(account ? [{ customerEmail: account.email, userId: null }] : [])] }
+          : { customerEmail: identity, userId: null }] : []),
+      ],
     };
     const [total, rows] = await Promise.all([
       this.prisma.order.count({ where }),
@@ -226,7 +238,7 @@ export class BusinessAnalyticsService {
           id: true, orderNumber: true, customerName: true, customerEmail: true, customerPhone: true,
           subtotal: true, discount: true, deliveryCharge: true, taxAmount: true, total: true, refundedAmount: true,
           paymentMethod: true, paymentStatus: true, orderStatus: true, createdAt: true,
-          items: { select: { productName: true, variantName: true, quantity: true, unitPrice: true, lineTotal: true } },
+          items: { select: { productName: true, variantName: true, quantity: true, unitPrice: true, lineTotal: true, unitCostSnapshot: true } },
         },
         orderBy: input.sort === 'amount' ? [{ total: 'desc' }, { createdAt: 'desc' }]
           : input.sort === 'oldest' ? [{ createdAt: 'asc' }, { id: 'asc' }]
@@ -243,14 +255,21 @@ export class BusinessAnalyticsService {
         subtotal: Number(order.subtotal), discount: Number(order.discount), deliveryCharge: Number(order.deliveryCharge),
         taxAmount: Number(order.taxAmount), total: Number(order.total), refundedAmount: Number(order.refundedAmount),
         netTotal: Math.max(0, Number(order.total) - Number(order.refundedAmount)),
-        items: order.items.map((item) => ({ ...item, unitPrice: Number(item.unitPrice), lineTotal: Number(item.lineTotal) })),
+        grossProfit: (order.orderStatus !== 'CANCELLED' && (order.paymentMethod === 'COD' ? order.orderStatus === 'DELIVERED' : ['PAID', 'PARTIAL_REFUND', 'REFUNDED'].includes(order.paymentStatus))) && order.items.length && order.items.every((item) => item.unitCostSnapshot !== null)
+          ? order.items.reduce((sum, item) => {
+            const line = Number(item.lineTotal);
+            const discount = Number(order.subtotal) > 0 ? Number(order.discount) * line / Number(order.subtotal) : 0;
+            const refund = Number(order.total) > 0 ? Number(order.refundedAmount) * line / Number(order.total) : 0;
+            return sum + Math.max(0, line - discount - refund) - Number(item.unitCostSnapshot) * item.quantity;
+          }, 0) : null,
+        items: order.items.map(({ unitCostSnapshot: _cost, ...item }) => ({ ...item, unitPrice: Number(item.unitPrice), lineTotal: Number(item.lineTotal) })),
       })),
     };
   }
 
   async getCustomers(range: AnalyticsDateRange, page: number, pageSize: number, sort: 'spent' | 'orders' | 'lastPurchase') {
     const customerCte = `WITH recognized_orders AS (
-        SELECT o.id, o.userId, COALESCE(u.id, o.userId) AS resolvedUserId, LOWER(o.customerEmail) AS email,
+        SELECT o.id, o.userId, COALESCE(o.userId, u.id) AS resolvedUserId, LOWER(o.customerEmail) AS email,
           o.customerName, o.createdAt, GREATEST(o.total-o.refundedAmount,0) AS netValue
         FROM orders o LEFT JOIN users u ON LOWER(u.email)=LOWER(o.customerEmail)
         WHERE ${recognizedSql}
@@ -263,7 +282,7 @@ export class BusinessAnalyticsService {
           SUM(CASE WHEN createdAt < ? THEN 1 ELSE 0 END) AS previousOrders
         FROM recognized_orders GROUP BY COALESCE(CONCAT('u:',resolvedUserId), CONCAT('e:',email))
       )`;
-    const [registered, current, previous, totalRows, customerRows] = await Promise.all([
+    const [registered, current, previous, totalRows, customerRows, trend] = await Promise.all([
       this.prisma.user.count({ where: { role: 'CUSTOMER' } }),
       this.prisma.$queryRawUnsafe<NumericRow[]>(
         `${customerCte} SELECT COUNT(*) AS activeCustomers,
@@ -284,9 +303,14 @@ export class BusinessAnalyticsService {
         `${customerCte} SELECT customerKey,userId,customerName,email,orderCount,lifetimeValue,firstPurchaseAt,lastPurchaseAt,
           CASE WHEN previousOrders > 0 THEN 'RETURNING' WHEN firstPurchaseAt >= ? AND firstPurchaseAt < ? THEN 'NEW' ELSE 'EXISTING' END AS segment
          FROM customer_totals WHERE periodOrders > 0
-         ORDER BY ${sort === 'spent' ? 'lifetimeValue DESC' : sort === 'orders' ? 'orderCount DESC' : 'lastPurchaseAt DESC'}
+         ORDER BY ${sort === 'spent' ? 'lifetimeValue DESC' : sort === 'orders' ? 'orderCount DESC' : 'lastPurchaseAt DESC'},customerKey
          LIMIT ? OFFSET ?`, range.start, range.endExclusive, range.start,
         range.start, range.endExclusive, pageSize, (page - 1) * pageSize,
+      ),
+      this.prisma.$queryRawUnsafe<NumericRow[]>(
+        `${customerCte} SELECT DATE_FORMAT(DATE_ADD(t.firstPurchaseAt, INTERVAL 6 HOUR),'%Y-%m-%d') AS day,COUNT(*) AS customers
+         FROM customer_totals t WHERE t.firstPurchaseAt >= ? AND t.firstPurchaseAt < ? GROUP BY day ORDER BY day`,
+        range.start, range.endExclusive, range.start, range.start, range.endExclusive,
       ),
     ]);
     const currentRow = current[0] ?? {};
@@ -306,15 +330,20 @@ export class BusinessAnalyticsService {
       summary: { registeredCustomers: registered, activeCustomers, newCustomers, returningCustomers, retentionRate: activeCustomers ? returningCustomers / activeCustomers * 100 : 0, averageLifetimeValue: asNumber(currentRow.averageLifetimeValue) },
       previous: { activeCustomers: asNumber(previousRow.activeCustomers), newCustomers: asNumber(previousRow.newCustomers), returningCustomers: asNumber(previousRow.returningCustomers), averageLifetimeValue: asNumber(previousRow.averageLifetimeValue) },
       total: asNumber(totalRows[0]?.total), page, pageSize, customers: list,
+      acquisition: trend.map((row) => ({ date: String(row.day), customers: asNumber(row.customers) })),
     };
   }
 
-  async getProducts(range: AnalyticsDateRange, page: number, pageSize: number, sort: 'revenue' | 'units' | 'cartAdds' | 'conversion') {
+  async getProducts(range: AnalyticsDateRange, page: number, pageSize: number, sort: 'revenue' | 'units' | 'cartAdds' | 'conversion' | 'customers' | 'profit' | 'stock', categoryId?: string) {
     const orderBy = {
       revenue: 'recognizedRevenue DESC', units: 'unitsSold DESC', cartAdds: 'cartAdds DESC', conversion: 'conversionRate DESC',
+      customers: 'uniqueCustomers DESC', profit: 'grossProfit DESC', stock: 'stock ASC',
     }[sort];
     const rows = await this.prisma.$queryRawUnsafe<NumericRow[]>(
-      `SELECT p.id AS productId,p.name AS productName,p.stock,
+      `SELECT p.id AS productId,p.name AS productName,p.stock,p.sku,p.price,
+        (SELECT m.url FROM product_media m WHERE m.productId=p.id AND m.mediaType='IMAGE' ORDER BY m.sortOrder,m.id LIMIT 1) AS image,
+        (p.costPerItem>0 OR EXISTS (SELECT 1 FROM product_variants pv WHERE pv.productId=p.id AND pv.costPerItem>0)) AS hasCurrentCost,
+        s.grossProfit,COALESCE(s.uniqueCustomers,0) AS uniqueCustomers,
         COALESCE(s.unitsSold,0) AS unitsSold,COALESCE(s.recognizedRevenue,0) AS recognizedRevenue,
         COALESCE(c.cartAdds,0) AS cartAdds,COALESCE(c.addingCarts,0) AS addingCarts,
         CASE WHEN COALESCE(c.addingCarts,0)=0 THEN 0 ELSE ROUND(COALESCE(v.convertedCarts,0)*100/c.addingCarts,1) END AS conversionRate,
@@ -324,8 +353,11 @@ export class BusinessAnalyticsService {
          SELECT oi.productId,SUM(oi.quantity) AS unitsSold,
            SUM(GREATEST(oi.lineTotal-CASE WHEN o.subtotal>0 THEN o.discount*oi.lineTotal/o.subtotal ELSE 0 END
              -CASE WHEN o.total>0 THEN o.refundedAmount*oi.lineTotal/o.total ELSE 0 END,0)) AS recognizedRevenue,
-           COUNT(DISTINCT o.id) AS buyingCarts
-         FROM order_items oi JOIN orders o ON o.id=oi.orderId
+           CASE WHEN COUNT(*)=COUNT(oi.unitCostSnapshot) THEN
+             SUM(GREATEST(oi.lineTotal-CASE WHEN o.subtotal>0 THEN o.discount*oi.lineTotal/o.subtotal ELSE 0 END
+               -CASE WHEN o.total>0 THEN o.refundedAmount*oi.lineTotal/o.total ELSE 0 END,0)-oi.unitCostSnapshot*oi.quantity) END AS grossProfit,
+           COUNT(DISTINCT COALESCE(CONCAT('u:',o.userId),CONCAT('u:',u.id),CONCAT('e:',LOWER(o.customerEmail)))) AS uniqueCustomers
+         FROM order_items oi JOIN orders o ON o.id=oi.orderId LEFT JOIN users u ON u.email=o.customerEmail
          WHERE o.createdAt >= ? AND o.createdAt < ? AND ${recognizedSql} GROUP BY oi.productId
        ) s ON s.productId=p.id
        LEFT JOIN (
@@ -351,17 +383,21 @@ export class BusinessAnalyticsService {
          SELECT a.productId,SUM(a.quantity) AS cartAdds
          FROM cart_activities a WHERE a.type='ITEM_ADDED' AND a.createdAt >= ? AND a.createdAt < ? GROUP BY a.productId
        ) cp ON cp.productId=p.id
-       ORDER BY ${orderBy},p.name ASC LIMIT ? OFFSET ?`,
+       ${categoryId ? 'WHERE p.categoryId=?' : ''}
+       ORDER BY ${orderBy},p.name ASC,p.id ASC LIMIT ? OFFSET ?`,
       range.start, range.endExclusive, range.start, range.endExclusive, range.start, range.endExclusive,
       range.previousStart, range.previousEndExclusive, range.previousStart, range.previousEndExclusive,
-      pageSize, (page - 1) * pageSize,
+      ...(categoryId ? [categoryId] : []), pageSize, (page - 1) * pageSize,
     );
-    const totalRows = await this.prisma.product.count();
+    const totalRows = await this.prisma.product.count({ where: categoryId ? { categoryId } : {} });
     return {
       period: { from: range.fromDate, to: range.toDate, timezone: 'Asia/Dhaka' },
       total: totalRows, page, pageSize,
       products: rows.map((row) => ({
         productId: String(row.productId), productName: String(row.productName), stock: asNumber(row.stock),
+        sku: String(row.sku), price: asNumber(row.price), image: row.image ? String(row.image) : null,
+        hasCurrentCost: Boolean(asNumber(row.hasCurrentCost)), uniqueCustomers: asNumber(row.uniqueCustomers),
+        grossProfit: row.grossProfit === null ? null : asNumber(row.grossProfit),
         unitsSold: asNumber(row.unitsSold), recognizedRevenue: asNumber(row.recognizedRevenue),
         cartAdds: asNumber(row.cartAdds), addingCarts: asNumber(row.addingCarts), conversionRate: asNumber(row.conversionRate),
         previous: { unitsSold: asNumber(row.previousUnitsSold), recognizedRevenue: asNumber(row.previousRevenue), cartAdds: asNumber(row.previousCartAdds) },
@@ -375,7 +411,7 @@ export class BusinessAnalyticsService {
   }
 
   async getProfit(range: AnalyticsDateRange) {
-    const [currentRows, previousRows, expenseRows, previousExpenseRows, expenseCategories] = await Promise.all([
+    const [currentRows, previousRows, expenseRows, previousExpenseRows, expenseCategories, monthlyCosts, monthlyExpenses] = await Promise.all([
       this.costTotals(range.start, range.endExclusive),
       this.costTotals(range.previousStart, range.previousEndExclusive),
       this.prisma.$queryRawUnsafe<NumericRow[]>(
@@ -389,7 +425,14 @@ export class BusinessAnalyticsService {
          LEFT JOIN business_expenses e ON e.categoryId=c.id AND e.incurredAt >= ? AND e.incurredAt < ?
          GROUP BY c.id,c.name ORDER BY amount DESC`, range.start, range.endExclusive,
       ),
+      this.costTotals(range.start, range.endExclusive, true),
+      this.prisma.$queryRawUnsafe<NumericRow[]>(
+        `SELECT DATE_FORMAT(DATE_ADD(incurredAt, INTERVAL 6 HOUR),'%Y-%m') AS month,SUM(amount) AS amount
+         FROM business_expenses WHERE incurredAt >= ? AND incurredAt < ? GROUP BY month`, range.start, range.endExclusive,
+      ),
     ]);
+    const costsByMonth = new Map(monthlyCosts.map((row) => [String(row.month), row]));
+    const expensesByMonth = new Map(monthlyExpenses.map((row) => [String(row.month), asNumber(row.amount)]));
     const current = currentRows[0] ?? {};
     const previous = previousRows[0] ?? {};
     const expenseTotal = asNumber(expenseRows[0]?.recordedExpenses);
@@ -416,6 +459,10 @@ export class BusinessAnalyticsService {
         estimatedNetProfit: previous.estimatedGrossProfit === null ? null : asNumber(previous.estimatedGrossProfit) - previousExpenseTotal,
       },
       expenseCategories: expenseCategories.map((row) => ({ id: String(row.id), name: String(row.name), amount: asNumber(row.amount) })),
+      monthly: [...new Set([...costsByMonth.keys(), ...expensesByMonth.keys()])].sort().map((month) => ({
+        month, grossProfit: costsByMonth.get(month)?.actualGrossProfit === null ? null : asNumber(costsByMonth.get(month)?.actualGrossProfit),
+        expenses: expensesByMonth.get(month) ?? 0,
+      })),
     };
   }
 
@@ -525,9 +572,9 @@ export class BusinessAnalyticsService {
     });
   }
 
-  private costTotals(start: Date, endExclusive: Date) {
+  private costTotals(start: Date, endExclusive: Date, monthly = false) {
     return this.prisma.$queryRawUnsafe<NumericRow[]>(
-      `SELECT COALESCE(SUM(netItemRevenue),0) AS productRevenue,
+      `SELECT ${monthly ? 'month,' : ''} COALESCE(SUM(netItemRevenue),0) AS productRevenue,
         CASE WHEN SUM(CASE WHEN unitCostSnapshot IS NULL THEN quantity ELSE 0 END)>0 THEN NULL
           ELSE COALESCE(SUM(netItemRevenue-unitCostSnapshot*quantity),0) END AS actualGrossProfit,
         CASE WHEN SUM(CASE WHEN unitCostSnapshot IS NULL THEN quantity ELSE 0 END)>0 THEN NULL
@@ -536,14 +583,14 @@ export class BusinessAnalyticsService {
         CASE WHEN SUM(CASE WHEN effectiveCost IS NULL THEN quantity ELSE 0 END)>0 THEN NULL
           ELSE COALESCE(SUM(netItemRevenue-effectiveCost*quantity),0) END AS estimatedGrossProfit
        FROM (
-         SELECT oi.quantity,oi.unitCostSnapshot,
+         SELECT oi.quantity,oi.unitCostSnapshot,DATE_FORMAT(DATE_ADD(o.createdAt, INTERVAL 6 HOUR),'%Y-%m') AS month,
            COALESCE(oi.unitCostSnapshot,NULLIF(v.costPerItem,0),NULLIF(p.costPerItem,0)) AS effectiveCost,
            GREATEST(oi.lineTotal - CASE WHEN o.subtotal > 0 THEN o.discount*oi.lineTotal/o.subtotal ELSE 0 END
              - CASE WHEN o.total > 0 THEN o.refundedAmount*oi.lineTotal/o.total ELSE 0 END,0) AS netItemRevenue
          FROM order_items oi JOIN orders o ON o.id=oi.orderId
          LEFT JOIN products p ON p.id=oi.productId LEFT JOIN product_variants v ON v.id=oi.variantId
          WHERE o.createdAt >= ? AND o.createdAt < ? AND ${recognizedSql}
-       ) item_costs`, start, endExclusive,
+       ) item_costs ${monthly ? 'GROUP BY month' : ''}`, start, endExclusive,
     );
   }
 }

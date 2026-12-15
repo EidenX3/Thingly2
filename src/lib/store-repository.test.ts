@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { once } from 'node:events';
 import { AppError, StoreRepository } from '../../server/store-repository.ts';
 import { BusinessAnalyticsService, makeAnalyticsDateRange } from '../../server/business-analytics.ts';
 import { bodySchemas } from '../../server/validation.ts';
@@ -281,7 +284,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.equal(owned.orderNumber, customerOrderNumber);
     });
 
-    await t.test('cart activity is idempotent, links the order, and separates add volume from purchases', async () => {
+    await t.test('cart activity is idempotent, links the order, and separates add volume from purchases', async (cartTest) => {
       const sessionHash = crypto.createHash('sha256').update(`cart-session-${suffix}`).digest('hex');
       assert.equal(await repo.ensureCartSession(sessionHash, customerProfile!.uid), true);
       const addEvent = {
@@ -323,22 +326,32 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       });
       const productDemand = demand.products.find((item) => item.productId === ordinaryProductId);
       assert.equal(productDemand?.totalQuantityAdded, 2);
-      assert.equal(productDemand?.successfulPurchases, 1);
-      assert.equal(productDemand?.purchasedQuantity, 2);
+      assert.equal(productDemand?.successfulPurchases, 3);
+      assert.equal(productDemand?.purchasedQuantity, 4);
       assert.equal(productDemand?.conversionRate, 100);
 
       const businessAnalytics = new BusinessAnalyticsService(prisma);
-      const range = makeAnalyticsDateRange({ from: new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10) });
+      const range = makeAnalyticsDateRange({});
       const sales = await businessAnalytics.getSales(range);
       assert.ok(sales.current.recognizedOrders >= 2);
       assert.ok(sales.current.grossRevenue > 0);
       const salesOrders = await businessAnalytics.getSalesOrders({ range, page: 1, pageSize: 1, status: 'DELIVERED', sort: 'newest' });
       assert.ok(salesOrders.total >= 1);
       assert.equal(salesOrders.orders.length, 1);
+      const searched = await businessAnalytics.getSalesOrders({ range, page: 1, pageSize: 25, search: customerProfile!.email, customerKey: 'u:' + customerProfile!.uid, sort: 'amount' });
+      assert.ok(searched.total > 0);
+      assert.ok(searched.orders.every((order) => order.customerEmail === customerProfile!.email));
       const customerReport = await businessAnalytics.getCustomers(range, 1, 25, 'spent');
       assert.ok(customerReport.customers.some((customer) => customer.email === customerProfile!.email));
+      assert.ok(customerReport.acquisition.length > 0);
       const productReport = await businessAnalytics.getProducts(range, 1, 25, 'revenue');
       assert.ok(productReport.products.some((product) => product.productId === ordinaryProductId));
+      const product = await prisma.product.findUniqueOrThrow({ where: { id: ordinaryProductId } });
+      const rankedProducts = await businessAnalytics.getProducts(range, 1, 25, 'profit', product.categoryId);
+      const ranked = rankedProducts.products.find((entry) => entry.productId === ordinaryProductId);
+      assert.equal(ranked?.sku, product.sku);
+      assert.ok(ranked?.grossProfit != null);
+      assert.ok((ranked?.uniqueCustomers ?? 0) > 0);
       const expenseCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { slug: 'operations' } });
       const expense = await businessAnalytics.createExpense({
         categoryId: expenseCategory.id, amount: 75, description: `Integration fixture ${suffix}`,
@@ -348,6 +361,60 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.ok(profitReport.current.estimatedGrossProfit !== null);
       assert.equal(profitReport.current.actualNetProfit, null);
       assert.ok(profitReport.current.recordedExpenses >= 75);
+      assert.ok(profitReport.monthly.some((month) => month.expenses >= 75));
+      await cartTest.test('BI endpoint contracts and permissions over HTTP', async (httpTest) => {
+        const originalUrl = process.env.DATABASE_URL;
+        const { createApp } = await import('../../server.ts');
+        const { getPrisma } = await import('../../server/prisma.ts');
+        process.env.DATABASE_URL = testDatabaseUrl;
+        const firebase = initializeApp({ projectId: 'thingly-integration-test' }, 'thingly-admin');
+        const admin = await prisma.user.findUniqueOrThrow({ where: { id: adminId } });
+        await prisma.adminPermission.create({ data: { userId: admin.id, permission: 'view_analytics' } });
+        httpTest.mock.method(getAuth(firebase), 'verifyIdToken', async () => ({
+          uid: admin.firebaseUid, email: admin.email, email_verified: true,
+        } as DecodedIdToken));
+        const http = createApp().listen(0, '127.0.0.1');
+        try {
+          await once(http, 'listening');
+          const address = http.address();
+          assert.ok(address && typeof address !== 'string');
+          const origin = `http://127.0.0.1:${address.port}`;
+          const headers = { Authorization: 'Bearer fixture-admin' };
+          const cases = [
+            ['/analytics/sales', 'daily'], ['/analytics/sales/orders', 'orders'], ['/analytics/customers', 'acquisition'],
+            ['/analytics/products', 'products'], ['/analytics/product-categories', 'categories'], ['/analytics/cart', 'summary'],
+            ['/cart-analytics/customer-history?key=' + encodeURIComponent('u:' + customerProfile!.uid), 'carts'],
+            ['/analytics/profit', 'monthly'], ['/expenses', 'expenses'], ['/expenses/categories', 'categories'],
+          ];
+          for (const [route, property] of cases) {
+            const endpoint = origin + '/api/admin' + route;
+            assert.equal((await fetch(endpoint)).status, 401, route);
+            const response = await fetch(endpoint, { headers });
+            const data = await response.json();
+            assert.equal(response.status, 200, `${route}: ${JSON.stringify(data).slice(0, 200)}`);
+            assert.ok(Object.hasOwn(data, property), route);
+          }
+          const save = () => fetch(origin + '/api/admin/expenses', {
+            method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({
+              categoryId: expenseCategory.id, description: 'Dashboard HTTP expense', amount: 45, incurredAt: new Date().toISOString(),
+            }),
+          });
+          assert.equal((await save()).status, 403);
+          await prisma.adminPermission.create({ data: { userId: admin.id, permission: 'manage_settings' } });
+          const created = await save();
+          assert.equal(created.status, 201);
+          const createdBody = await created.json();
+          const expenseUrl = origin + '/api/admin/expenses/' + createdBody.expense.id;
+          assert.equal((await fetch(expenseUrl, { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: 50 }) })).status, 200);
+          assert.equal((await fetch(expenseUrl, { method: 'DELETE', headers })).status, 204);
+        } finally {
+          http.close();
+          await getPrisma().$disconnect();
+          await deleteApp(firebase);
+          if (originalUrl === undefined) delete process.env.DATABASE_URL;
+          else process.env.DATABASE_URL = originalUrl;
+        }
+      });
       const updatedExpense = await businessAnalytics.updateExpense(expense.id, { amount: 100 }, adminId);
       assert.equal(Number(updatedExpense.amount), 100);
       await businessAnalytics.deleteExpense(expense.id, adminId);

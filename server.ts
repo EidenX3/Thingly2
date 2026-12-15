@@ -557,6 +557,8 @@ export function createApp() {
       status: req.query.status as 'PENDING' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED' | undefined,
       paymentMethod: req.query.paymentMethod as 'ONLINE' | 'COD' | undefined,
       sort: req.query.sort as 'newest' | 'oldest' | 'amount',
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      customerKey: typeof req.query.customerKey === 'string' ? req.query.customerKey : undefined,
     }));
   }));
 
@@ -566,12 +568,18 @@ export function createApp() {
   }));
 
   app.get('/api/admin/analytics/products', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
-    const sort = ['units', 'cartAdds', 'conversion'].includes(String(req.query.sort)) ? req.query.sort as 'units' | 'cartAdds' | 'conversion' : 'revenue';
-    res.json(await getBusinessAnalytics().getProducts(parseAnalyticsRange(req.query), Number(req.query.page), Number(req.query.pageSize), sort));
+    const sort = ['units', 'cartAdds', 'conversion', 'customers', 'profit', 'stock'].includes(String(req.query.sort)) ? req.query.sort as 'units' | 'cartAdds' | 'conversion' | 'customers' | 'profit' | 'stock' : 'revenue';
+    const categoryId = typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined;
+    res.json(await getBusinessAnalytics().getProducts(parseAnalyticsRange(req.query), Number(req.query.page), Number(req.query.pageSize), sort, categoryId));
   }));
 
   app.get('/api/admin/analytics/profit', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
     res.json(await getBusinessAnalytics().getProfit(parseAnalyticsRange(req.query)));
+  }));
+
+  app.get('/api/admin/analytics/product-categories', requireAdmin('view_analytics'), asyncHandler(async (_req, res) => {
+    const categories = await getPrisma().category.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } });
+    res.json({ categories });
   }));
 
   app.get('/api/admin/analytics/cart-funnel', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
@@ -1258,9 +1266,10 @@ function attachFrontendRoutes(app: express.Express) {
   });
 }
 
-const app = createApp();
-attachFrontendRoutes(app);
-
-app.listen(port, '0.0.0.0', () => {
-  console.log(`Server listening on port ${port} (${IS_PRODUCTION ? 'production' : 'development'})`);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const app = createApp();
+  attachFrontendRoutes(app);
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Server listening on port ${port} (${IS_PRODUCTION ? 'production' : 'development'})`);
+  });
+}

@@ -181,10 +181,11 @@ export const querySchemas = {
     to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     page: z.coerce.number().int().min(1).max(100000).default(1),
     pageSize: z.coerce.number().int().min(1).max(100).default(25),
-    sort: z.enum(['spent', 'orders', 'lastPurchase', 'revenue', 'units', 'cartAdds', 'conversion']).optional(),
+    sort: z.enum(['spent', 'orders', 'lastPurchase', 'revenue', 'units', 'cartAdds', 'conversion', 'customers', 'profit', 'stock']).optional(),
+    categoryId: id.optional(),
   }),
   expenses: z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25), categoryId: id.optional() }),
-  salesOrders: z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25), status: z.enum(['PENDING','PROCESSING','SHIPPED','DELIVERED','CANCELLED']).optional(), paymentMethod: z.enum(['ONLINE','COD']).optional(), sort: z.enum(['newest','oldest','amount']).default('newest') }),
+  salesOrders: z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25), status: z.enum(['PENDING','PROCESSING','SHIPPED','DELIVERED','CANCELLED']).optional(), paymentMethod: z.enum(['ONLINE','COD']).optional(), sort: z.enum(['newest','oldest','amount']).default('newest'), search: z.string().trim().max(120).optional(), customerKey: z.string().max(260).regex(/^(u|e):[^\s]+$/).optional() }),
   analyticsCart: z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), view: z.enum(['overview','carts','products','customers','abandoned']).default('overview'), search: z.string().trim().max(120).optional(), status: z.enum(['ACTIVE','ABANDONED','CONVERTED']).optional(), sort: z.enum(['uniqueCustomers','quantity','activeCarts','abandonedCarts','potentialRevenue','conversionRate']).default('uniqueCustomers'), page: z.coerce.number().int().min(1).max(100000).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25) }),
 } as const;
 
