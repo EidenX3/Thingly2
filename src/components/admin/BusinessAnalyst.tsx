@@ -7,7 +7,7 @@ import type {ReportRange} from '../../lib/business-report-dates.ts';
 const base='/api/admin/analyst';
 const control='rounded-lg border border-gray-300 px-3 py-2 text-sm';
 const card='rounded-xl border border-gray-200 bg-white p-4';
-const prompts=['How is my business doing this month?','Compare revenue this month with last month.','Which products should I restock?','Which courier performs best?','Prepare a complete business performance report.'];
+const prompts=['Give me 3 ideas for a lighting promotion.','How is my business doing this month?','Compare revenue this month with last month.','Which products should I restock?','Which courier performs best?','Prepare a complete business performance report.'];
 type Status={provider:string;model:string;enabled:boolean;configured:boolean;canConfigure:boolean};
 type Conversation={id:string;title:string;updatedAt:string};
 type Config={enabled:boolean;model:string;daily:number;monthly:number;maxTokens:number;timeoutSeconds:number;retentionDays:number;
@@ -166,11 +166,14 @@ export function BusinessAnalyst({range,showConfig=false}:{range:ReportRange;show
         {turns.map((turn,index)=><article className={card+' space-y-3'} key={turn.at+index}>
           <p className="font-semibold">{turn.question}</p><p className="whitespace-pre-wrap">{turn.answer}</p>
           {turn.draft&&<button className={control} onClick={()=>navigate(reportLink(turn.draft!))}>Review report in Export Centre</button>}
-          {turn.evidence.map((item,i)=><Evidence evidence={item} key={item.title+i}/>)}
+          {turn.evidence.length>0 ? <details>
+            <summary className="cursor-pointer text-sm font-medium text-indigo-700">Check source data and charts ({turn.evidence.length})</summary>
+            {turn.evidence.map((item,i)=><Evidence evidence={item} key={item.title+i}/>)}
+          </details> : <p className="text-xs text-gray-500">No store data retrieved for this reply.</p>}
         </article>)}
-        {pending&&<p role="status" className={card}>{pending} · Retrieving business data…</p>}
+        {pending&&<p role="status" className={card}>{pending} · Thinking…</p>}
         <form className="flex flex-wrap gap-2" onSubmit={(event)=>{event.preventDefault();void send(question);}}>
-          <textarea className={control+' min-w-40 flex-1'} aria-label="Ask about your business" rows={2} maxLength={1800} value={question} onChange={(event)=>setQuestion(event.target.value)}/>
+          <textarea className={control+' min-w-40 flex-1'} placeholder="Ask a question or brainstorm ideas…" aria-label="Ask about your business" rows={2} maxLength={1800} value={question} onChange={(event)=>setQuestion(event.target.value)}/>
           <button className={control} disabled={!question.trim()||!!pending||!status?.configured||!status?.enabled}>Send</button>
           {pending&&<button type="button" className={control} onClick={()=>request.current?.abort()}>Stop generation</button>}
         </form>
