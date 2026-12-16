@@ -1,5 +1,7 @@
 # Phase 6 production readiness
 
+See the [final production release gate](final-production-release-gate.md) for the latest status and remaining verification.
+
 ## Release decision
 
 Hold the production release pending signed-in staging smoke tests with a separate Firebase project, external integration checks, and a production backup rehearsal. The production host remains on `5be007f`. Phase 6 is prepared on `feature/business-intelligence`. Production auto-deployment from GitHub `main` runs `build:hostinger-migrate` on Node.js 22 and starts `dist-server/server.mjs`.
