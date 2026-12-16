@@ -1,3 +1,4 @@
+import { GoogleSignIn } from '../components/GoogleSignIn.tsx';
 import { useEffect, useRef, useState } from 'react';
 import type { Item } from 'firebase/analytics';
 import { CheckCircle2, CreditCard, Lock, Smartphone, Truck, UserPlus } from 'lucide-react';
@@ -533,6 +534,8 @@ export function CheckoutPage() {
 
                   <p className="text-xs text-gray-600">Sign in, create an account, or continue as a guest. Your bag and shipping details stay here.</p>
 
+                  <GoogleSignIn checkout busy={inlineAuthBusy} setBusy={setInlineAuthBusy} setError={setInlineAuthError} />
+                  {inlineAuthTab === 'guest' && inlineAuthError && <p role="alert" className="text-xs text-red-600">{inlineAuthError}</p>}
                   {inlineAuthTab !== 'guest' && (
                     <div className="bg-white border border-gray-200 rounded-lg p-3.5 space-y-3">
                       <div className="text-[11px] text-gray-600">

@@ -1,3 +1,4 @@
+import { GoogleSignIn } from './GoogleSignIn.tsx';
 import { useEffect, useState } from 'react';
 import { ArrowRight, Minus, Plus, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
@@ -552,6 +553,7 @@ export function DrawersAndModals() {
               </button>
             </div>
 
+            <GoogleSignIn busy={authSubmitting} setBusy={setAuthSubmitting} setError={setAuthError} />
             <form onSubmit={handleAuthSubmit} className="space-y-3.5">
               {authTab === 'register' && (
                 <div>

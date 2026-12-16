@@ -215,6 +215,7 @@ export function createApp() {
       // Allow embedded preview iframe while keeping core HTTP hardening enabled
       contentSecurityPolicy: false,
       frameguard: false,
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );

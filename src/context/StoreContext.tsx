@@ -14,6 +14,7 @@ import {
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  GoogleAuthProvider, signInWithPopup, type UserCredential,
   signOut,
   updateProfile,
 } from 'firebase/auth';
@@ -104,6 +105,7 @@ interface StoreContextValue {
   user: UserProfile | null;
   authToken: string | null;
   authReady: boolean;
+  loginWithGoogle: () => Promise<UserProfile>;
   loginWithEmail: (email: string, password: string) => Promise<UserProfile>;
   registerWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
@@ -519,10 +521,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setAppliedCoupon(null);
   }, []);
 
-  const loginWithEmail = useCallback(
-    async (email: string, password: string): Promise<UserProfile> => {
+  const finishLogin = useCallback(
+    async (credential: UserCredential): Promise<UserProfile> => {
       const auth = requireFirebaseAuth();
-      const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
       await credential.user.reload();
       if (!credential.user.emailVerified) {
         await sendEmailVerification(credential.user).catch(() => undefined);
@@ -549,6 +550,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     [toast],
   );
+
+  const loginWithEmail = useCallback(async (email:string,password:string) =>
+    finishLogin(await signInWithEmailAndPassword(requireFirebaseAuth(),email.trim(),password)),[finishLogin]);
+
+  const loginWithGoogle = useCallback(async () => {
+    const provider=new GoogleAuthProvider();
+    provider.setCustomParameters({prompt:'select_account'});
+    let result:UserCredential;
+    try {
+      result=await signInWithPopup(requireFirebaseAuth(),provider);
+    } catch(error) {
+      const code=(error as {code?:string}).code;
+      if(code==='auth/popup-blocked') throw new Error('Allow pop-ups for this site and try Google again.');
+      if(code==='auth/popup-closed-by-user'||code==='auth/cancelled-popup-request') throw new Error('Google sign-in cancelled.');
+      if(code==='auth/account-exists-with-different-credential') throw new Error('Please sign in with your existing account method.');
+      throw new Error('Google sign-in is unavailable. Try again or use email.');
+    }
+    return finishLogin(result);
+  },[finishLogin]);
 
   const registerWithEmail = useCallback(
     async (
@@ -623,6 +643,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     authToken,
     authReady,
     loginWithEmail,
+    loginWithGoogle,
     registerWithEmail,
     sendPasswordReset,
     logout,
