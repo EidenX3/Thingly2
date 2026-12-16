@@ -31,7 +31,7 @@ export function ShopPage() {
   const [filters, setFilters] = useState<ProductFilterState>({
     search: initialQuery,
     categorySlug: initialCategory,
-    maxPrice: 250,
+    maxPrice: 0,
     inStockOnly: false,
     minRating: 0,
     tags: initialTag ? [initialTag] : [],
@@ -79,6 +79,9 @@ export function ShopPage() {
     navigate(qs ? `/shop?${qs}` : '/shop');
   };
 
+  const priceCeiling = useMemo(() => products.reduce((highest, product) =>
+    Math.max(highest, Math.ceil(product.basePrice)), 1), [products]);
+
   const filtered = useMemo(() => {
     const matches = filterAndSortProducts(products, filters, categories);
     if (!wishlistOnly) return matches;
@@ -112,7 +115,7 @@ export function ShopPage() {
     const base: ProductFilterState = {
       search: '',
       categorySlug: 'all',
-      maxPrice: 250,
+      maxPrice: 0,
       inStockOnly: false,
       minRating: 0,
       tags: [],
@@ -180,16 +183,19 @@ export function ShopPage() {
       <div>
         <div className="flex items-center justify-between text-xs font-semibold text-gray-900 mb-2">
           <label htmlFor="price-range">Max Price</label>
-          <span className="font-mono-num">{formatCurrency(filters.maxPrice)}</span>
+          <span className="font-mono-num">{filters.maxPrice ? formatCurrency(filters.maxPrice) : 'No limit'}</span>
         </div>
         <input
           id="price-range"
           type="range"
-          min={30}
-          max={250}
-          step={5}
-          value={filters.maxPrice}
-          onChange={(e) => setFilters((prev) => ({ ...prev, maxPrice: Number(e.target.value) }))}
+          min={1}
+          max={priceCeiling}
+          step={1}
+          value={filters.maxPrice ? Math.min(filters.maxPrice, priceCeiling) : priceCeiling}
+          onChange={(event) => {
+            const maxPrice = event.currentTarget.valueAsNumber;
+            setFilters((prev) => ({ ...prev, maxPrice: maxPrice < priceCeiling ? maxPrice : 0 }));
+          }}
           className="w-full accent-[#4F46E5]"
         />
       </div>

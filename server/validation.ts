@@ -59,7 +59,7 @@ const productUpdate = z.object(Object.fromEntries(
 ));
 
 export const bodySchemas = {
-  registrationCheck: z.object({ email: email.optional(), phone: phone.optional() }).refine((v) => v.email || v.phone, 'Email or phone is required.'),
+
   checkout: z.object({
     idempotencyKey: z.string().trim().min(8).max(128).optional(),
     customerEmail: email,
@@ -159,7 +159,7 @@ export const bodySchemas = {
   productBulk: z.object({ ids: z.array(id).min(1).max(500), action: z.enum(['delete', 'active', 'draft', 'badge-auto', 'badge-trending', 'badge-viral', 'badge-limited', 'badge-none', 'add-tag', 'remove-tag']), tag: z.string().trim().max(60).optional() }),
   category: z.object({ name: z.string().trim().min(1).max(120), slug: z.string().max(160).optional(), description: z.string().max(10000).optional(), coverImage: productMediaUrl.optional(), seoDescription: z.string().max(512).optional(), featured: z.boolean().optional() }),
   categoryUpdate: z.object({ name: z.string().trim().min(1).max(120).optional(), slug: z.string().max(160).optional(), description: z.string().max(10000).optional(), coverImage: productMediaUrl.optional(), seoDescription: z.string().max(512).optional(), featured: z.boolean().optional() }),
-  orderUpdate: z.object({ fulfillmentStatus: z.enum(['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED']).optional(), trackingCarrier: z.string().max(100).optional(), trackingNumber: z.string().max(120).optional(), refundAmount: z.coerce.number().finite().positive().optional(), paymentStatus: z.enum(['PENDING', 'PENDING_VERIFICATION', 'UNPAID', 'PAID', 'REJECTED', 'PARTIAL_REFUND', 'REFUNDED']).optional(), paymentNotes: z.string().max(255).optional() }),
+  orderUpdate: z.object({ fulfillmentStatus: z.enum(['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED']).optional(), trackingCarrier: z.string().max(100).optional(), trackingNumber: z.string().max(120).optional(), refundAmount: z.number().finite().positive().optional(), expectedRefundedAmount: z.number().finite().nonnegative().optional(), paymentStatus: z.enum(['PENDING', 'PENDING_VERIFICATION', 'UNPAID', 'PAID', 'REJECTED', 'PARTIAL_REFUND', 'REFUNDED']).optional(), paymentNotes: z.string().max(255).optional() }).refine((value) => value.refundAmount === undefined || value.expectedRefundedAmount !== undefined, 'Supply the current refunded amount when recording a refund.'),
   paymentDecision: z.object({ decision: z.enum(['PAID', 'REJECTED']), notes: z.string().max(255).optional() }),
   couponCreate: z.object({ code: z.string().trim().min(1).max(60), type: z.enum(['PERCENT', 'FIXED']), value: z.coerce.number().finite().positive().max(9999999999), minOrderValue: z.coerce.number().finite().nonnegative().max(9999999999).optional(), maximumDiscount: z.coerce.number().finite().nonnegative().max(9999999999).optional(), usageLimit: z.coerce.number().int().positive().max(2147483647).optional(), expiresAt: z.string().datetime().optional(), active: z.boolean().optional() }),
   couponUpdate: z.object({ code: z.string().trim().min(1).max(60).optional(), type: z.enum(['PERCENT', 'FIXED']).optional(), value: z.coerce.number().finite().positive().max(9999999999).optional(), minOrderValue: z.coerce.number().finite().nonnegative().max(9999999999).optional(), maximumDiscount: z.coerce.number().finite().nonnegative().max(9999999999).nullable().optional(), usageLimit: z.coerce.number().int().positive().max(2147483647).optional(), expiresAt: z.string().datetime().nullable().optional(), active: z.boolean().optional() }),
@@ -170,7 +170,7 @@ export const bodySchemas = {
 } as const;
 
 export const querySchemas = {
-  orderLookup: z.object({ orderNumber: z.string().trim().min(1).max(40), phone: phone.optional(), otp: z.string().max(32).optional() }),
+  orderLookup: z.strictObject({ orderNumber: z.string().trim().min(1).max(40) }),
   cartAnalytics: z.object({
     view: z.enum(['overview', 'carts', 'products', 'customers', 'abandoned']).default('overview'),
     from: z.string().datetime().optional(),

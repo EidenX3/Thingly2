@@ -337,13 +337,16 @@ function Overview({ range, previous }: { range: ReportRange; previous: ReportRan
 }
 
 function Orders({ range, customerKey, compact }: { range: ReportRange; customerKey?: string; compact?: boolean }) {
+  const { user } = useStore();
+  const canSeeOrders = user?.permissions?.includes('manage_orders');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
   const [paymentMethod, setMethod] = useState('');
   const [sort, setSort] = useState('newest');
-  const report = useReport<OrderData>(url(api + '/sales/orders', { ...range, page, search: query, status, paymentMethod, sort, customerKey: customerKey ?? '' }));
+  const report = useReport<OrderData>(canSeeOrders ? url(api + '/sales/orders', { ...range, page, search: query, status, paymentMethod, sort, customerKey: customerKey ?? '' }) : null);
+  if (!canSeeOrders) return null;
   const update = (setter: (next: string) => void) => (next: string) => { setter(next); setPage(1); };
   return <div className="space-y-3">
     {!compact && <div className="flex flex-wrap items-end gap-3">
@@ -375,12 +378,14 @@ function Sales({ range }: { range: ReportRange }) {
 }
 
 function CustomerProfile({ customer, range, close }: { customer: Customer; range: ReportRange; close: () => void }) {
+  const { user } = useStore();
+  const canSeeCarts = user?.permissions?.includes('manage_orders');
   const [showCarts, setShowCarts] = useState(false);
-  const report = useReport<{ carts: ShoppingCartAnalytics[]; truncated: boolean }>(showCarts ? url('/api/admin/cart-analytics/customer-history', { key: customer.customerKey }) : null);
+  const report = useReport<{ carts: ShoppingCartAnalytics[]; truncated: boolean }>(canSeeCarts && showCarts ? url('/api/admin/cart-analytics/customer-history', { key: customer.customerKey }) : null);
   return <section className="space-y-3" aria-label="Customer profile">
     <div className={panel}><button className={button} onClick={close}>Back to customers</button><h3 className="mt-3 text-lg font-semibold">{customer.name}</h3><p className="break-all">{customer.email}</p><p>{customer.segment} · {count(customer.orders)} recognized orders · {money(customer.lifetimeValue)} lifetime value</p></div>
     <Orders range={range} customerKey={customer.customerKey} compact />
-    <button className={button} onClick={() => setShowCarts(!showCarts)}>{showCarts ? 'Hide cart history' : 'Show cart history'}</button>
+    {canSeeCarts && <button className={button} onClick={() => setShowCarts(!showCarts)}>{showCarts ? 'Hide cart history' : 'Show cart history'}</button>}
     {showCarts && <Load report={report}>{(data) => <>
       <Table title="Cart history" headers={['Last active', 'Status', 'Items', 'Value']} rows={data.carts.map((cart) => ({ key: cart.id, cells: [date(cart.lastActivityAt), cart.status, cart.items.map((item) => item.productName).join(', '), money(cart.totalValue)] }))} />
       {data.truncated && <p className="text-sm text-gray-600">Showing the 100 most recent carts.</p>}
@@ -389,13 +394,15 @@ function CustomerProfile({ customer, range, close }: { customer: Customer; range
 }
 
 function Customers({ range }: { range: ReportRange }) {
+  const { user } = useStore();
+  const canSeeCustomers = user?.permissions?.includes('manage_customers');
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState('spent');
   const [customer, setCustomer] = useState<Customer>();
   const report = useReport<CustomersData>(url(api + '/customers', { ...range, page, sort }));
-  if (customer) return <CustomerProfile customer={customer} range={range} close={() => setCustomer(undefined)} />;
+  if (canSeeCustomers && customer) return <CustomerProfile customer={customer} range={range} close={() => setCustomer(undefined)} />;
   return <div className="space-y-4">
-    <Select label="Rank customers by" value={sort} onChange={(value) => { setSort(value); setPage(1); }} options={{ spent: 'Highest lifetime spend', orders: 'Most frequent', lastPurchase: 'Recent purchase' }} />
+    {canSeeCustomers && <Select label="Rank customers by" value={sort} onChange={(value) => { setSort(value); setPage(1); }} options={{ spent: 'Highest lifetime spend', orders: 'Most frequent', lastPurchase: 'Recent purchase' }} />}
     <Load report={report}>{(data) => <>
       <Grid>
         <Metric label="Purchasing customers" value={data.summary.activeCustomers} previous={data.previous.activeCustomers} definition="Distinct customers with a recognized purchase during the period." />
@@ -403,8 +410,8 @@ function Customers({ range }: { range: ReportRange }) {
         <Metric label="Average lifetime value" value={data.summary.averageLifetimeValue} previous={data.previous.averageLifetimeValue} kind="money" definition={data.definitions.customerLifetimeValue} />
       </Grid>
       <CustomerCharts data={data} />
-      <Table title="Customer rankings" headers={['Customer', 'Segment', 'Orders', 'Lifetime value']} rows={data.customers.map((row) => ({ key: row.customerKey, cells: [<button className="text-indigo-700 underline" onClick={() => setCustomer(row)}>{row.name}</button>, row.segment, count(row.orders), money(row.lifetimeValue)] }))} />
-      <Pages page={data.page} size={data.pageSize} total={data.total} onPage={setPage} />
+      {canSeeCustomers && <><Table title="Customer rankings" headers={['Customer', 'Segment', 'Orders', 'Lifetime value']} rows={data.customers.map((row) => ({ key: row.customerKey, cells: [<button className="text-indigo-700 underline" onClick={() => setCustomer(row)}>{row.name}</button>, row.segment, count(row.orders), money(row.lifetimeValue)] }))} />
+      <Pages page={data.page} size={data.pageSize} total={data.total} onPage={setPage} /></>}
     </>}</Load>
   </div>;
 }

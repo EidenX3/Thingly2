@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Item } from 'firebase/analytics';
-import { CheckCircle2, CreditCard, Lock, Smartphone, Truck, UserCheck, UserPlus } from 'lucide-react';
+import { CheckCircle2, CreditCard, Lock, Smartphone, Truck, UserPlus } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { readMarketingAttribution, trackAnalyticsEvent } from '../lib/analytics.ts';
 import { bangladeshDistricts } from '../lib/bangladesh-districts.ts';
@@ -12,7 +12,6 @@ import {
   formatCurrency,
   getEffectiveUnitPrice,
   getVariantImageSource,
-  normalizePhoneNumber,
   isValidBangladeshPhoneNumber,
   validateCheckoutInput,
 } from '../lib/catalog-utils.ts';
@@ -82,14 +81,6 @@ export function CheckoutPage() {
   );
   const checkoutEventKey = useRef<string | null>(null);
 
-  // Registration check & inline auth state (preserves all cart items and checkout fields)
-  const [regCheck, setRegCheck] = useState<{
-    checkedEmail: string;
-    checkedPhone: string;
-    emailRegistered: boolean;
-    phoneRegistered: boolean;
-  } | null>(null);
-  const [checkingReg, setCheckingReg] = useState(false);
   const [inlineAuthTab, setInlineAuthTab] = useState<'signup' | 'login' | 'guest'>('guest');
   const [inlinePassword, setInlinePassword] = useState('');
   const [inlineAuthBusy, setInlineAuthBusy] = useState(false);
@@ -102,62 +93,6 @@ export function CheckoutPage() {
       if (user.phone) setPhone((prev) => prev || user.phone || '');
     }
   }, [user]);
-
-  useEffect(() => {
-    if (user) {
-      setRegCheck(null);
-      return;
-    }
-    const trimmedEmail = customerEmail.trim();
-    const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail);
-    const validPhone = normalizePhoneNumber(phone).length >= 6;
-    if (!validEmail && !validPhone) {
-      setRegCheck(null);
-      return;
-    }
-
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      setCheckingReg(true);
-      try {
-        const res = await fetch('/api/auth/check-registration', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: validEmail ? trimmedEmail : '',
-            phone: validPhone ? phone.trim() : '',
-          }),
-        });
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as {
-          emailRegistered?: boolean;
-          phoneRegistered?: boolean;
-        };
-        if (cancelled) return;
-        const emailReg = Boolean(data.emailRegistered);
-        const phoneReg = Boolean(data.phoneRegistered);
-        setRegCheck({
-          checkedEmail: trimmedEmail,
-          checkedPhone: phone.trim(),
-          emailRegistered: emailReg,
-          phoneRegistered: phoneReg,
-        });
-        setInlineAuthTab((prev) => {
-          if (prev !== 'guest') return prev;
-          return emailReg || phoneReg ? 'login' : 'signup';
-        });
-      } catch {
-        // Ignore transient background registration check failures
-      } finally {
-        if (!cancelled) setCheckingReg(false);
-      }
-    }, 300);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [customerEmail, phone, user]);
 
   const totals = calculateCartTotals(cart, products, settings, 'STANDARD', appliedCoupon);
 
@@ -546,23 +481,8 @@ export function CheckoutPage() {
                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-semibold text-gray-900 flex items-center gap-2">
-                      {regCheck?.emailRegistered || regCheck?.phoneRegistered ? (
-                        <>
-                          <UserCheck className="w-4 h-4 text-[#4F46E5]" />
-                          <span>Account found for your contact details</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserPlus className="w-4 h-4 text-[#4F46E5]" />
-                          <span>
-                            {checkingReg
-                              ? 'Checking if email & phone are registered...'
-                              : regCheck
-                                ? 'Email & phone are not registered yet'
-                                : 'Account or Guest Checkout'}
-                          </span>
-                        </>
-                      )}
+                      <UserPlus className="h-4 w-4 text-[#4F46E5]" />
+                      <span>Account or Guest Checkout</span>
                     </div>
 
                     <div className="flex items-center gap-1.5 text-[11px]">
@@ -611,21 +531,7 @@ export function CheckoutPage() {
                     </div>
                   </div>
 
-                  {regCheck && !regCheck.emailRegistered && !regCheck.phoneRegistered && (
-                    <p className="text-xs text-gray-600">
-                      Create an account or log in right here while keeping all {cart.length}{' '}
-                      {cart.length === 1 ? 'item' : 'items'} in your bag and your entered address, or
-                      proceed directly without an account.
-                    </p>
-                  )}
-
-                  {regCheck && (regCheck.emailRegistered || regCheck.phoneRegistered) && (
-                    <p className="text-xs text-gray-600">
-                      {regCheck.emailRegistered ? 'This email is registered. ' : ''}
-                      {regCheck.phoneRegistered ? 'This phone number is registered. ' : ''}
-                      Log in below to keep your cart and checkout details linked, or order as guest.
-                    </p>
-                  )}
+                  <p className="text-xs text-gray-600">Sign in, create an account, or continue as a guest. Your bag and shipping details stay here.</p>
 
                   {inlineAuthTab !== 'guest' && (
                     <div className="bg-white border border-gray-200 rounded-lg p-3.5 space-y-3">

@@ -51,6 +51,7 @@ import {
   roundMoney,
   type ProductWithRelations,
 } from './mappers.ts';
+import { hasAdminPermission } from './auth.ts';
 import { getStorageKeyFromUrl } from './media-storage.ts';
 
 export class AppError extends Error {
@@ -1016,21 +1017,30 @@ export class StoreRepository {
       photoURL: input.photoURL ? String(input.photoURL).trim().slice(0, 512) : existing?.photoURL ?? null,
     };
 
-    const user = existing
-      ? await this.prisma.user.update({
-          where: { id: existing.id },
-          data: profileFields,
-          include: { adminPermissions: true },
-        })
-      : await this.prisma.user.create({
-          data: {
-            ...profileFields,
-            fullName: fullName || email.split('@')[0].slice(0, 120),
-            role: 'CUSTOMER',
-            accountStatus: 'ACTIVE',
-          },
-          include: { adminPermissions: true },
-        });
+    if (existing) {
+      const linked = await this.prisma.user.updateMany({
+        where: {
+          id: existing.id,
+          accountStatus: 'ACTIVE',
+          OR: [{ firebaseUid }, { firebaseUid: null, role: 'CUSTOMER' }],
+        },
+        data: profileFields,
+      });
+      if (!linked.count) throw new AppError(409, 'This verified email is already linked or requires administrator recovery.');
+      const user = await this.getUserByFirebaseUid(firebaseUid);
+      if (!user) throw new AppError(403, 'This account is suspended or disabled.');
+      return user;
+    }
+
+    const user = await this.prisma.user.create({
+      data: {
+        ...profileFields,
+        fullName: fullName || email.split('@')[0].slice(0, 120),
+        role: 'CUSTOMER',
+        accountStatus: 'ACTIVE',
+      },
+      include: { adminPermissions: true },
+    });
     return mapUserToProfile(user);
   }
 
@@ -1052,36 +1062,6 @@ export class StoreRepository {
     });
     if (!user || user.accountStatus !== 'ACTIVE') return null;
     return mapUserToProfile(user);
-  }
-
-  async checkRegistration(input: { email?: string; phone?: string }): Promise<{
-    emailRegistered: boolean;
-    phoneRegistered: boolean;
-  }> {
-    const normalizedEmail = String(input.email || '').trim().toLowerCase();
-    const normalizedPhone = normalizePhoneNumber(String(input.phone || ''));
-
-    let emailRegistered = false;
-    if (normalizedEmail) {
-      const match = await this.prisma.user.findUnique({
-        where: { email: normalizedEmail },
-        select: { id: true },
-      });
-      emailRegistered = Boolean(match);
-    }
-
-    let phoneRegistered = false;
-    if (normalizedPhone.length >= 6) {
-      const usersWithPhone = await this.prisma.user.findMany({
-        where: { phone: { not: null } },
-        select: { phone: true },
-      });
-      phoneRegistered = usersWithPhone.some(
-        (u) => u.phone && phoneNumbersMatch(u.phone, normalizedPhone),
-      );
-    }
-
-    return { emailRegistered, phoneRegistered };
   }
 
   async getStorefrontData(): Promise<{
@@ -1174,6 +1154,14 @@ export class StoreRepository {
         ? normalizedPayload.bkashTransactionId?.trim()
         : undefined;
 
+    const replayResult = (order: Parameters<typeof mapOrderToDto>[0]) => {
+      if (order.userId !== (authUser?.uid ?? null) ||
+          order.customerEmail.toLowerCase() !== cleanEmail || order.customerPhone !== normalizedPhone) {
+        throw new AppError(409, 'This checkout key has already been used.');
+      }
+      return { order: mapOrderToDto(order), idempotentReplay: true };
+    };
+
     try {
       return await this.prisma.$transaction(async (tx) => {
       if (idempotencyKey) {
@@ -1182,7 +1170,7 @@ export class StoreRepository {
           include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
         });
         if (existing) {
-          return { order: mapOrderToDto(existing), idempotentReplay: true };
+          return replayResult(existing);
         }
       }
 
@@ -1600,13 +1588,16 @@ export class StoreRepository {
           where: { idempotencyKey },
           include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
         });
-        if (replay) return { order: mapOrderToDto(replay), idempotentReplay: true };
+        if (replay) return replayResult(replay);
       }
       throw error;
     }
   }
 
   async trackOrdersByPhone(input: { phone?: string; otp?: string }): Promise<Order[]> {
+    if (process.env.NODE_ENV === 'production') {
+      throw new AppError(503, 'Guest tracking is unavailable. Sign in with the verified email used at checkout.');
+    }
     const cleanPhone = normalizePhoneNumber(String(input.phone || ''));
     if (!isValidBangladeshPhoneNumber(input.phone)) {
       throw new AppError(400, 'Enter a valid Bangladesh mobile number used when ordering.');
@@ -1632,13 +1623,12 @@ export class StoreRepository {
   async lookupOrderForViewer(input: {
     orderNumber: string;
     authUser?: UserProfile | null;
-    phone?: string;
-    otp?: string;
   }): Promise<Order> {
     const cleanOrderNumber = input.orderNumber.trim().toUpperCase();
     if (!cleanOrderNumber) {
       throw new AppError(400, 'Order number is required.');
     }
+    if (!input.authUser) throw new AppError(401, 'Sign in to view this order.');
     const found = await this.prisma.order.findFirst({
       where: { orderNumber: cleanOrderNumber },
       include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
@@ -1648,37 +1638,16 @@ export class StoreRepository {
     }
     const dto = mapOrderToDto(found);
 
-    if (input.authUser) {
-      const isAdmin = input.authUser.role === 'ADMIN';
-      const isOwner =
-        dto.userId === input.authUser.uid ||
-        dto.customerEmail.toLowerCase() === input.authUser.email.toLowerCase();
-      if (isAdmin || isOwner) {
-        return dto;
-      }
-      throw new AppError(403, 'You do not have permission to view this order.');
-    }
-
-    if (
-      input.phone &&
-      input.otp &&
-      isValidBangladeshPhoneNumber(input.phone) &&
-      verifyOrderTrackingOtp(input.otp, process.env.ORDER_TRACKING_OTP?.trim() || undefined) &&
-      phoneNumbersMatch(dto.shippingAddress.phone, input.phone)
-    ) {
-      return dto;
-    }
-
-    throw new AppError(
-      401,
-      'Sign in or verify your phone number and OTP to view this order.',
-    );
+    const isOwner = found.userId === input.authUser.uid ||
+      (found.userId === null && dto.customerEmail.toLowerCase() === input.authUser.email.toLowerCase());
+    if (isOwner || hasAdminPermission(input.authUser, 'manage_orders')) return dto;
+    throw new AppError(403, 'You do not have permission to view this order.');
   }
 
   async getAccountOrders(user: UserProfile): Promise<Order[]> {
     const orders = await this.prisma.order.findMany({
       where: {
-        OR: [{ userId: user.uid }, { customerEmail: user.email.toLowerCase() }],
+        OR: [{ userId: user.uid }, { userId: null, customerEmail: user.email.toLowerCase() }],
       },
       include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
       orderBy: { createdAt: 'desc' },
@@ -1830,7 +1799,7 @@ export class StoreRepository {
     const userOrders = await this.prisma.order.findMany({
       where: {
         orderStatus: { not: 'CANCELLED' },
-        OR: [{ userId: user.uid }, { customerEmail: user.email.toLowerCase() }],
+        OR: [{ userId: user.uid }, { userId: null, customerEmail: user.email.toLowerCase() }],
       },
       include: { items: true },
     });
@@ -1877,7 +1846,7 @@ export class StoreRepository {
     return mapReviewToDto(created);
   }
 
-  async getAdminOverview(): Promise<{
+  async getAdminOverview(actor: UserProfile): Promise<{
     products: Product[];
     categories: Category[];
     orders: Order[];
@@ -1886,30 +1855,32 @@ export class StoreRepository {
     reviews: Review[];
     settings: StoreSettings;
   }> {
+    const canSeeOrders = hasAdminPermission(actor, 'manage_orders');
+    const canSeeCustomers = hasAdminPermission(actor, 'manage_customers');
     const [products, categories, orders, users, coupons, reviews, settings] = await Promise.all([
       this.prisma.product.findMany({ orderBy: { createdAt: 'desc' }, include: PRODUCT_RELATIONS }),
       this.prisma.category.findMany({ orderBy: { sortOrder: 'asc' } }),
-      this.prisma.order.findMany({
+      canSeeOrders || canSeeCustomers ? this.prisma.order.findMany({
         include: {
-          items: true,
-          payments: { orderBy: { createdAt: 'desc' } },
-          statusHistory: { orderBy: { createdAt: 'asc' } },
+          items: canSeeOrders,
+          payments: canSeeOrders ? { orderBy: { createdAt: 'desc' } } : false,
+          statusHistory: canSeeOrders ? { orderBy: { createdAt: 'asc' } } : false,
         },
         orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.user.findMany({
+      }) : [],
+      canSeeCustomers ? this.prisma.user.findMany({
         where: { role: 'CUSTOMER' },
         orderBy: { createdAt: 'desc' },
-      }),
-      this.prisma.coupon.findMany({ orderBy: { createdAt: 'desc' } }),
-      this.prisma.review.findMany({
+      }) : [],
+      hasAdminPermission(actor, 'manage_coupons') ? this.prisma.coupon.findMany({ orderBy: { createdAt: 'desc' } }) : [],
+      hasAdminPermission(actor, 'manage_reviews') ? this.prisma.review.findMany({
         orderBy: { createdAt: 'desc' },
         include: { media: { orderBy: { sortOrder: 'asc' } } },
-      }),
+      }) : [],
       this.loadSettingsFromDb(),
     ]);
 
-    const mappedOrders = orders.map(mapOrderToDto);
+    const mappedOrders = orders.map((order) => mapOrderToDto({ ...order, items: order.items ?? [] }));
     const customerMap = new Map<string, CustomerSummary>();
 
     for (const u of users) {
@@ -1953,8 +1924,8 @@ export class StoreRepository {
     return {
       products: mappedProducts,
       categories: categories.map(mapCategoryToDto),
-      orders: mappedOrders,
-      customers: Array.from(customerMap.values()),
+      orders: canSeeOrders ? mappedOrders : [],
+      customers: canSeeCustomers ? Array.from(customerMap.values()) : [],
       coupons: coupons.map(mapCouponToDto),
       reviews: reviews.map(mapReviewToDto),
       settings,
@@ -2595,6 +2566,7 @@ export class StoreRepository {
       trackingCarrier?: string;
       trackingNumber?: string;
       refundAmount?: number;
+      expectedRefundedAmount?: number;
       paymentStatus?: PaymentStatus;
       paymentNotes?: string;
     },
@@ -2618,6 +2590,10 @@ export class StoreRepository {
         )
       ) {
         nextFulfillment = input.fulfillmentStatus;
+      }
+
+      if (nextFulfillment !== previousFulfillment && ['CANCELLED', 'DELIVERED'].includes(previousFulfillment)) {
+        throw new AppError(409, 'Cancelled and delivered orders cannot change fulfillment status. Use a return for delivered items.');
       }
 
       // Restore inventory if cancelling an active order
@@ -2692,32 +2668,39 @@ export class StoreRepository {
         nextPaymentStatus = 'PAID';
       }
 
-      const validPaymentStatuses: PaymentStatus[] = [
-        'PENDING',
-        'PENDING_VERIFICATION',
-        'UNPAID',
-        'PAID',
-        'REJECTED',
-        'PARTIAL_REFUND',
-        'REFUNDED',
-      ];
-      if (input.paymentStatus && validPaymentStatuses.includes(input.paymentStatus)) {
+      const latestPayment = order.payments[0];
+      const settledPayment = latestPayment && ['PAID', 'PARTIAL_REFUND', 'REFUNDED'].includes(latestPayment.status);
+      if (input.paymentStatus && input.paymentStatus !== order.paymentStatus) {
+        if (order.paymentMethod !== 'ONLINE' || !latestPayment || latestPayment.status !== 'PENDING_VERIFICATION' ||
+            !['PAID', 'REJECTED'].includes(input.paymentStatus)) {
+          throw new AppError(409, 'Only a pending bKash payment can be marked paid or rejected.');
+        }
         nextPaymentStatus = input.paymentStatus;
       }
 
-      if (typeof input.refundAmount === 'number' && !Number.isNaN(input.refundAmount) && input.refundAmount > 0) {
-        const remainingRefundable = Math.max(0, roundMoney(orderTotal - nextRefunded));
-        if (input.refundAmount > remainingRefundable + 0.001) {
+      if (input.refundAmount !== undefined) {
+        if (input.expectedRefundedAmount !== nextRefunded) {
+          throw new AppError(409, 'Refund balance changed. Reload the order before recording a refund.');
+        }
+        if (!settledPayment || input.paymentStatus) {
+          throw new AppError(409, 'Record a refund only against a previously collected payment.');
+        }
+        if (!Number.isFinite(input.refundAmount) || input.refundAmount <= 0 ||
+            roundMoney(input.refundAmount) !== input.refundAmount) {
+          throw new AppError(400, 'Enter a positive refund amount with up to two decimal places.');
+        }
+        const collectedAmount = Math.min(orderTotal, decimalToNumber(latestPayment.amount));
+        const remainingRefundable = Math.max(0, roundMoney(collectedAmount - nextRefunded));
+        if (input.refundAmount > remainingRefundable) {
           throw new AppError(
             400,
             `Refund cannot exceed remaining paid balance (${remainingRefundable.toFixed(2)}).`,
           );
         }
         nextRefunded = roundMoney(nextRefunded + input.refundAmount);
-        nextPaymentStatus = nextRefunded >= orderTotal - 0.01 ? 'REFUNDED' : 'PARTIAL_REFUND';
+        nextPaymentStatus = nextRefunded >= collectedAmount ? 'REFUNDED' : 'PARTIAL_REFUND';
       }
 
-      const latestPayment = order.payments[0];
       const markVerified =
         nextPaymentStatus !== order.paymentStatus &&
         (nextPaymentStatus === 'PAID' || nextPaymentStatus === 'REJECTED');

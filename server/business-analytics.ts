@@ -80,9 +80,9 @@ export function uniqueCustomerKey(input: { userId?: string | null; email?: strin
 }
 
 export const BUSINESS_METRIC_DEFINITIONS = {
-  grossRevenue: 'Recognized, non-cancelled order subtotal before order discounts, refunds, delivery, and tax. Online orders count only when payment is PAID; COD orders count only when DELIVERED.',
+  grossRevenue: 'Recognized, non-cancelled order subtotal before order discounts, refunds, delivery, and tax. Online orders count after payment is collected, including refunded orders; COD orders count only when DELIVERED.',
   netRevenue: 'Recognized order total less its recorded refundedAmount. It includes delivery and tax as recorded on the order.',
-  confirmedPayments: 'Amounts on Payment rows with status PAID for recognized orders; refunds are shown separately and are not subtracted here.',
+  confirmedPayments: 'Amount on the latest collected Payment row for each recognized order, including payments later refunded. Refunds are shown separately.',
   deliveredCodSales: 'Order total for COD orders with fulfillment status DELIVERED, less recorded refunds.',
   refunds: 'The order.refundedAmount aggregate. RefundRecord rows are an audit trail and are not added again.',
   grossProfit: 'Recognized order-item revenue after proportional order discount and refund allocation, less unitCostSnapshot × quantity. Available only when all recognized item costs have snapshots.',
@@ -126,7 +126,7 @@ export class BusinessAnalyticsService {
     const payments = await this.prisma.$queryRawUnsafe<NumericRow[]>(
       `SELECT COALESCE(SUM(p.amount), 0) AS confirmedPayments
        FROM payments p JOIN orders o ON o.id = p.orderId
-       WHERE p.status = 'PAID' AND o.createdAt >= ? AND o.createdAt < ? AND ${recognizedSql}
+       WHERE p.status IN ('PAID', 'PARTIAL_REFUND', 'REFUNDED') AND o.createdAt >= ? AND o.createdAt < ? AND ${recognizedSql}
          AND NOT EXISTS (SELECT 1 FROM payments newer WHERE newer.orderId=p.orderId
            AND (newer.createdAt>p.createdAt OR (newer.createdAt=p.createdAt AND newer.id>p.id)))`,
       start, endExclusive,
@@ -284,7 +284,7 @@ export class BusinessAnalyticsService {
     };
   }
 
-  async getCustomers(range: AnalyticsDateRange, page: number, pageSize: number, sort: 'spent' | 'orders' | 'lastPurchase') {
+  async getCustomers(range: AnalyticsDateRange, page: number, pageSize: number, sort: 'spent' | 'orders' | 'lastPurchase', includeDetails = true) {
     const customerCte = `WITH recognized_orders AS (
         SELECT o.id, o.userId, COALESCE(o.userId, u.id) AS resolvedUserId, LOWER(o.customerEmail) AS email,
           o.customerName, o.createdAt, GREATEST(o.total-o.refundedAmount,0) AS netValue
@@ -315,15 +315,15 @@ export class BusinessAnalyticsService {
           AVG(CASE WHEN periodOrders > 0 THEN lifetimeValue END) AS averageLifetimeValue
          FROM customer_totals WHERE periodOrders > 0`, range.previousStart, range.previousEndExclusive, range.previousStart, range.previousStart, range.previousEndExclusive,
       ),
-      this.prisma.$queryRawUnsafe<NumericRow[]>(`${customerCte} SELECT COUNT(*) AS total FROM customer_totals WHERE periodOrders > 0`, range.start, range.endExclusive, range.start),
-      this.prisma.$queryRawUnsafe<NumericRow[]>(
+      includeDetails ? this.prisma.$queryRawUnsafe<NumericRow[]>(`${customerCte} SELECT COUNT(*) AS total FROM customer_totals WHERE periodOrders > 0`, range.start, range.endExclusive, range.start) : [],
+      includeDetails ? this.prisma.$queryRawUnsafe<NumericRow[]>(
         `${customerCte} SELECT customerKey,userId,customerName,email,orderCount,lifetimeValue,firstPurchaseAt,lastPurchaseAt,
           CASE WHEN previousOrders > 0 THEN 'RETURNING' WHEN firstPurchaseAt >= ? AND firstPurchaseAt < ? THEN 'NEW' ELSE 'EXISTING' END AS segment
          FROM customer_totals WHERE periodOrders > 0
          ORDER BY ${sort === 'spent' ? 'lifetimeValue DESC' : sort === 'orders' ? 'orderCount DESC' : 'lastPurchaseAt DESC'},customerKey
          LIMIT ? OFFSET ?`, range.start, range.endExclusive, range.start,
         range.start, range.endExclusive, pageSize, (page - 1) * pageSize,
-      ),
+      ) : [],
       this.prisma.$queryRawUnsafe<NumericRow[]>(
         `${customerCte} SELECT DATE_FORMAT(DATE_ADD(t.firstPurchaseAt, INTERVAL 6 HOUR),'%Y-%m-%d') AS day,COUNT(*) AS customers
          FROM customer_totals t WHERE t.firstPurchaseAt >= ? AND t.firstPurchaseAt < ? GROUP BY day ORDER BY day`,

@@ -3,6 +3,7 @@ import { Check, EyeOff, ImagePlus, Plus, Trash2, X } from 'lucide-react';
 import { formatCurrency, getReviewMediaItems, slugify } from '../../lib/catalog-utils.ts';
 import { readReviewMediaFiles, uploadProductImageFiles } from '../../lib/image-upload.ts';
 import { AdminSectionCms } from './AdminSectionCms.tsx';
+import { useStore } from '../../context/StoreContext.tsx';
 import type {
   Category,
   Coupon,
@@ -236,6 +237,8 @@ export function AdminOrders({
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const { user } = useStore();
+  const canVerifyPayments = user?.permissions?.includes('verify_payments') ?? false;
 
   const [carrier, setCarrier] = useState(selectedOrder?.trackingCarrier || '');
   const [trackingNum, setTrackingNum] = useState(selectedOrder?.trackingNumber || '');
@@ -273,9 +276,10 @@ export function AdminOrders({
       fulfillmentStatus: fulfillment,
       trackingCarrier: carrier,
       trackingNumber: trackingNum,
-      refundAmount: refundAmount ? Number(refundAmount) : undefined,
+      refundAmount: canVerifyPayments && refundAmount ? Number(refundAmount) : undefined,
+      expectedRefundedAmount: canVerifyPayments && refundAmount ? selectedOrder.refundedAmount : undefined,
     };
-    if (paymentStatus !== selectedOrder.paymentStatus) {
+    if (canVerifyPayments && paymentStatus !== selectedOrder.paymentStatus) {
       payload.paymentStatus = paymentStatus;
     }
 
@@ -462,8 +466,7 @@ export function AdminOrders({
                       </div>
                     )}
                   </div>
-                  {(selectedOrder.paymentStatus === 'PENDING_VERIFICATION' ||
-                    selectedOrder.paymentStatus === 'PENDING') && (
+                  {canVerifyPayments && selectedOrder.paymentMethod === 'ONLINE' && selectedOrder.paymentStatus === 'PENDING_VERIFICATION' && (
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         type="button"
@@ -532,6 +535,7 @@ export function AdminOrders({
                   </label>
                   <select
                     aria-label="Fulfillment Status"
+                    disabled={['CANCELLED', 'DELIVERED'].includes(selectedOrder.fulfillmentStatus)}
                     value={fulfillment}
                     onChange={(e) => setFulfillment(e.target.value as FulfillmentStatus)}
                     className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
@@ -549,17 +553,18 @@ export function AdminOrders({
                   </label>
                   <select
                     aria-label="Payment Status"
+                    disabled={!canVerifyPayments || selectedOrder.paymentMethod !== 'ONLINE' || selectedOrder.paymentStatus !== 'PENDING_VERIFICATION'}
                     value={paymentStatus}
                     onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
                     className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
                   >
                     <option value="PENDING_VERIFICATION">PENDING_VERIFICATION</option>
-                    <option value="UNPAID">UNPAID</option>
-                    <option value="PENDING">PENDING</option>
+                    {selectedOrder.paymentStatus === 'UNPAID' && <option value="UNPAID">UNPAID</option>}
+                    {selectedOrder.paymentStatus === 'PENDING' && <option value="PENDING">PENDING</option>}
                     <option value="PAID">PAID</option>
                     <option value="REJECTED">REJECTED</option>
-                    <option value="PARTIAL_REFUND">PARTIAL_REFUND</option>
-                    <option value="REFUNDED">REFUNDED</option>
+                    {selectedOrder.paymentStatus === 'PARTIAL_REFUND' && <option value="PARTIAL_REFUND">PARTIAL_REFUND</option>}
+                    {selectedOrder.paymentStatus === 'REFUNDED' && <option value="REFUNDED">REFUNDED</option>}
                   </select>
                 </div>
               </div>
@@ -589,7 +594,7 @@ export function AdminOrders({
               </div>
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">
-                  Issue Partial / Full Refund (৳)
+                  Record a settled refund (৳)
                 </label>
                 <input
                   type="number"
@@ -598,6 +603,7 @@ export function AdminOrders({
                   max={Math.max(0, selectedOrder.total - selectedOrder.refundedAmount)}
                   value={refundAmount}
                   onChange={(e) => setRefundAmount(e.target.value)}
+                  disabled={!canVerifyPayments || !['PAID', 'PARTIAL_REFUND'].includes(selectedOrder.paymentStatus)}
                   placeholder="Optional refund amount"
                   className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
                 />

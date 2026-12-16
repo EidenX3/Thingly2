@@ -248,7 +248,7 @@ export function AdminCartAnalytics({ reportDates, previous }: { reportDates?: Re
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-b border-gray-200">
-        {tabs.map((tab) => <button key={tab.id} type="button" onClick={() => chooseView(tab.id)} className={`border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${view === tab.id ? 'border-[#4F46E5] text-[#4F46E5]' : 'border-transparent text-gray-500 hover:text-gray-900'}`}>{tab.label}</button>)}
+        {tabs.filter((tab) => canExportContacts || ['overview', 'products'].includes(tab.id)).map((tab) => <button key={tab.id} type="button" onClick={() => chooseView(tab.id)} className={`border-b-2 px-3 py-2 text-sm font-semibold transition-colors ${view === tab.id ? 'border-[#4F46E5] text-[#4F46E5]' : 'border-transparent text-gray-500 hover:text-gray-900'}`}>{tab.label}</button>)}
         <span className="ml-auto hidden items-center gap-1.5 pb-2 text-[11px] text-gray-500 sm:inline-flex"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />Refreshes every 30 seconds</span>
       </div>
 

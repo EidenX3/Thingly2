@@ -12,7 +12,7 @@ const TIMELINE_STEPS: FulfillmentStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED',
 
 export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProps) {
   const { lastOrder, authToken, navigate } = useStore();
-  const [lookedUpOrder, setLookedUpOrder] = useState<Order | null>(null);
+  const [lookedUpOrder, setLookedUpOrder] = useState<{ token: string; order: Order } | null>(null);
 
   const matchedLastOrder =
     lastOrder && lastOrder.orderNumber.toUpperCase() === orderNumber.toUpperCase()
@@ -29,7 +29,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data?.order) {
-          setLookedUpOrder(data.order as Order);
+          setLookedUpOrder({ token: authToken, order: data.order as Order });
         }
       })
       .catch(() => {});
@@ -38,7 +38,9 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
     };
   }, [authToken, orderNumber]);
 
-  const order = lookedUpOrder ?? matchedLastOrder;
+  const order = lookedUpOrder && lookedUpOrder.token === authToken &&
+    lookedUpOrder.order.orderNumber.toUpperCase() === orderNumber.toUpperCase()
+    ? lookedUpOrder.order : matchedLastOrder;
 
   if (!order) {
     return (
@@ -48,7 +50,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           Order {orderNumber}
         </h1>
         <p className="text-sm text-gray-600 mt-2 mb-6">
-          Track this order with your phone number and OTP, or sign in to view your full order history.
+          Sign in with the verified email used at checkout to view your order history.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3">
           <button
@@ -56,7 +58,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
             onClick={() => navigate('/track-order')}
             className="px-5 py-2.5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold"
           >
-            Track with Phone & OTP
+            Track Order
           </button>
           <button
             type="button"
@@ -87,7 +89,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
               Thank you, {order.customerName}
             </h1>
             <p className="text-sm text-gray-600 mt-1">
-              Details sent to {order.customerEmail}. Payment status:{' '}
+              Checkout email: {order.customerEmail}. Payment status:{' '}
               <span className="font-semibold text-gray-900">{order.paymentStatus}</span> (
               {paymentMethodLabel}).
             </p>

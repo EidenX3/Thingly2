@@ -10,6 +10,15 @@ export function TrackOrderPage() {
   const { navigate, user, authToken, authReady, setAuthModalOpen } = useStore();
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
+  const [guestTrackingEnabled, setGuestTrackingEnabled] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/orders/tracking-options', { signal: controller.signal })
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((options) => setGuestTrackingEnabled(options?.guestTrackingEnabled === true))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
@@ -79,7 +88,9 @@ export function TrackOrderPage() {
         <p className="text-sm text-gray-600 mt-1">
           {user
             ? 'Your orders are shown below from your account. No phone number or OTP is needed.'
-            : 'Sign in to view your account orders, or track a guest order with its phone number and OTP.'}
+            : guestTrackingEnabled
+              ? 'Sign in to view your account orders, or track a guest order with its phone number and OTP.'
+              : 'Sign in with the verified email used at checkout to view your orders.'}
         </p>
       </div>
 
@@ -102,7 +113,7 @@ export function TrackOrderPage() {
             </div>
             <button type="button" onClick={() => setAuthModalOpen(true)} className="rounded-lg bg-[#4F46E5] px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Log in</button>
           </div>
-          <form
+          {guestTrackingEnabled && <form
             onSubmit={handleTrackSubmit}
             className="bg-white border border-gray-200 rounded-2xl p-6 space-y-4 shadow-xs"
           >
@@ -171,7 +182,7 @@ export function TrackOrderPage() {
             Back to Shop
           </button>
             </div>
-          </form>
+          </form>}
         </>
       )}
 

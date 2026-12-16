@@ -440,6 +440,7 @@ model OrderItem {
 
   @@index([orderId])
   @@index([productId])
+  @@index([productId, orderId])
   @@index([variantId])
   @@map("order_items")
 }

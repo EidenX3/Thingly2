@@ -181,6 +181,12 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.equal(first.idempotentReplay, false);
       assert.equal(second.idempotentReplay, true);
       assert.equal(second.order.id, first.order.id);
+      await assert.rejects(repo.createOrderCheckout({
+        payload: { ...payload, customerEmail: `${prefix}-different@example.invalid` },
+      }), (error: unknown) => error instanceof AppError && error.statusCode === 409);
+      await assert.rejects(repo.createOrderCheckout({
+        payload: { ...payload, shippingAddress: { ...payload.shippingAddress, phone: '01812345678' } },
+      }), (error: unknown) => error instanceof AppError && error.statusCode === 409);
       assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: ordinaryProductId } })).stock, 11);
       const saved = await prisma.order.findUniqueOrThrow({ where: { id: first.order.id }, include: { items: true } });
       assert.equal(Number(saved.items[0]?.unitCostSnapshot), 1000);
@@ -217,6 +223,9 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         },
       });
       adminId = admin.id;
+      await assert.rejects(repo.updateAdminOrder(onlineOrderId, adminId, { refundAmount: 1000, expectedRefundedAmount: 0 }),
+        (error: unknown) => error instanceof AppError && error.statusCode === 409);
+      assert.equal(await prisma.refundRecord.count({ where: { orderId: onlineOrderId } }), 0);
       await repo.verifyOrRejectPayment({ orderId: onlineOrderId, adminUserId: admin.id, decision: 'PAID', notes: 'Test verified.' });
       const payment = await prisma.payment.findFirstOrThrow({ where: { orderId: onlineOrderId } });
       assert.equal(payment.status, 'PAID');
@@ -224,7 +233,18 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.ok(payment.verifiedAt);
       assert.equal(await prisma.orderStatusHistory.count({ where: { orderId: onlineOrderId } }), 2);
       assert.equal(await prisma.auditLog.count({ where: { actorUserId: admin.id, action: 'PAYMENT_VERIFIED', entityId: onlineOrderId } }), 1);
-      await repo.updateAdminOrder(onlineOrderId, admin.id, { refundAmount: 1000, paymentNotes: 'Integration refund record.' });
+      const analytics = new BusinessAnalyticsService(prisma);
+      const range = makeAnalyticsDateRange({});
+      const beforeRefund = (await analytics.getSales(range)).current;
+      await repo.updateAdminOrder(onlineOrderId, admin.id, { refundAmount: 1000, expectedRefundedAmount: 0, paymentNotes: 'Integration refund record.' });
+      const afterRefund = (await analytics.getSales(range)).current;
+      assert.equal(afterRefund.confirmedPayments, beforeRefund.confirmedPayments);
+      assert.equal(afterRefund.netRevenue, beforeRefund.netRevenue - 1000);
+      assert.equal(afterRefund.refunds, beforeRefund.refunds + 1000);
+      await assert.rejects(repo.updateAdminOrder(onlineOrderId, admin.id, { refundAmount: 1000, expectedRefundedAmount: 0 }),
+        (error: unknown) => error instanceof AppError && error.statusCode === 409);
+      await assert.rejects(repo.updateAdminOrder(onlineOrderId, adminId, { paymentStatus: 'REJECTED' }),
+        (error: unknown) => error instanceof AppError && error.statusCode === 409);
       const refundRows = await prisma.refundRecord.findMany({ where: { orderId: onlineOrderId } });
       assert.equal(refundRows.length, 1);
       assert.equal(Number(refundRows[0]?.amount), 1000);
@@ -238,6 +258,19 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       const updated = await prisma.order.findUniqueOrThrow({ where: { id: created.order.id } });
       assert.equal(updated.orderStatus, 'DELIVERED');
       assert.equal(updated.paymentStatus, 'PAID');
+    });
+
+    await t.test('cancellation restores stock once and prevents reopening a cancelled order', async () => {
+      const stock = () => prisma.product.findUniqueOrThrow({ where: { id: ordinaryProductId }, select: { stock: true } });
+      const before = (await stock()).stock;
+      const created = await repo.createOrderCheckout({ payload: checkout(ordinaryProductId, `${prefix}-cancel@example.invalid`) });
+      assert.equal((await stock()).stock, before - 1);
+      await repo.updateAdminOrder(created.order.id, adminId, { fulfillmentStatus: 'CANCELLED' });
+      await repo.updateAdminOrder(created.order.id, adminId, { fulfillmentStatus: 'CANCELLED' });
+      assert.equal((await stock()).stock, before);
+      assert.equal(await prisma.inventoryMovement.count({ where: { referenceId: created.order.id, type: 'ORDER_CANCELLED' } }), 1);
+      await assert.rejects(repo.updateAdminOrder(created.order.id, adminId, { fulfillmentStatus: 'DELIVERED' }),
+        (error: unknown) => error instanceof AppError && error.statusCode === 409);
     });
 
     let customerProfile: UserProfile;
@@ -276,7 +309,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       await assert.rejects(
         repo.lookupOrderForViewer({
           orderNumber: customerOrderNumber,
-          authUser: { uid: 'unrelated-user', email: `${prefix}-unrelated@example.invalid`, displayName: 'Other', role: 'CUSTOMER', createdAt: '', updatedAt: '' },
+          authUser: { ...customerProfile!, uid: 'unrelated-user' },
         }),
         (error: unknown) => error instanceof AppError && error.statusCode === 403,
       );
@@ -382,8 +415,11 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         const admin = await prisma.user.findUniqueOrThrow({ where: { id: adminId } });
         await prisma.adminPermission.create({ data: { userId: admin.id, permission: 'view_analytics' } });
         const otherAdmin = await prisma.user.create({ data:{firebaseUid:prefix+'-other-admin',email:prefix+'-other-admin@example.invalid',fullName:'Other Admin',role:'ADMIN',adminPermissions:{create:{permission:'view_analytics'}}} });
+        const customerAccount = await prisma.user.findUniqueOrThrow({ where: { id: customerProfile!.uid } });
         httpTest.mock.method(getAuth(firebase), 'verifyIdToken', async (token:string) => {
-          const actor = token === 'other-admin' ? otherAdmin : admin;
+          if (token === 'invalid') throw new Error('Invalid test token');
+          if (token === 'reused-email') return { uid: prefix + '-different-firebase-uid', email: admin.email, email_verified: true } as DecodedIdToken;
+          const actor = token === 'other-admin' ? otherAdmin : token === 'customer' ? customerAccount : admin;
           return { uid:actor.firebaseUid,email:actor.email,email_verified:true } as DecodedIdToken;
         });
         const http = createApp().listen(0, '127.0.0.1');
@@ -394,10 +430,29 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           const origin = `http://127.0.0.1:${address.port}`;
           const headers = { Authorization: 'Bearer fixture-admin' };
           const jsonHeaders = { ...headers, 'Content-Type': 'application/json' };
+          const customerHeaders = { Authorization: 'Bearer customer' };
+          const addresses = origin + '/api/account/addresses';
+          assert.equal((await fetch(addresses, { headers: customerHeaders })).status, 200);
+          assert.equal((await fetch(addresses, { headers: { Authorization: 'Bearer invalid' } })).status, 401);
+          assert.equal((await fetch(addresses, { method: 'POST', headers: { ...customerHeaders, 'Content-Type': 'application/json' }, body: '{}' })).status, 400);
+          assert.equal((await fetch(origin + '/api/admin/analytics/sales', { headers: customerHeaders })).status, 403);
+          assert.equal((await fetch(origin + '/api/admin/analyst/status', { headers: customerHeaders })).status, 403);
+          assert.equal((await fetch(origin + '/api/admin/business-exports', { headers: customerHeaders })).status, 403);
+          assert.equal((await fetch(origin + '/api/orders/lookup?orderNumber=' + customerOrderNumber, { headers })).status, 403);
+          assert.equal((await fetch(origin + '/api/admin/overview', { headers: { Authorization: 'Bearer reused-email' } })).status, 409);
+          assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: admin.id } })).firebaseUid, admin.firebaseUid);
+          const overview = await (await fetch(origin + '/api/admin/overview', { headers })).json();
+          assert.deepEqual(overview.orders, []);
+          assert.deepEqual(overview.customers, []);
+          for (const route of ['/analytics/sales/orders', '/analytics/cart?view=carts', '/cart-analytics/customer-history?key=' + encodeURIComponent('u:' + customerProfile!.uid)]) {
+            assert.equal((await fetch(origin + '/api/admin' + route, { headers })).status, 403, route);
+          }
+          const customerMetrics = await (await fetch(origin + '/api/admin/analytics/customers', { headers })).json();
+          assert.ok(customerMetrics.summary.activeCustomers > 0);
+          assert.deepEqual(customerMetrics.customers, []);
           const cases = [
-            ['/analytics/sales', 'daily'], ['/analytics/sales/orders', 'orders'], ['/analytics/customers', 'acquisition'],
+            ['/analytics/sales', 'daily'],
             ['/analytics/products', 'products'], ['/analytics/product-categories', 'categories'], ['/analytics/cart', 'summary'],
-            ['/cart-analytics/customer-history?key=' + encodeURIComponent('u:' + customerProfile!.uid), 'carts'],
             ['/analytics/profit', 'monthly'], ['/expenses', 'expenses'], ['/expenses/categories', 'categories'],
             ...['funnel','marketing','inventory','delivery','discovery','returns','location'].map((module) => ['/bi/' + module, 'rows']),
             ['/bi/ga4/status', 'enabled'], ['/bi/ga4/report', 'report'],
@@ -445,6 +500,10 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           assert.ok(location.rows[0].revenue > 0);
           for (const path of ['marketing?view=coupons','inventory?view=low','inventory?view=out','inventory?view=restocks','inventory?view=adjustments','delivery?view=districts','discovery?view=options','returns?view=reasons','returns?view=products','location?view=products']) await readReport(path);
           await prisma.adminPermission.create({ data: { userId: admin.id, permission: 'manage_orders' } });
+          assert.equal((await fetch(origin + '/api/admin/orders/' + onlineOrderId, {
+            method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ refundAmount: 1, expectedRefundedAmount: 1000 }),
+          })).status, 403);
+          assert.equal((await fetch(origin + '/api/admin/analytics/sales/orders', { headers })).status, 200);
           const courierResult = await fetch(origin + '/api/admin/bi/courier/report', {
             method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ orderNumber: created.order.orderNumber, outcome: 'DELIVERED', deliveryCost: 70 }),
           });
@@ -481,6 +540,8 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           await prisma.adminPermission.createMany({data:[
             'manage_products','manage_categories','manage_orders','verify_payments','manage_customers','manage_coupons','manage_reviews',
           ].map((permission) => ({userId:admin.id,permission})),skipDuplicates:true});
+          assert.equal((await fetch(origin + '/api/admin/analytics/customers', { headers })).status, 200);
+          assert.equal((await fetch(origin + '/api/admin/cart-analytics/customer-history?key=' + encodeURIComponent('u:' + customerProfile!.uid), { headers })).status, 200);
           const queued = await queueExport({datasets:Object.keys(recordDatasets)});
           const queuedJob = await queued.json();
           assert.equal(queued.status,202,JSON.stringify(queuedJob));

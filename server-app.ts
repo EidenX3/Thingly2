@@ -146,7 +146,7 @@ async function resolveAuthUserFromRequest(req: AuthedRequest): Promise<UserProfi
   }
   const repo = getRepo();
   const linkedUser = await repo.getUserByFirebaseUid(claims.uid);
-  if (linkedUser) return linkedUser;
+  if (linkedUser && linkedUser.email.toLowerCase() === claims.email.trim().toLowerCase()) return linkedUser;
   return repo.syncFirebaseUser({
     firebaseUid: claims.uid,
     email: claims.email,
@@ -155,16 +155,13 @@ async function resolveAuthUserFromRequest(req: AuthedRequest): Promise<UserProfi
   });
 }
 
-async function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction) {
-  try {
-    req.authUser = await resolveAuthUserFromRequest(req);
-  } catch {
-    req.authUser = undefined;
-  }
+function optionalAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (req.headers.authorization) return requireAuth(req, res, next);
   next();
 }
 
 async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  res.setHeader('Cache-Control', 'private, no-store');
   try {
     const user = await resolveAuthUserFromRequest(req);
     if (!user) {
@@ -190,16 +187,23 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   }
 }
 
-function requireAdmin(permission: string) {
+function requireAdmin(permission: string, ...additional: string[]) {
   return async (req: AuthedRequest, res: Response, next: NextFunction) => {
   await requireAuth(req, res, () => {
-    if (!hasAdminPermission(req.authUser, permission)) {
+    if (![permission, ...additional].every((key) => hasAdminPermission(req.authUser, key))) {
       res.status(403).json({ error: 'Administrator permission required.' });
       return;
     }
     next();
   });
   };
+}
+
+function requireCartDetailAccess(req: AuthedRequest) {
+  if (['carts', 'customers', 'abandoned'].includes(String(req.query.view)) &&
+      (!hasAdminPermission(req.authUser, 'manage_orders') || !hasAdminPermission(req.authUser, 'manage_customers'))) {
+    throw new AppError(403, 'Order and customer permissions are required to view cart details.');
+  }
 }
 
 export function createApp() {
@@ -320,6 +324,7 @@ export function createApp() {
 
   app.get(
     '/api/auth/session',
+    authLimiter,
     optionalAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
       if (!req.authUser) {
@@ -327,19 +332,6 @@ export function createApp() {
         return;
       }
       res.json({ user: req.authUser });
-    }),
-  );
-
-  app.post(
-    '/api/auth/check-registration',
-    authLimiter,
-    validateBody(bodySchemas.registrationCheck),
-    asyncHandler(async (req: AuthedRequest, res) => {
-      const result = await getRepo().checkRegistration({
-        email: req.body?.email,
-        phone: req.body?.phone,
-      });
-      res.json(result);
     }),
   );
 
@@ -383,6 +375,7 @@ export function createApp() {
         authUser: req.authUser,
         cartSessionHash,
       });
+      res.setHeader('Cache-Control', 'private, no-store');
       res.status(result.idempotentReplay ? 200 : 201).json(result);
     }),
   );
@@ -432,7 +425,11 @@ export function createApp() {
     }),
   );
 
-  // Guest / Customer Order Tracking (Phone + OTP 111)
+  app.get('/api/orders/tracking-options', (_req, res) => {
+    res.json({ guestTrackingEnabled: !IS_PRODUCTION });
+  });
+
+  // Guest order tracking is available in development only.
   app.post(
     '/api/orders/track',
     trackLimiter,
@@ -449,14 +446,12 @@ export function createApp() {
   app.get(
     '/api/orders/lookup',
     trackLimiter,
-    optionalAuth,
+    requireAuth,
     validateQuery(querySchemas.orderLookup),
     asyncHandler(async (req: AuthedRequest, res) => {
       const order = await getRepo().lookupOrderForViewer({
         orderNumber: String(req.query.orderNumber || ''),
         authUser: req.authUser,
-        phone: typeof req.query.phone === 'string' ? req.query.phone : undefined,
-        otp: typeof req.query.otp === 'string' ? req.query.otp : undefined,
       });
       res.json({ order });
     }),
@@ -475,7 +470,6 @@ export function createApp() {
   app.get(
     '/api/account/addresses',
     requireAuth,
-    validateBody(bodySchemas.address),
     asyncHandler(async (req: AuthedRequest, res) => {
       const addresses = await getRepo().getAccountAddresses(req.authUser!.uid);
       res.json({ addresses });
@@ -485,6 +479,7 @@ export function createApp() {
   app.post(
     '/api/account/addresses',
     requireAuth,
+    validateBody(bodySchemas.address),
     asyncHandler(async (req: AuthedRequest, res) => {
       const addresses = await getRepo().createAccountAddress(req.authUser!.uid, req.body || {});
       res.status(201).json({ addresses });
@@ -548,8 +543,8 @@ export function createApp() {
   app.get(
     '/api/admin/overview',
     requireAdmin('view_analytics'),
-    asyncHandler(async (_req, res) => {
-      const overview = await getRepo().getAdminOverview();
+    asyncHandler(async (req, res) => {
+      const overview = await getRepo().getAdminOverview(req.authUser!);
       res.json(overview);
     }),
   );
@@ -562,7 +557,7 @@ export function createApp() {
     res.json(await getBusinessAnalytics().getSales(parseAnalyticsRange(req.query)));
   }));
 
-  app.get('/api/admin/analytics/sales/orders', requireAdmin('view_analytics'), validateQuery(querySchemas.salesOrders), asyncHandler(async (req, res) => {
+  app.get('/api/admin/analytics/sales/orders', requireAdmin('view_analytics', 'manage_orders'), validateQuery(querySchemas.salesOrders), asyncHandler(async (req, res) => {
     res.json(await getBusinessAnalytics().getSalesOrders({
       range: parseAnalyticsRange(req.query), page: Number(req.query.page), pageSize: Number(req.query.pageSize),
       status: req.query.status as 'PENDING' | 'PROCESSING' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED' | undefined,
@@ -575,7 +570,7 @@ export function createApp() {
 
   app.get('/api/admin/analytics/customers', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
     const sort = req.query.sort === 'orders' || req.query.sort === 'lastPurchase' ? req.query.sort : 'spent';
-    res.json(await getBusinessAnalytics().getCustomers(parseAnalyticsRange(req.query), Number(req.query.page), Number(req.query.pageSize), sort));
+    res.json(await getBusinessAnalytics().getCustomers(parseAnalyticsRange(req.query), Number(req.query.page), Number(req.query.pageSize), sort, hasAdminPermission(req.authUser, 'manage_customers')));
   }));
 
   app.get('/api/admin/analytics/products', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
@@ -598,6 +593,7 @@ export function createApp() {
   }));
 
   app.get('/api/admin/analytics/cart', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsCart), asyncHandler(async (req, res) => {
+    requireCartDetailAccess(req);
     const range = parseAnalyticsRange(req.query);
     res.json(await getRepo().getCartAnalytics({
       view: req.query.view as 'overview' | 'carts' | 'products' | 'customers' | 'abandoned',
@@ -664,7 +660,7 @@ export function createApp() {
 
   app.get(
     '/api/admin/cart-analytics/customer-history',
-    requireAdmin('view_analytics'),
+    requireAdmin('view_analytics', 'manage_orders', 'manage_customers'),
     validateQuery(querySchemas.cartCustomerHistory),
     asyncHandler(async (req, res) => {
       const data = await getRepo().getCustomerCartHistory(String(req.query.key));
@@ -674,7 +670,7 @@ export function createApp() {
 
   app.get(
     '/api/admin/cart-analytics/carts/:cartId',
-    requireAdmin('view_analytics'),
+    requireAdmin('view_analytics', 'manage_orders', 'manage_customers'),
     validateParams(paramSchemas.cartId),
     asyncHandler(async (req, res) => {
       res.json({ cart: await getRepo().getCartAnalyticsCartDetail(req.params.cartId) });
@@ -686,6 +682,7 @@ export function createApp() {
     requireAdmin('view_analytics'),
     validateQuery(querySchemas.cartAnalytics),
     asyncHandler(async (req, res) => {
+      requireCartDetailAccess(req);
       const from = req.query.from ? new Date(String(req.query.from)) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const to = req.query.to ? new Date(String(req.query.to)) : new Date();
       const data = await getRepo().getCartAnalytics({
@@ -855,12 +852,16 @@ export function createApp() {
     validateParams(paramSchemas.id),
     validateBody(bodySchemas.orderUpdate),
     asyncHandler(async (req: AuthedRequest, res) => {
+      const changesPayment = ['paymentStatus', 'paymentNotes', 'refundAmount'].some((key) => req.body[key] !== undefined);
+      if (changesPayment && !hasAdminPermission(req.authUser, 'verify_payments')) {
+        throw new AppError(403, 'Payment verification permission required.');
+      }
       const order = await getRepo().updateAdminOrder(req.params.id, req.authUser!.uid, {
         fulfillmentStatus: req.body?.fulfillmentStatus as FulfillmentStatus | undefined,
         trackingCarrier: req.body?.trackingCarrier,
         trackingNumber: req.body?.trackingNumber,
-        refundAmount:
-          req.body?.refundAmount !== undefined ? Number(req.body.refundAmount) : undefined,
+        refundAmount: req.body.refundAmount,
+        expectedRefundedAmount: req.body.expectedRefundedAmount,
         paymentStatus: req.body?.paymentStatus as PaymentStatus | undefined,
         paymentNotes: req.body?.paymentNotes,
       });
@@ -1286,7 +1287,7 @@ export function startServer() {
   const app = createApp();
   attachFrontendRoutes(app);
   if (process.env.DATABASE_URL) startExportWorker(getPrisma);
-  return app.listen(port, '0.0.0.0', () => {
+  return app.listen(port, process.env.APP_BIND_HOST?.trim() || '0.0.0.0', () => {
     console.log(`Server listening on port ${port} (${IS_PRODUCTION ? 'production' : 'development'})`);
   });
 }
