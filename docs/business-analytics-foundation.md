@@ -12,7 +12,7 @@ Recognized financial orders are non-cancelled **online orders** whose `paymentSt
 |---|---|---|
 | Gross revenue | Sum of recognized order `subtotal`, before discount, refunds, delivery, and tax | `orders.subtotal` |
 | Net revenue | Sum of `max(total - refundedAmount, 0)` for recognized orders; includes delivery and tax as recorded | `orders.total`, `orders.refundedAmount` |
-| Confirmed payments | Sum of `payments.amount` with `status = PAID` on recognized orders; refunds are separate | `payments` |
+| Confirmed payments | Sum of the latest collected payment per recognized order, including payments with status `PARTIAL_REFUND` or `REFUNDED`; refunds are separate | `payments` |
 | Delivered COD sales | `max(total - refundedAmount, 0)` for delivered, non-cancelled COD orders | `orders.paymentMethod`, `orderStatus`, `total`, `refundedAmount` |
 | Refunds | Sum of `orders.refundedAmount` for recognized orders. `refund_records` is its audit detail and is not summed again | `orders.refundedAmount`; `refund_records` |
 | Gross profit | Recognized item revenue after proportional allocation of order discount/refund, less snapshot cost × quantity; reported only when every recognized item has a cost snapshot | `order_items.lineTotal`, `orders.discount`, `orders.refundedAmount`, `order_items.unitCostSnapshot` |

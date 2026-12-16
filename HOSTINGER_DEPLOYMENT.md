@@ -4,7 +4,7 @@ This guide is for the Express + React application in this repository. It uses Ho
 
 ## Current deployment status (December 15, 2026)
 
-- `thingly.store` is deployed directly to Hostinger as an Express app on Node.js 22. No GitHub auto-deployment is configured; changes made in this local repository do not publish until a new archive build is uploaded.
+- `thingly.store` is deployed directly to Hostinger as an Express app on Node.js 22. GitHub auto-deployment follows `EidenX3/Thingly2` on `main`. Pushing the feature branch does not publish to production.
 - Hostinger MySQL database `u456879176_uRulL` and user `u456879176_eTKh8` were created for the site. The generated password and connection URL remain in Hostinger's private environment variables.
 - All three committed Prisma migrations completed, and the initial seed created 5 categories, 10 products, 3 coupons, 6 reviews, and store settings.
 - `https://thingly.store/` returns HTTP 200. `/api/health` reports `database.ok: true`, `storageProvider: "hostinger-filesystem"`, and `mediaStorageConfigured: true`.
@@ -76,18 +76,18 @@ Copy every variable name from [`.env.example`](.env.example) into the Hostinger 
 | `FIREBASE_CLIENT_EMAIL` | Firebase Admin service account email |
 | `FIREBASE_PRIVATE_KEY` | Private key, with newline characters preserved or represented as `\\n` per `.env.example` |
 | `MEDIA_STORAGE_DIR` | Absolute writable persistent folder outside the deploy directory; see section 3 |
-| `ORDER_TRACKING_OTP` | Set a long random value before production; see the OTP limitation below |
+| `ORDER_TRACKING_OTP` | Development-only shared demo code. Leave unset in production. |
 | `ADMIN_NAME` | Optional display name used only by the admin CLI |
 
 Vite variables are embedded in the browser bundle at build time. If you change any `VITE_*` value, redeploy/rebuild the app. Server-only variable changes need an app restart; Hostinger documents this distinction in its [Node.js app deployment guide](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/).
 
 ## 5. Deploy the app
 
-1. The production Web App is `thingly.store`. Deploy from this local repository using an archive upload/build in Hostinger; do not select GitHub auto-deployment unless you intentionally want Git pushes to publish.
+1. The production Web App is `thingly.store`. Confirm the intended GitHub commit before merging to the production branch. See the [Phase 6 release checklist](docs/phase-6-production-readiness.md) for staging, approval and rollback.
 2. Use Node.js 22, Express, npm, the repository root, and the entry file `dist-server/server.mjs`. The normal release build command is:
 
    ```text
-   npm run build
+   npm run build:hostinger-migrate
    ```
 
 3. Set the start command/entry point to:
@@ -100,7 +100,7 @@ Vite variables are embedded in the browser bundle at build time. If you change a
 4. The app environment and domain are already configured. Preserve the database variables when changing any setting; restart the app after server-only environment changes. Rebuild after changing `VITE_*` settings.
 5. Confirm `https://thingly.store/api/health`. The response reports database latency/readiness, Firebase Admin configuration, and whether Hostinger media storage is configured. A healthy HTTP process without `database.ok: true` is not ready for orders.
 
-The one-time `npm run build:hostinger-init` build has already been completed for production. It built the app, applied all committed Prisma migrations, and seeded the initial catalog. For all later releases, use `npm run build` so seeding does not overwrite catalog edits.
+The one-time `npm run build:hostinger-init` build has already been completed for production. It built the app, applied all committed Prisma migrations, and seeded the initial catalog. Later GitHub releases use `npm run build:hostinger-migrate` to build and apply pending migrations without re-seeding existing data.
 
 Hostinger's current Node app workflow supports Git import, build settings, runtime logs, and environment variables; follow its [deployment walkthrough](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/) if hPanel labels differ.
 
@@ -160,7 +160,7 @@ There is no public admin bootstrap button and no hardcoded admin email. To grant
 
 ## Production limitations to address before taking orders
 
-1. The prompt's fallback tracking code `111` is for local/demo use. The current repository does **not** send SMS, so production must set a random `ORDER_TRACKING_OTP` and should add a real per-request SMS/OTP provider before relying on phone-plus-OTP tracking as a security boundary. A single shared OTP, even if randomized, is not customer-specific proof of phone ownership.
+1. Production order tracking uses verified Firebase sign-in. Guest orders appear under the verified email supplied at checkout. Phone-only guest tracking requires a provider that verifies possession through individual, expiring codes.
 2. bKash is implemented as manual Send Money instructions and admin verification, not a payment gateway integration. Reconcile each transaction in the bKash account before marking it paid.
 3. Do not accept real orders until you have tested one end-to-end order on a staging database, verified payment handling, cancellation/restocking, tracking, email verification/password reset, and a successful database restore.
 
