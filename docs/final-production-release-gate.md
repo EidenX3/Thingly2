@@ -6,6 +6,22 @@
 - Production SHA `5be007ffd04b954e061c1d200add951316331709`, verified on GitHub `main` and the completed Hostinger deployment.
 - This record is on a documentation branch. It does not change the candidate, the production branch, the live database or the production environment.
 
+## Staging follow-up — 16 December 2026
+
+This follow-up supersedes the Firebase and signed-in staging blocker rows below. Staging runs the pinned candidate on its separate Hostinger app and database. The live app remains on the prior production SHA.
+
+| Check | Status | Evidence |
+|---|---|---|
+| Staging Firebase, signup and email flows | PASSED with one pending check | Confirmed that staging and production use different Firebase projects. Separate QA signup and verification email request succeeded. The site owner confirmed resetting the staging password and reaching My Orders. The separate QA verification link and a live end-to-end signup-to-verification check remain pending. |
+| Signed-in customer workflow | PASSED | Staging Firebase login and MySQL session succeeded. Profile change persisted and was restored. A synthetic address was added, read and removed. Signed-in COD placement appeared in My Orders and idempotent replay deducted stock only once. |
+| Administrator access and permissions | PASSED for tested roles | Before promotion the customer was denied Admin, BI, exports and Analyst APIs. After the explicitly authorized staging-only promotion, the full administrator accessed those APIs. A separately permission-limited admin is still outstanding for live staging. |
+| Admin product and inventory, orders and CRM | PASSED | Product title and variant stock updates succeeded, and both original values were restored. Synthetic order TH-105942 was marked delivered and its COD status became paid. The customer dashboard and analytics endpoint loaded. |
+| Admin browser navigation and BI | PASSED | Signed-in Chrome loaded Admin, Products, Orders, Customers, Sales, Export Centre and Analyst. Sales, CRM, product, profit, cart, inventory, delivery, returns, marketing, location, funnel and discovery API requests passed. |
+| Export Centre | PASSED for local file output | Staging worker generated a multi-module JSON export. Signed-in download succeeded and anonymous download was denied. |
+| Disabled AI | PASSED | The staging Analyst refused generation while disabled. A temporary chat created for the check was removed. |
+| Real Groq, GA4 and Sheets | NOT CONFIGURED | No separate staging credentials or property activation confirmed. No provider call or paid usage was started. |
+| Fresh Hostinger backup and media restore | BLOCKED | The empty isolated restore database is ready. A fresh production backup and approved private import/restore method are still needed. |
+
 ## Gate results
 
 | Task | Status | Evidence or missing prerequisite |
