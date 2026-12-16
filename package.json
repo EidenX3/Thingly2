@@ -77,6 +77,9 @@
     "@firebase/database-compat": "2.1.7",
     "@firebase/util": "1.15.3",
     "deepmerge-ts": "^8.0.2",
-    "effect": "3.22.1"
+    "effect": "3.22.1",
+    "readdir-glob": {
+      "minimatch": "^11.0.8"
+    }
   }
 }
