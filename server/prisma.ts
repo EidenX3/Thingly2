@@ -28,6 +28,8 @@ function getHostingerDatabaseUrl(): string {
   if (databaseUrl.hostname === 'localhost') {
     databaseUrl.hostname = '127.0.0.1';
   }
+  // Shared hosting has fewer available connections than the host CPU count suggests.
+  if (!databaseUrl.searchParams.has('connection_limit')) databaseUrl.searchParams.set('connection_limit', '4');
   return databaseUrl.toString();
 }
 

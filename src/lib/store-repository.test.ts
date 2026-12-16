@@ -695,6 +695,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
             assert.equal(answer.answer,'Compare the 2 periods before adjusting your campaign.');
             const revenue=answer.evidence[0].rows.find((row:{metric:string})=>row.metric==='Net revenue');
             assert.equal(revenue.selectedPeriod,sales.current.netRevenue);
+            assert.ok(received[1].some(row=>row.role==='tool'&&row.content.includes('Net revenue')));
             assert.ok(!JSON.stringify(received).includes('test@example.invalid'));
             assert.equal((await ask('Compare that with the previous period.')).status,200);
             assert.ok(received[2].some((row)=>row.role==='assistant'&&row.content.includes('Prior verified context')));

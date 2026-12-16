@@ -132,8 +132,12 @@ export async function runAnalystTool(db:PrismaClient,actor:AnalystActor,name:str
   }
   if(name==='get_business_overview') {
     const input=overview.parse(value);
-    const evidence=await Promise.all((['sales','profit','customers','delivery'] as const).map((module)=>readModule(db,{...input,module},false)));
-    return {evidence:evidence.flat()};
+    // Each module already fans out to several queries. Avoid four concurrent bursts.
+    const evidence:AnalystEvidence[]=[];
+    for(const module of ['sales','profit','customers','delivery'] as const) {
+      evidence.push(...await readModule(db,{...input,module},false));
+    }
+    return {evidence};
   }
   if(name==='prepare_report') {
     const input=draft.parse(value);
