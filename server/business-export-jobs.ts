@@ -1,3 +1,4 @@
+import { dailyNamespace, finishDaily, queueDaily } from './daily-sheets.ts';
 import { randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { Prisma, type BusinessExportJob, type PrismaClient } from '@prisma/client';
@@ -31,6 +32,7 @@ export function canExport(actor: ExportActor, selection: ExportSelection): boole
 
 export function viewExport(job: BusinessExportJob) {
   return {
+    daily:(job.selection as {daily?:boolean}).daily===true,
     id:job.id, status:job.status, progress:job.progress, error:job.error, fileName:job.fileName, externalUrl:job.externalUrl,
     sizeBytes:job.sizeBytes, createdAt:job.createdAt, expiresAt:job.expiresAt,
     mode: (job.selection as unknown as ExportSelection).mode, format: (job.selection as unknown as ExportSelection).format,
@@ -58,6 +60,7 @@ export async function createExportJob(db: PrismaClient, ownerId: string, selecti
     if (selection.sheets?.previousJobId) {
       const target=await tx.businessExportJob.findFirst({where:{id:selection.sheets.previousJobId,ownerId,status:'READY',expiresAt:{gt:new Date()}}});
       if (!target?.externalUrl) throw new AnalyticsServiceError('Select one of your available Google Sheets exports.',404);
+      if(viewExport(target).daily) throw new AnalyticsServiceError('Daily reports are managed by the scheduler.',409);
       const running=await tx.businessExportJob.count({where:{ownerId,status:{in:['QUEUED','RUNNING']},selection:{path:'$.sheets.previousJobId',equals:target.id}}});
       if (running) throw new AnalyticsServiceError('Another job is already updating this workbook export.',409);
       if (selection.sheets.destination === 'append') {
@@ -215,6 +218,7 @@ export async function runNextExport(db: PrismaClient) {
   });
   if (!job) return false;
   const selection = job.selection as unknown as ExportSelection;
+  const daily=(selection as ExportSelection & {daily?:boolean}).daily;
   const where = {id:job.id,lease,status:'RUNNING'};
   async function touch(progress?: number) {
     const updated = await db.businessExportJob.updateMany({where,data:{heartbeatAt:new Date(),progress}});
@@ -278,9 +282,14 @@ export async function runNextExport(db: PrismaClient) {
       const target=destination && destination!=='configured' ? {auth:await sheetsOAuthClient(db,job.ownerId),spreadsheet,priorJobId,
         previousSheets:prior?.sheetManifest as OwnedSheet[] | undefined,append:destination==='append'} : undefined;
       let sheetManifest: OwnedSheet[] = [];
-      const url = await writeSheets(job.id,tracked,async () => { await authorize(); await touch(); },target,(sheets) => { sheetManifest=sheets; });
+      const namespace=daily?await dailyNamespace(db,job.id):undefined;
+      const url = await writeSheets(job.id,tracked,async () => {
+        await authorize(); await touch();
+        if(daily) await dailyNamespace(db,job.id);
+      },target,(sheets) => { sheetManifest=sheets; },namespace);
       await db.$transaction(async (tx) => {
         const ready=await tx.businessExportJob.updateMany({where,data:{status:'READY',externalUrl:url,sheetManifest,progress:100,lease:null,expiresAt:new Date(Date.now()+lifetime())}});
+        if (ready.count && daily) await finishDaily(tx,job.id);
         if (ready.count && prior) await tx.businessExportJob.updateMany({where:{id:prior.id,ownerId:job.ownerId,status:'READY'},data:{status:'SUPERSEDED',externalUrl:null}});
       });
     } else {
@@ -311,10 +320,18 @@ export async function runNextExport(db: PrismaClient) {
 
 export function startExportWorker(getDatabase: () => PrismaClient) {
   let busy = false;
+  let nextDailyCheck=0;
   const tick = async () => {
     if (busy) return;
     busy = true;
-    try { await runNextExport(getDatabase()); }
+    try {
+      const db=getDatabase();
+      if(Date.now()>=nextDailyCheck) {
+        nextDailyCheck=Date.now()+60000;
+        await queueDaily(db).catch(()=>console.error('Daily Sheets scheduling failed'));
+      }
+      await runNextExport(db);
+    }
     catch (error) { console.error('Business export worker could not poll',error instanceof Error ? error.name : 'UnknownError'); }
     finally { busy = false; }
   };

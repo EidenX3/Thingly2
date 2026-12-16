@@ -11,11 +11,12 @@ const moduleKeys = Object.keys(reportModules) as ReportModule[];
 const control = 'rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm';
 const card = 'rounded-2xl border border-gray-200 bg-white p-5';
 const primary = 'rounded-lg bg-indigo-700 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-800 disabled:bg-gray-300';
+type Daily={enabled:boolean;success?:string;changed:boolean};
 type Options = { sheetsConfigured:boolean; oauthConfigured:boolean; oauthConnected:boolean; snapshots:RecordDataset[]; datasets:RecordDataset[]; contactAllowed:boolean };
 type Job = {
   id:string; status:'QUEUED'|'RUNNING'|'READY'|'FAILED'|'CANCELLED'|'SUPERSEDED'; progress:number; mode:ExportSelection['mode']; format:ExportFormat;
   from:string; to:string; expiresAt:string; fileName?:string; externalUrl?:string; error?:string; sizeBytes?:number;
-  scope?: ExportSelection['scope'];
+  daily?:boolean; scope?: ExportSelection['scope'];
 };
 const timestamp = new Intl.DateTimeFormat('en-BD',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Dhaka'});
 const toggle = <T,>(list: T[], item: T) => list.includes(item) ? list.filter((key) => key !== item) : [...list,item];
@@ -52,6 +53,7 @@ export function BusinessExportCentre({range}:{range:ReportRange}) {
   const [aggregates,setAggregates]=useState(false);
   const [contact,setContact]=useState(false);
   const [busy,setBusy]=useState(false);
+  const [daily,setDaily]=useState<Daily>();
   const [downloading,setDownloading]=useState<string>();
   const [message,setMessage]=useState('');
   const [error,setError]=useState('');
@@ -70,8 +72,8 @@ export function BusinessExportCentre({range}:{range:ReportRange}) {
 
   const refresh=useCallback(async(signal?:AbortSignal) => {
     if (!authToken) return;
-    const result=await api<{jobs:Job[]}>(authToken,'',{signal});
-    if (!signal?.aborted) setJobs(result.jobs);
+    const result=await api<{jobs:Job[];daily?:Daily}>(authToken,'',{signal});
+    if (!signal?.aborted) {setJobs(result.jobs);setDaily(result.daily);}
   },[authToken]);
   useEffect(() => {
     if (!authToken) return;
@@ -169,11 +171,30 @@ export function BusinessExportCentre({range}:{range:ReportRange}) {
     finally { setDownloading(undefined); }
   }
 
+  async function toggleDaily() {
+    if(!authToken||!daily)return;
+    setBusy(true);setError('');setMessage('');
+    try {
+      setDaily(await api<Daily>(authToken,'/daily',{method:'PUT',body:JSON.stringify({enabled:!daily.enabled})}));
+      await refresh();
+    } catch(err) {setError(err instanceof Error?err.message:'Schedule update failed.');}
+    finally {setBusy(false);}
+  }
+
   return <section className="space-y-4">
     <div className={card}>
       <div className="flex items-center gap-3"><FileText className="h-6 w-6 text-indigo-700" /><h2 className="text-xl font-bold">Business Reports &amp; Export Centre</h2></div>
       <p className="mt-2 text-sm text-gray-600">Reporting dates follow the selected Asia/Dhaka period. Catalog reference data reflects the time of export.</p>
     </div>
+    {daily&&(options?.sheetsConfigured||daily.enabled)&&<section className={card+' flex flex-wrap items-center justify-between gap-3'}>
+      <div className="max-w-2xl">
+        <h3 className="font-semibold">Daily Google Sheets refresh · {daily.enabled?'On':'Off'}</h3>
+        <p className="mt-1 text-sm text-gray-600">Runs at 6:00 AM Dhaka time for the last 30 complete days. Enabling runs it now. The full performance report replaces only the Daily tabs in your configured workbook. Keep personal notes on separate tabs.</p>
+        {daily.success&&<p className="mt-1 text-sm">Last successful report through {daily.success}</p>}
+        {daily.changed&&<p role="alert">Workbook changed. Pause and enable again to confirm the new destination.</p>}
+      </div>
+      <button className={daily.enabled?control:primary} disabled={busy} onClick={()=>void toggleDaily()}>{daily.enabled?'Pause daily refresh':'Enable daily refresh'}</button>
+    </section>}
     <div className="grid gap-3 sm:grid-cols-3">
       {[['Processing',jobs.filter((job) => job.status==='QUEUED'||job.status==='RUNNING').length],['Ready',jobs.filter((job) => job.status==='READY').length],['Saved configurations',templates.length]].map(([label,value]) =>
         <div className={card} key={label}><p className="text-sm text-gray-600">{label}</p><p className="mt-1 text-xl font-semibold">{value}</p></div>)}
@@ -230,7 +251,7 @@ export function BusinessExportCentre({range}:{range:ReportRange}) {
         </select></label>
         {target==='existing' && <label className="grid gap-1">Spreadsheet URL or ID<input className={control} required value={spreadsheet} onChange={(event) => setSpreadsheet(event.target.value)} /></label>}
         {(target==='refresh'||target==='append') && <label className="grid gap-1">Previous workbook export<select className={control} required value={prior} onChange={(event) => setPrior(event.target.value)}>
-          <option value="">Choose a report</option>{jobs.filter((job) => job.status==='READY'&&job.externalUrl).map((job) => <option key={job.id} value={job.id}>{job.mode} · {job.from} to {job.to}</option>)}
+          <option value="">Choose a report</option>{jobs.filter((job) => !job.daily&&job.status==='READY'&&job.externalUrl).map((job) => <option key={job.id} value={job.id}>{job.mode} · {job.from} to {job.to}</option>)}
         </select></label>}
       </div>}
       {mode !== 'records' && !snapshot && <>
@@ -321,7 +342,7 @@ export function BusinessExportCentre({range}:{range:ReportRange}) {
       {!jobs.length && !loading ? <p className="text-sm text-gray-600">No exports yet.</p> :
         <ul className="divide-y divide-gray-100">{jobs.map((job) => <li key={job.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div>
-            <p className="text-sm font-medium">{job.mode === 'performance' ? 'Business performance' : 'Business data'} · {formats[job.format]}</p>
+            <p className="text-sm font-medium">{job.daily?'Daily refresh':job.mode === 'performance' ? 'Business performance' : 'Business data'} · {formats[job.format]}</p>
             <p className="text-xs text-gray-600">{job.scope==='all' ? 'All time through '+job.to : job.scope==='snapshot' ? 'Current snapshot' : job.from+' to '+job.to} · {job.status.toLowerCase()} {job.status === 'RUNNING' && job.progress + '%'}</p>
             {job.status === 'READY' && !job.externalUrl && <p className="text-xs text-gray-600">Download until {timestamp.format(new Date(job.expiresAt))} (Dhaka)</p>}
             {job.error && <p className="mt-1 text-sm text-rose-800">{job.error}</p>}
@@ -330,7 +351,7 @@ export function BusinessExportCentre({range}:{range:ReportRange}) {
             <a className={control + ' inline-flex items-center gap-2'} href={job.externalUrl} target="_blank" rel="noreferrer"><ExternalLink size={15} />Open workbook</a> :
             <button className={control + ' inline-flex items-center gap-2'} disabled={Boolean(downloading)} onClick={() => void download(job)}><Download size={15} />{downloading === job.id ? 'Downloading…' : 'Download'}</button>)}
           {(job.status==='QUEUED'||(job.status==='RUNNING'&&job.format!=='sheets')) && <button className={control} disabled={busy} onClick={() => void manage('/'+job.id+'/cancel')}>Cancel</button>}
-          {(job.status==='FAILED'||job.status==='CANCELLED') && <button className={control} disabled={busy} onClick={() => void manage('/'+job.id+'/retry')}>Retry</button>}
+          {!job.daily&&(job.status==='FAILED'||job.status==='CANCELLED') && <button className={control} disabled={busy} onClick={() => void manage('/'+job.id+'/retry')}>Retry</button>}
         </li>)}</ul>}
     </div>
   </section>;

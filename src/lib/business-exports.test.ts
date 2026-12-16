@@ -7,7 +7,8 @@ import { exportCell } from '../../server/business-export-data.ts';
 import { csvCell,renderExport } from '../../server/business-export-formats.ts';
 import { canExport,exportPermissions } from '../../server/business-export-jobs.ts';
 import { reportTable } from '../../server/business-export-reports.ts';
-import { sheetsTitle,writeSheets } from '../../server/business-export-sheets.ts';
+import { dailyRange } from '../../server/daily-sheets.ts';
+import { dailyBatch,sheetsTitle,writeSheets } from '../../server/business-export-sheets.ts';
 import type { ExportSelection } from './business-export-options.ts';
 import { calendarComparison,exportPresetDates } from './business-export-dates.ts';
 import { makeAnalyticsDateRange } from '../../server/business-analytics.ts';
@@ -89,6 +90,28 @@ test('export dates support Dhaka weeks, leap-year comparison and multi-year rang
   assert.deepEqual(calendarComparison({from:'2024-03-01',to:'2024-03-10'},'month'),{from:'2024-02-01',to:'2024-02-29'});
   assert.deepEqual(calendarComparison({from:'2025-03-01',to:'2025-03-10'},'year'),{from:'2024-01-01',to:'2024-12-31'});
   assert.equal(makeAnalyticsDateRange({from:'2021-01-01',to:'2025-12-31',allowLongRange:true}).fromDate,'2021-01-01');
+});
+
+test('daily workbooks roll over at 06:00 Dhaka and use completed local days',()=>{
+  assert.equal(dailyRange(new Date('2026-12-16T23:59:59Z')).to,'2026-12-15');
+  assert.deepEqual(dailyRange(new Date('2026-12-17T00:00:00Z')),{from:'2026-11-17',to:'2026-12-16'});
+  assert.equal(dailyRange(new Date('2026-12-16T18:01:00Z'),true).to,'2026-12-16');
+});
+
+test('daily refresh reuses owned tabs, clears trailing rows and protects manual work',async()=>{
+  const tables=[reportTable('Sales','Totals',[{item:'=test',amount:12}])];
+  const check=async()=>{};
+  const first=await dailyBatch('tenant',tables,[],check);
+  assert.equal(first.sheets[0].title,'Daily · Sales');
+  const existing=[{...first.sheets[0],gridProperties:{rowCount:12,columnCount:3}},{sheetId:0,title:'Sheet1'}];
+  const next=await dailyBatch('tenant',tables,existing,check);
+  assert.deepEqual(next.sheets,first.sheets);
+  assert.ok(!next.requests.some(r=>'addSheet' in r||'deleteSheet' in r));
+  const update=(next.requests[1] as any).updateCells;
+  assert.equal(update.range.endRowIndex,12);
+  assert.equal(update.rows[1].values[0].userEnteredValue.stringValue,'=test');
+  await assert.rejects(dailyBatch('other',tables,existing,check),/already taken/);
+  await assert.rejects(dailyBatch('tenant',tables,existing,async()=>{throw new Error('stopped');}),/stopped/);
 });
 
 test('Google Sheets writes separate worksheets and uses literal values',async (context) => {

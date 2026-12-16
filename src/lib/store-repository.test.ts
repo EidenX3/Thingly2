@@ -532,6 +532,34 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           assert.equal((await fetch(expenseUrl, { method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: 50 }) })).status, 200);
           assert.equal((await fetch(expenseUrl, { method: 'DELETE', headers })).status, 204);
           const exportPath = origin+'/api/admin/business-exports';
+          const dailySchedule=await import('../../server/daily-sheets.ts');
+          const envNames=['BUSINESS_EXPORT_SHEET_ID','BUSINESS_EXPORT_SHEETS_EMAIL','BUSINESS_EXPORT_SHEETS_KEY'];
+          const originalSheets=envNames.map(name=>process.env[name]);
+          const setting={key:'business_daily_sheets'};
+          assert.equal(await prisma.storeSetting.findUnique({where:setting}),null);
+          const changeDaily=(enabled:boolean,token?:string)=>fetch(exportPath+'/daily',{method:'PUT',
+            headers:{...jsonHeaders,...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify({enabled})});
+          try {
+            envNames.forEach(name=>process.env[name]='testfixtureonly');
+            assert.equal((await changeDaily(true,'other-admin')).status,403);
+            assert.equal((await changeDaily(true)).status,200);
+            const first=await prisma.businessExportJob.findFirstOrThrow({where:{ownerId:admin.id,status:'QUEUED'}});
+            assert.equal((first.selection as {daily:boolean}).daily,true);
+            await prisma.businessExportJob.update({where:{id:first.id},data:{status:'FAILED'}});
+            assert.equal(await dailySchedule.queueDaily(prisma),undefined);
+            const tomorrow=new Date(Date.now()+2*86400000);
+            const claims=await Promise.all([dailySchedule.queueDaily(prisma,tomorrow),dailySchedule.queueDaily(prisma,tomorrow)]);
+            assert.equal(claims.filter(Boolean).length,1);
+            await prisma.businessExportJob.deleteMany({where:{ownerId:admin.id}});
+            await prisma.adminPermission.deleteMany({where:{userId:admin.id,permission:'manage_settings'}});
+            assert.equal(await dailySchedule.queueDaily(prisma,new Date(+tomorrow+86400000)),undefined);
+            await prisma.adminPermission.create({data:{userId:admin.id,permission:'manage_settings'}});
+            assert.equal((await changeDaily(false)).status,200);
+            assert.equal(await dailySchedule.queueDaily(prisma,new Date(+tomorrow+86400000)),undefined);
+          } finally {
+            await prisma.storeSetting.deleteMany({where:setting});
+            envNames.forEach((name,i)=>{if(originalSheets[i]===undefined)delete process.env[name];else process.env[name]=originalSheets[i];});
+          }
           assert.equal((await fetch(origin+'/api/admin/cart-analytics/export.csv?type=carts',{headers})).status,403);
           const queueExport = (fields:object) => fetch(exportPath,{method:'POST',headers:jsonHeaders,body:JSON.stringify({
             from:range.fromDate,to:range.toDate,mode:'records',format:'json',modules:[],datasets:['orders','payments'],includeBreakdowns:true,includeContact:false,...fields,

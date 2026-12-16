@@ -1,3 +1,4 @@
+import {dailyStatus,setDaily} from './daily-sheets.ts';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
@@ -137,7 +138,14 @@ export function registerExportCentre(app: Express, db: () => PrismaClient, admin
   }));
   app.get(base,admin,privateResponse,wrap(async (req,res) => {
     const user = actor(req);
-    res.json({jobs:await listExports(db(),user.uid,user)});
+    res.json({jobs:await listExports(db(),user.uid,user),
+      daily:user.permissions?.includes('manage_settings') ? await dailyStatus(db()) : undefined});
+  }));
+  const dailyBody=z.strictObject({enabled:z.boolean()});
+  app.put(base+'/daily',admin,privateResponse,validateBody(dailyBody),wrap(async(req,res)=>{
+    const user=actor(req);
+    if(!user.permissions?.includes('manage_settings')) throw new AnalyticsServiceError('Settings permission is required.',403);
+    res.json(await setDaily(db(),user.uid,dailyBody.parse(req.body).enabled));
   }));
   app.post(base,admin,privateResponse,validateBody(requestSchema),wrap(async (req,res) => {
     const user = actor(req);

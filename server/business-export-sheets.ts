@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { JWT } from 'google-auth-library';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Dataset } from './business-export-data.ts';
@@ -8,6 +9,50 @@ function settings() {
   const email = process.env.BUSINESS_EXPORT_SHEETS_EMAIL?.trim();
   const key = process.env.BUSINESS_EXPORT_SHEETS_KEY?.replace(/\\n/g,'\n').trim();
   return spreadsheet && /^[A-Za-z0-9_-]{10,120}$/.test(spreadsheet) && email && key ? { spreadsheet,email,key } : undefined;
+}
+
+export async function dailyBatch(namespace:string,datasets:Dataset[],
+  existing:(OwnedSheet & {gridProperties?:{rowCount:number;columnCount:number}})[],check:()=>Promise<void>) {
+  const requests:object[]=[];
+  const sheets:OwnedSheet[]=[];
+  let bytes=0;
+  for(const table of datasets) {
+    const base='Daily · '+sheetsTitle(table.title,'daily',0).slice(8);
+    let title=base;
+    for(let n=2;sheets.some(s=>s.title===title);n++) title=base+' '+n;
+    const sheetId=createHash('sha256').update(namespace+'|'+title).digest().readUInt32BE(0) & 0x7fffffff;
+    const old=existing.find(s=>s.sheetId===sheetId || s.title===title);
+    if(old&&(old.sheetId!==sheetId||old.title!==title)) {
+      throw new AnalyticsServiceError('A daily worksheet was renamed or its title is already taken. Check '+title+'.',409);
+    }
+    sheets.push({sheetId,title});
+    const rows:object[]=[];
+    const append=(values:object[])=>{
+      bytes+=Buffer.byteLength(JSON.stringify(values))+20;
+      if(bytes>8000000) throw new AnalyticsServiceError('Daily report exceeds the safe batch size. Previous data was preserved.',413);
+      rows.push({values});
+    };
+    append(table.columns.map(stringValue=>({userEnteredValue:{stringValue},userEnteredFormat:{
+      backgroundColor:{red:0.15,green:0.13,blue:0.27},textFormat:{foregroundColor:{red:1,green:1,blue:1},bold:true},
+    }})));
+    for await(const part of table.batches()) {
+      await check();
+      for(const row of part) append(table.columns.map(key=>{
+        const v=row[key];
+        if(v==null) return {};
+        return {userEnteredValue:typeof v==='number'?{numberValue:v}:typeof v==='boolean'?{boolValue:v}:{stringValue:String(v)}};
+      }));
+    }
+    const rowCount=Math.max(2,rows.length,old?.gridProperties?.rowCount??0);
+    const columnCount=Math.max(1,table.columns.length,old?.gridProperties?.columnCount??0);
+    const gridProperties={rowCount,columnCount,frozenRowCount:1};
+    if(!old) requests.push({addSheet:{properties:{sheetId,title,gridProperties}}});
+    else requests.push({updateSheetProperties:{properties:{sheetId,gridProperties},fields:'gridProperties(rowCount,columnCount,frozenRowCount)'}});
+    // A bounded range clears obsolete trailing cells without deleting the sheet or breaking links.
+    requests.push({updateCells:{range:{sheetId,startRowIndex:0,endRowIndex:rowCount,startColumnIndex:0,endColumnIndex:columnCount},
+      rows,fields:'userEnteredValue,userEnteredFormat'}});
+  }
+  return {requests,sheets};
 }
 
 export function sheetsAvailable() {
@@ -30,7 +75,7 @@ const decimalColumns = new Set(['subtotal','discount','deliveryCharge','taxAmoun
   'costPerItem','unitPrice','lineTotal','unitCostSnapshot','amount','deliveryCost','returnCost','discountValue','minimumOrderValue','maximumDiscount']);
 
 export async function writeSheets(jobId: string, datasets: Dataset[], check: () => Promise<void>, destination?: SheetsDestination,
-  onWritten?: (sheets: OwnedSheet[]) => void): Promise<string> {
+  onWritten?: (sheets: OwnedSheet[]) => void, dailyNamespace?:string): Promise<string> {
   const config = settings();
   if (!destination && !config) throw new AnalyticsServiceError('Configure the export spreadsheet and its Google service account first.',409);
   const auth = destination?.auth ?? new JWT({ email:config!.email,key:config!.key,scopes:['https://www.googleapis.com/auth/spreadsheets'] });
@@ -66,6 +111,16 @@ export async function writeSheets(jobId: string, datasets: Dataset[], check: () 
     throw new AnalyticsServiceError('Google Sheets write quota was exceeded.',429);
   }
   await check();
+  if(dailyNamespace) {
+    // One atomic batch keeps the last successful report visible even on a failed refresh.
+    const current=await google<{sheets:{properties:OwnedSheet & {gridProperties?:{rowCount:number;columnCount:number}}}[]}>(
+      api+'/'+spreadsheet+'?fields=sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))','GET');
+    const batch=await dailyBatch(dailyNamespace,datasets,current.sheets.map(s=>s.properties),check);
+    await check();
+    await send(batch.requests);
+    onWritten?.(batch.sheets);
+    return 'https://docs.google.com/spreadsheets/d/'+spreadsheet+'/edit#gid='+batch.sheets[0].sheetId;
+  }
   let prior: OwnedSheet[] = [];
   if (destination?.priorJobId) {
     if (!destination.previousSheets?.length) throw new AnalyticsServiceError('This workbook predates worksheet tracking. Add a fresh export to the workbook first.',409);
