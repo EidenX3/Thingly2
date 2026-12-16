@@ -359,6 +359,10 @@ export function AdminPage() {
                   toast={toast}
                 />
               )}
+              {activeSection === 'settings' && user?.permissions?.includes('manage_settings') && user.permissions.includes('view_analytics') && (
+                <button className="mb-4 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium"
+                  onClick={() => navigate('/admin/business-intelligence/analyst?config=1')}>AI Configuration</button>
+              )}
               {activeSection === 'settings' && settings && (
                 <AdminSettings
                   settings={settings}

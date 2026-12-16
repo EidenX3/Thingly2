@@ -35,11 +35,14 @@ async function api<T>(token:string,path:string,init?:RequestInit):Promise<T> {
 
 export function BusinessExportCentre({range}:{range:ReportRange}) {
   const {authToken} = useStore();
+  const [draft]=useState(()=>new URLSearchParams(window.location.search));
+  const draftBounds=draft.has('from')&&draft.has('to');
+  const draftComparison=draft.has('compareFrom')&&draft.has('compareTo');
   const [options,setOptions]=useState<Options>();
   const [jobs,setJobs]=useState<Job[]>([]);
   const [mode,setMode]=useState<ExportSelection['mode']>('performance');
   const [format,setFormat]=useState<ExportFormat>('pdf');
-  const [modules,setModules]=useState(moduleKeys);
+  const [modules,setModules]=useState(()=>draft.has('modules')?moduleKeys.filter((key)=>draft.get('modules')?.split(',').includes(key)):moduleKeys);
   const [datasets,setDatasets]=useState<RecordDataset[]>([]);
   const [recordFilter,setRecordFilter]=useState<Partial<Record<RecordDataset,string>>>({});
   const [recordTarget,setRecordTarget]=useState<RecordDataset>('orders');
@@ -53,10 +56,10 @@ export function BusinessExportCentre({range}:{range:ReportRange}) {
   const [message,setMessage]=useState('');
   const [error,setError]=useState('');
   const [loading,setLoading]=useState(true);
-  const [time,setTime]=useState<ExportPreset>('30d');
-  const [dates,setDates]=useState(range);
-  const [comparison,setComparison]=useState<'equivalent'|'month'|'year'|'custom'>('equivalent');
-  const [comparisonDates,setComparisonDates]=useState(calendarComparison(range,'month'));
+  const [time,setTime]=useState<ExportPreset>(draftBounds?'custom':'30d');
+  const [dates,setDates]=useState(draftBounds?{from:draft.get('from')!,to:draft.get('to')!}:range);
+  const [comparison,setComparison]=useState<'equivalent'|'month'|'year'|'custom'>(draftComparison?'custom':'equivalent');
+  const [comparisonDates,setComparisonDates]=useState(draftComparison?{from:draft.get('compareFrom')!,to:draft.get('compareTo')!}:calendarComparison(range,'month'));
   const [snapshot,setSnapshot]=useState(false);
   const [filters,setFilters]=useState<NonNullable<ExportSelection['filters']>>({});
   const [target,setTarget]=useState<NonNullable<ExportSelection['sheets']>['destination']>('configured');

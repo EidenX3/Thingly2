@@ -150,10 +150,40 @@ model User {
   refundRecords RefundRecord[]
   returnsReviewed OrderReturn[] @relation("ReturnReviewer")
   businessExports BusinessExportJob[]
+  analystConversations AnalystConversation[]
 
   @@index([phone])
   @@index([role])
   @@map("users")
+}
+
+model AnalystConversation {
+  id String @id @default(cuid()) @db.VarChar(191)
+  ownerId String @db.VarChar(191)
+  title String @db.VarChar(100)
+  turns Json
+  lease String? @db.VarChar(40)
+  busyUntil DateTime?
+  updatedAt DateTime @updatedAt
+  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  @@index([ownerId, updatedAt])
+  @@index([updatedAt])
+  @@map("analyst_conversations")
+}
+
+model AnalystUsage {
+  id String @id @default(cuid()) @db.VarChar(191)
+  model String @db.VarChar(120)
+  status String @db.VarChar(20)
+  inputTokens Int @default(0)
+  outputTokens Int @default(0)
+  estimatedUsd Decimal? @db.Decimal(12,6)
+  reservedUsd Decimal? @db.Decimal(12,6)
+  retryAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([createdAt])
+  @@index([status, retryAt])
+  @@map("analyst_usage")
 }
 
 model BusinessExportJob {

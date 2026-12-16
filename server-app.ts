@@ -21,6 +21,7 @@ import { AppError, StoreRepository } from './server/store-repository.ts';
 import { AnalyticsServiceError, BusinessAnalyticsService, makeAnalyticsDateRange } from './server/business-analytics.ts';
 import { registerAdvancedAnalytics } from './server/advanced-analytics-routes.ts';
 import { registerExportCentre } from './server/business-export-routes.ts';
+import { registerAnalyst } from './server/analyst-routes.ts';
 import { startExportWorker } from './server/business-export-jobs.ts';
 import { bodySchemas, paramSchemas, querySchemas, validateBody, validateParams, validateQuery } from './server/validation.ts';
 import type {
@@ -555,6 +556,7 @@ export function createApp() {
 
   registerAdvancedAnalytics(app, getPrisma, requireAdmin, rateLimit({ windowMs: 60000, limit: 30, standardHeaders: true, legacyHeaders: false }), asyncHandler);
   registerExportCentre(app, getPrisma, requireAdmin('view_analytics'), asyncHandler);
+  registerAnalyst(app,getPrisma,requireAdmin('view_analytics'),rateLimit({windowMs:60000,limit:12,standardHeaders:true,legacyHeaders:false}),asyncHandler);
 
   app.get('/api/admin/analytics/sales', requireAdmin('view_analytics'), validateQuery(querySchemas.analyticsRange), asyncHandler(async (req, res) => {
     res.json(await getBusinessAnalytics().getSales(parseAnalyticsRange(req.query)));
