@@ -1780,6 +1780,12 @@ export class StoreRepository {
     return list;
   }
 
+  async customerReviews(userId:string) {
+    const rows=await this.prisma.review.findMany({where:{userId,customerSubmission:true},
+      include:{media:{orderBy:{sortOrder:'asc'}}}});
+    return rows.map(mapReviewToDto);
+  }
+
   async createCustomerReview(
     user: UserProfile,
     input: {
@@ -1789,6 +1795,7 @@ export class StoreRepository {
       comment?: string;
       media?: unknown;
     },
+    editId?: string,
   ): Promise<Review> {
     const productId = String(input.productId || '').trim();
     const comment = String(input.comment || '').trim();
@@ -1816,31 +1823,27 @@ export class StoreRepository {
     const sanitizedMedia = this.sanitizeMediaList(input.media);
 
     const created = await this.prisma.$transaction(async (tx) => {
-      const product = await tx.product.findUnique({ where: { id: productId }, select: { id: true } });
-      if (!product) {
-        throw new AppError(404, 'Product not found.');
-      }
-      const reviewRow = await tx.review.create({
-        data: {
-          productId,
-          userId: user.uid,
-          authorName: (input.authorName || user.displayName || 'Verified Buyer').trim().slice(0, 120),
-          rating: ratingNum,
-          comment,
-          media: {
-            create: sanitizedMedia.map((item, sortOrder) => ({
-              type: item.type === 'video' ? 'VIDEO' : 'IMAGE',
-              url: item.url,
-              storageKey: getStorageKeyFromUrl(item.url) ?? null,
-              sortOrder,
-            })),
-          },
-          verifiedPurchase: true,
-          featuredOnHome: false,
-          status: 'PENDING',
-        },
-        include: { media: { orderBy: { sortOrder: 'asc' } } },
-      });
+
+      const locked=await tx.$queryRaw<{id:string}[]>`SELECT id FROM products WHERE id=${productId} FOR UPDATE`;
+      if(!locked.length) throw new AppError(404,'Product not found.');
+      const existing=await tx.review.findFirst({where:{productId,userId:user.uid,customerSubmission:true}});
+      if(editId && existing?.id!==editId) throw new AppError(404,'Review not found.');
+      if(!editId && existing) throw new AppError(409,'You already reviewed this product. Edit your existing review.');
+      if(Array.isArray(input.media)&&sanitizedMedia.length!==input.media.length) throw new AppError(400,'Invalid review attachment.');
+      const media=sanitizedMedia.map((item,sortOrder)=>({
+        type:item.type==='video'?'VIDEO' as const:'IMAGE' as const,url:item.url,
+        storageKey:getStorageKeyFromUrl(item.url)??null,sortOrder,
+      }));
+      const fields={
+        authorName:(input.authorName||existing?.authorName||user.displayName||'Verified Buyer').trim().slice(0,120),
+        rating:ratingNum,comment,featuredOnHome:false,status:'PENDING' as const,
+      };
+      const include={media:{orderBy:{sortOrder:'asc' as const}}};
+      const reviewRow=existing
+        ? await tx.review.update({where:{id:existing.id},data:{...fields,
+            ...(input.media===undefined?{}:{media:{deleteMany:{},create:media}})},include})
+        : await tx.review.create({data:{...fields,productId,userId:user.uid,customerSubmission:true,
+            verifiedPurchase:true,media:{create:media}},include});
       await this.recomputeProductRatingTx(tx, productId);
       return reviewRow;
     });

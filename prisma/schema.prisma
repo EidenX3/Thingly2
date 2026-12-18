@@ -526,6 +526,7 @@ model CouponRedemption {
 }
 
 model Review {
+  customerSubmission Boolean?
   id               String       @id @default(cuid()) @db.VarChar(191)
   productId        String       @db.VarChar(191)
   userId           String?      @db.VarChar(191)
@@ -544,6 +545,7 @@ model Review {
 
   @@index([productId, status, createdAt(sort: Desc)])
   @@index([userId])
+  @@unique([productId, userId, customerSubmission])
   @@map("reviews")
 }
 

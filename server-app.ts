@@ -507,6 +507,15 @@ export function createApp() {
     }),
   );
 
+  app.get('/api/account/reviews', requireAuth, asyncHandler(async (req: AuthedRequest,res)=>{
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({reviews:await getRepo().customerReviews(req.authUser!.uid)});
+  }));
+  app.put('/api/reviews/:id', requireAuth, validateParams(paramSchemas.id), validateBody(bodySchemas.review),
+    asyncHandler(async (req: AuthedRequest,res)=>{
+      res.json({review:await getRepo().createCustomerReview(req.authUser!,req.body,req.params.id)});
+    }));
+
   // Verified buyer reviews and Hostinger filesystem uploads.
   app.post(
     '/api/reviews',

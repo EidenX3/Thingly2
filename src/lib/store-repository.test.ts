@@ -303,6 +303,16 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       });
       assert.equal(review.verifiedPurchase, true);
       assert.equal(review.status, 'pending');
+      const change={productId:ordinaryProductId,rating:4,comment:'Changed review'};
+      await assert.rejects(repo.createCustomerReview(customerProfile,change),(e:unknown)=>e instanceof AppError&&e.statusCode===409);
+      await assert.rejects(repo.createCustomerReview(customerProfile,change,'other-id'),(e:unknown)=>e instanceof AppError&&e.statusCode===404);
+      await repo.updateAdminReview(review.id,{status:'approved'});
+      const edited=await repo.createCustomerReview(customerProfile,change,review.id);
+      assert.equal(edited.id,review.id);
+      assert.equal(edited.status,'pending');
+      assert.equal(edited.rating,4);
+      assert.equal((await repo.customerReviews(customerProfile.uid)).filter(r=>r.productId===ordinaryProductId).length,1);
+      assert.equal((await prisma.product.findUniqueOrThrow({where:{id:ordinaryProductId}})).reviewCount,0);
     });
 
     await t.test('account order lookup blocks an unrelated signed-in user', async () => {

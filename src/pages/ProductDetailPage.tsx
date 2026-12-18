@@ -1,3 +1,4 @@
+import {useMyReviews} from '../lib/useMyReviews.ts';
 import { useEffect, useState } from 'react';
 import {
   ChevronDown,
@@ -62,17 +63,20 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
   const [userOrders, setUserOrders] = useState<Order[]>([]);
   const [checkingPurchase, setCheckingPurchase] = useState(false);
   const [reviewAuthor, setReviewAuthor] = useState(user?.displayName || '');
+  const mine=useMyReviews(authToken);
+  const ownReview=mine.items.find(r=>r.productId===product?.id);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewMedia, setReviewMedia] = useState<ReviewMediaItem[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
 
-  useEffect(() => {
-    if (user?.displayName) {
-      setReviewAuthor((prev) => prev || user.displayName);
-    }
-  }, [user?.displayName]);
+  useEffect(()=>{
+    setReviewAuthor(ownReview?.authorName||user?.displayName||'');
+    setReviewRating(ownReview?.rating??5);
+    setReviewComment(ownReview?.comment??'');
+    setReviewMedia(ownReview?.media??[]);
+  },[ownReview,product?.id,user?.uid,user?.displayName]);
 
   useEffect(() => {
     let active = true;
@@ -208,8 +212,8 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
     try {
       const headers: HeadersInit = { 'Content-Type': 'application/json' };
       if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-      const res = await fetch('/api/reviews', {
-        method: 'POST',
+      const res = await fetch(ownReview?'/api/reviews/'+encodeURIComponent(ownReview.id):'/api/reviews', {
+        method: ownReview?'PUT':'POST',
         headers,
         body: JSON.stringify({
           productId: product.id,
@@ -224,10 +228,8 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
         toast(data.error || 'Could not submit review.', 'error');
         return;
       }
-      setReviewComment('');
-      setReviewMedia([]);
-      await refreshStorefront();
-      toast('Review submitted. It will appear after an admin approves it.');
+      mine.saved(data.review);
+      void refreshStorefront();
     } catch {
       toast('Could not submit review.', 'error');
     } finally {
@@ -610,7 +612,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                             Sign In
                           </button>
                         </div>
-                      ) : checkingPurchase ? (
+                      ) : mine.error ? (<p>Could not load your review. Please refresh.</p>) : checkingPurchase || mine.loading ? (
                         <p className="text-xs text-gray-500">Checking your purchase history...</p>
                       ) : !canReview ? (
                         <div className="rounded-lg bg-gray-50 border border-gray-200 p-3.5 text-xs text-gray-600">
@@ -619,7 +621,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                       ) : (
                         <form onSubmit={handleReviewSubmit} className="space-y-3">
                           <h3 className="text-xs font-semibold text-gray-900">
-                            Write a Verified Buyer Review
+                            {ownReview?'Edit your review':'Write a Verified Buyer Review'}
                           </h3>
                           <div className="grid grid-cols-2 gap-2">
                             <input
@@ -709,7 +711,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                             disabled={submittingReview || uploadingMedia}
                             className="px-4 py-2 rounded-lg bg-gray-900 text-white text-xs font-semibold hover:bg-gray-800 disabled:opacity-50"
                           >
-                            {submittingReview ? 'Submitting...' : 'Submit Review'}
+                            {submittingReview ? 'Saving...' : ownReview ? 'Save Changes' : 'Submit Review'}
                           </button>
                         </form>
                       )}

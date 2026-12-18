@@ -1,3 +1,4 @@
+import {useMyReviews} from '../lib/useMyReviews.ts';
 import { ShippingLocation } from '../components/ShippingLocation.tsx';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -24,7 +25,6 @@ export function AccountPage() {
     route,
     user,
     authToken,
-    reviews,
     refreshStorefront,
     setAuthModalOpen,
     logout,
@@ -71,6 +71,8 @@ export function AccountPage() {
     productId: string;
     title: string;
   } | null>(null);
+  const mine=useMyReviews(authToken);
+  const ownReview=mine.items.find(r=>r.productId===reviewTarget?.productId);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewMedia, setReviewMedia] = useState<ReviewMediaItem[]>([]);
@@ -258,9 +260,10 @@ export function AccountPage() {
 
   const openOrderReview = (productId: string, title: string) => {
     setReviewTarget({ productId, title });
-    setReviewRating(5);
-    setReviewComment('');
-    setReviewMedia([]);
+    const previous=mine.items.find(r=>r.productId===productId);
+    setReviewRating(previous?.rating??5);
+    setReviewComment(previous?.comment??'');
+    setReviewMedia(previous?.media??[]);
   };
 
   const handleOrderReviewMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -294,12 +297,12 @@ export function AccountPage() {
     try {
       const headers: HeadersInit = { 'Content-Type': 'application/json' };
       if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-      const res = await fetch('/api/reviews', {
-        method: 'POST',
+      const res = await fetch(ownReview?'/api/reviews/'+encodeURIComponent(ownReview.id):'/api/reviews', {
+        method: ownReview?'PUT':'POST',
         headers,
         body: JSON.stringify({
           productId: reviewTarget.productId,
-          authorName: user.displayName || 'Verified Buyer',
+          authorName: ownReview?.authorName || user.displayName || 'Verified Buyer',
           rating: reviewRating,
           comment: reviewComment,
           media: reviewMedia,
@@ -310,8 +313,8 @@ export function AccountPage() {
         toast(data.error || 'Could not submit review.', 'error');
         return;
       }
-      await refreshStorefront();
-      toast('Review submitted. It will appear after an admin approves it.');
+      mine.saved(data.review);
+      void refreshStorefront();
       setReviewTarget(null);
       setReviewComment('');
       setReviewMedia([]);
@@ -484,7 +487,7 @@ export function AccountPage() {
 
                     <div className="text-xs text-gray-600 space-y-2 pt-2 border-t border-gray-100">
                       {ord.items.map((item) => {
-                        const alreadyReviewed = reviews.some(
+                        const alreadyReviewed = mine.items.some(
                           (r) => r.productId === item.productId && r.userId === user.uid,
                         );
                         return (
@@ -497,18 +500,13 @@ export function AccountPage() {
                             </span>
                             <div className="flex items-center gap-3">
                               {ord.fulfillmentStatus === 'DELIVERED' && (
-                                alreadyReviewed ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">
-                                    <Star className="w-3 h-3 fill-emerald-600 text-emerald-600" />
-                                    Reviewed
-                                  </span>
-                                ) : (
-                                  <button
+                                mine.error ? <span>Refresh to load reviews</span> : (
+                                  <button disabled={mine.loading}
                                     type="button"
                                     onClick={() => openOrderReview(item.productId, item.title)}
                                     className="px-2.5 py-1 rounded-md border border-indigo-200 bg-indigo-50 text-[#4F46E5] font-semibold hover:bg-indigo-100 transition-colors"
                                   >
-                                    Write Review
+                                    {mine.loading?'Loading…':alreadyReviewed?'Edit Review':'Write Review'}
                                   </button>
                                 )
                               )}
@@ -750,7 +748,7 @@ export function AccountPage() {
               id="order-review-modal-title"
               className="font-display text-lg font-bold text-gray-900 pr-8"
             >
-              Review Delivered Product
+              {ownReview?'Edit Review':'Review Delivered Product'}
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">{reviewTarget.title}</p>
 
@@ -866,7 +864,7 @@ export function AccountPage() {
                   disabled={submittingReview || uploadingMedia}
                   className="px-4 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50"
                 >
-                  {submittingReview ? 'Submitting...' : 'Submit Review'}
+                  {submittingReview ? 'Saving...' : ownReview ? 'Save Changes' : 'Submit Review'}
                 </button>
               </div>
             </form>
