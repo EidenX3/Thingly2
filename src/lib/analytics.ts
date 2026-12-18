@@ -57,14 +57,20 @@ async function getBrowserAnalytics(): Promise<Analytics | null> {
   if (!firebaseApp || typeof window === 'undefined') return null;
   if (!analyticsPromise) {
     analyticsPromise = isSupported()
-      .then((supported) =>
-        supported
-          ? initializeAnalytics(firebaseApp, { config: {
-              send_page_view: false,
-              cookie_flags: window.location.protocol === 'https:' ? 'SameSite=Lax;Secure' : 'SameSite=Lax',
-            } })
-          : null,
-      )
+      .then((supported) => {
+        if (!supported) return null;
+        // Firebase sends config as an update. Queue defaults before the first GA cookie write.
+        const flags = window.location.protocol === 'https:' ? 'SameSite=Lax;Secure' : 'SameSite=Lax';
+        const tagWindow = window as Window & { dataLayer?: unknown[] };
+        const queue = tagWindow.dataLayer ??= [];
+        function queueTagCommand(_command: 'set', _settings: { cookie_flags: string }) {
+          queue.push(arguments);
+        }
+        queueTagCommand('set', { cookie_flags: flags });
+        return initializeAnalytics(firebaseApp, {
+          config: { send_page_view: false, cookie_flags: flags },
+        });
+      })
       .catch(() => null);
   }
   return analyticsPromise;
