@@ -4,12 +4,16 @@ export function escapeHtml(value:string){
   return value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 }
 const markdown=(value:string)=>value.replace(/\s+/g,' ').replace(/[\\\[\]()*_<>#`]/g,c=>'\\'+c);
-export const links=[['Shop','/shop'],['About Thingly','/about'],['Contact','/contact'],['Terms of sale','/terms'],['Track your order','/track-order']];
+export const links=[['Shop','/shop'],['Checkout','/checkout'],['About Thingly','/about'],['Contact','/contact'],['Terms of sale','/terms'],['Track your order','/track-order']];
 export function llms(origin:string,email:string){
   return ['# Thingly Bangladesh','', '> '+intro,'','## Store',
     ...links.map(([label,path])=>'- ['+label+']('+origin+path+')'),
     '- [All public product URLs]('+origin+'/sitemap.xml)',
     '','## Product information','Use current product pages for prices, stock and available variants. Request text/markdown for a concise representation.',
+    '- [API catalog]('+origin+'/.well-known/api-catalog)',
+    '- [Agent registration and access]('+origin+'/auth.md)',
+    '- [Agent skills]('+origin+'/.well-known/agent-skills/index.json)',
+    '- [A2A catalog assistant]('+origin+'/.well-known/agent-card.json)',
     '- [MCP server card]('+origin+'/.well-known/mcp/server-card.json)',
     '- [Read-only catalog tools]('+origin+'/mcp) via JSON-RPC POST. Use search_products and get_product.',
     '','## Support','- [Email Thingly](mailto:'+contactEmail(email)+')',
@@ -20,6 +24,7 @@ export function publicCopy(path:string,origin:string,email:string,items:PublicIt
   const about=infoPage(path);
   const title=product?.title??about?.title??(path==='/shop'?'Shop Thingly':homeTitle);
   const paragraphs=[product?.description??about?.description??intro];
+  if(path==='/' || path==='/shop') paragraphs.push('Choose a product and select a variant to add to cart. At checkout, pay with bKash or choose cash on delivery.');
   if(path==='/' && hero) paragraphs.push(hero.title,hero.subtitle);
   const price=(value:string,stock:number)=>'৳'+value+' · '+(stock>0?'In stock':'Out of stock');
   if(product) paragraphs.push('SKU '+product.sku+' · '+price(product.price,product.stock),...(product.variants??[]).map(v=>v.name+' · '+price(v.price,v.stock)));

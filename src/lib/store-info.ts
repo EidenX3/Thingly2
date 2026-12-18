@@ -47,7 +47,7 @@ export function storeGraph(path:string,items:PublicItem[],email?:string,origin=s
   const sameAs=profiles.map(p=>p.url);
   const page=infoPage(path);
   const graph:Record<string,unknown>[]=[
-    {'@type':'Organization','@id':org,name:'Thingly',url:origin+'/',logo:origin+'/thingly_favicon.jpeg',
+    {'@type':'Organization','@id':org,name:'Thingly',url:origin+'/',logo:origin+'/thingly-favicon-9b6e00c2.jpeg',
       description:infoPages['/about'].description,email:contactEmail(email),areaServed:{'@type':'Country',name:'Bangladesh'},
       contactPoint:{'@type':'ContactPoint',contactType:'customer support',email:contactEmail(email),url:origin+'/contact'},
       ...(sameAs.length?{sameAs}:{})},
@@ -56,8 +56,15 @@ export function storeGraph(path:string,items:PublicItem[],email?:string,origin=s
       url:origin+path,name:page?.title??(path==='/'?homeTitle:'Shop Thingly'),isPartOf:{'@id':site},about:{'@id':org},
       ...(items.length?{mainEntity:{'@id':origin+path+'#products'}}:{})}
   ];
-  if(items.length)graph.push({'@type':'ItemList','@id':origin+path+'#products',itemListElement:items.map((p,index)=>({
-    '@type':'ListItem',position:index+1,name:p.title,url:origin+'/product/'+encodeURIComponent(p.slug)
+  if(items.length) graph.push({'@type':'ItemList','@id':origin+path+'#products',itemListElement:items.map((p,index)=>({
+    '@type':'ListItem',position:index+1,item:{
+      '@type':'Product','@id':origin+'/product/'+encodeURIComponent(p.slug)+'#product',name:p.title,
+      url:origin+'/product/'+encodeURIComponent(p.slug),
+      image:p.images.filter(i=>/^https:\/\/|^\/[^/]/i.test(i)).map(i=>i.startsWith('/')?origin+i:i),
+      offers:{'@type':'Offer',url:origin+'/product/'+encodeURIComponent(p.slug),
+        price:p.basePrice.toFixed(2),priceCurrency:'BDT',seller:{'@id':org},
+        availability:'https://schema.org/'+(p.stock>0?'InStock':'OutOfStock')}
+    }
   }))});
   return {'@context':'https://schema.org','@graph':graph};
 }

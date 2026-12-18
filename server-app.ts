@@ -1,3 +1,4 @@
+import {registerAgentServices} from './server/agent-services.ts';
 import {registerCatalogAgent,registerServerCard,visible} from './server/catalog-agent.ts';
 import {escapeHtml,llms,publicCopy} from './server/public-pages.ts';
 import {homeTitle,infoPage,intro,storeGraph} from './src/lib/store-info.ts';
@@ -293,6 +294,7 @@ export function createApp() {
   });
 
   registerCatalogAgent(app,getPrisma);
+  registerAgentServices(app,getPrisma);
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 40,
@@ -1158,7 +1160,7 @@ function attachFrontendRoutes(app: express.Express) {
   const settings=async()=>mapSettingValueToDto((await getPrisma().storeSetting.findUnique({where:{key:'store_settings'}}))?.value);
   function advertise(res:Response,url:string){
     res.vary('Accept');
-    res.set('Link','<'+siteOrigin+'/llms.txt>; rel="describedby"; type="text/plain", <'+url+'>; rel="alternate"; type="text/markdown", <'+siteOrigin+'/.well-known/mcp/server-card.json>; rel="service-desc"; type="application/json"');
+    res.set('Link','<'+siteOrigin+'/.well-known/api-catalog>; rel="api-catalog", <'+siteOrigin+'/llms.txt>; rel="describedby"; type="text/plain", <'+url+'>; rel="alternate"; type="text/markdown", <'+siteOrigin+'/.well-known/mcp/server-card.json>; rel="service-desc"; type="application/json"');
   }
   const wantsMarkdown=(req:Request)=>req.accepts(['text/html','text/markdown'])==='text/markdown';
   app.get('/llms.txt',asyncHandler(async(_req,res)=>{
@@ -1169,10 +1171,10 @@ function attachFrontendRoutes(app: express.Express) {
     const pathname=req.path.replace(/\/+$/,'')||'/';
     const page=infoPage(pathname);
     const [config,rows]=await Promise.all([settings(),page?[]:getPrisma().product.findMany({
-      where:visible,select:{name:true,slug:true,price:true,stock:true},
+      where:visible,select:{name:true,slug:true,price:true,stock:true,media:{where:{mediaType:'IMAGE'},select:{url:true},orderBy:{sortOrder:'asc'},take:1}},
       orderBy:[{createdAt:'desc'},{id:'asc'}],take:pathname==='/'?12:100
     })]);
-    const items=rows.map(p=>({title:p.name,slug:p.slug,basePrice:Number(p.price),stock:p.stock,images:[]}));
+    const items=rows.map(p=>({title:p.name,slug:p.slug,basePrice:Number(p.price),stock:p.stock,images:p.media.map(m=>m.url)}));
     const url=siteOrigin+pathname;
     const hero=config.heroSection?.enabled===false?undefined:config.heroSection?.slides?.[0]??{title:config.heroTitle,subtitle:config.heroSubtitle};
     const copy=publicCopy(pathname,siteOrigin,config.contactEmail,items,undefined,hero);
@@ -1188,7 +1190,7 @@ function attachFrontendRoutes(app: express.Express) {
     res.type('html').send(html);
   }));
 
-  app.get('/favicon.ico',(_req,res)=>res.redirect(301,'/thingly_favicon.jpeg'));
+  app.get('/favicon.ico',(_req,res)=>res.redirect(301,'/thingly-favicon-9b6e00c2.jpeg'));
 
   app.get('/robots.txt', (_req, res) => {
     res.type('text/plain').send([
