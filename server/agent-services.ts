@@ -3,8 +3,29 @@ import type {Express} from 'express';
 import {rateLimit} from 'express-rate-limit';
 import {z} from 'zod';
 import type {PrismaClient} from '@prisma/client';
-import {storeOrigin as base} from '../src/lib/store-info.ts';
+import {markdown} from './public-pages.ts';
+import {infoPages,storeOrigin as base} from '../src/lib/store-info.ts';
 import {catalogCall} from './catalog-agent.ts';
+
+export function registerPublicDirectory(app:Express){
+  // This static document never depends on a session or on any request data.
+  app.get('/.well-known/ai-catalog.json',(_req,res)=>{
+    res.set({'Access-Control-Allow-Origin':'*','Cache-Control':'public, max-age=3600'}).json({
+      specVersion:'1.0',host:{displayName:'Thingly Bangladesh',identifier:base},
+      entries:[{
+        identifier:'urn:air:thingly.store:server:catalog',displayName:'Thingly product catalog',
+        type:'application/mcp-server-card+json',url:base+'/.well-known/mcp/server-card.json',
+        representativeQueries:['Find desk lamps','What variants are available for this product?']
+      }]
+    });
+  });
+}
+
+export const searchMetadata=[
+  '---','agent:','  instructions: "Search public products and store information using keywords."',
+  '  endpoint: "'+base+'/.well-known/search?q={query}"','  method: "GET"',
+  '  documentation: "https://developers.cloudflare.com/ai-search/how-to/search-for-agents/"','---',''
+].join('\n');
 
 const skillName='search-thingly';
 const description='Find Thingly products by name, category or SKU and compare prices in Bangladeshi taka.';
@@ -115,6 +136,30 @@ export function registerAgentServices(app:Express,getDb:()=>PrismaClient){
     res.set('Cache-Control','no-store').status(204).end();
   });
   const find=(query?:string)=>catalogCall(getDb(),{name:'search_products',arguments:{query}});
+  const querySchema=z.strictObject({q:z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}]+$/u)});
+  app.get('/.well-known/search',limiter(30),async(req,res)=>{
+    res.set({'Cache-Control':'no-store','X-Robots-Tag':'noindex'});
+    const parsed=querySchema.safeParse(req.query);
+    if(!parsed.success)return res.status(400).type('text/plain').send('Supply one q parameter of 1 to 80 characters.');
+    const query=parsed.data.q;
+    const results=['# Search results for: "'+markdown(query)+'"',''];
+    try{
+      for(const item of await find(query)){
+        const url=item.url.replaceAll('(','%28').replaceAll(')','%29');
+        results.push('- ['+markdown(item.name)+']('+url+') — ৳'+item.price);
+      }
+    }catch{
+      return res.status(503).set('Retry-After','60').type('text/plain').send('Search temporarily unavailable.');
+    }
+    for(const [path,page] of Object.entries(infoPages)){
+      const copy=[page.title,page.description,...page.sections.flat()].join(' ');
+      if(copy.toLowerCase().includes(query.toLowerCase())){
+        results.push('- ['+page.title+']('+base+path+') — '+page.description);
+      }
+    }
+    if(results.length===2)results.push('No matching products or store information found.');
+    return res.type('text/markdown').send(results.join('\n'));
+  });
   app.get('/agents/catalog',limiter(30),async(req,res)=>{
     res.set('Cache-Control','private, no-store');
     if((tokens.get(tokenKey(req.headers.authorization))??0)<=Date.now())

@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import express from 'express';
 import type {PrismaClient} from '@prisma/client';
-import {registerAgentServices} from '../../server/agent-services.ts';
+import {registerAgentServices,registerPublicDirectory} from '../../server/agent-services.ts';
 import {storeGraph,storeOrigin} from './store-info.ts';
 
 test('homepage lists product offers from current catalog prices and stock',()=>{
@@ -21,6 +21,7 @@ test('agent discovery, A2A lookup and least-privilege catalog registration',asyn
   const app=express();
   app.use(express.json());
   const db={product:{findMany:async()=>[{slug:'test',name:'Desk lamp',sku:'LAMP',price:12,stock:1,category:{name:'Lights'},costPerItem:7}]}};
+  registerPublicDirectory(app);
   registerAgentServices(app,()=>db as unknown as PrismaClient);
   const server=app.listen(0,'127.0.0.1');
   try{
@@ -28,6 +29,19 @@ test('agent discovery, A2A lookup and least-privilege catalog registration',asyn
     const address=server.address();assert.ok(address&&typeof address!=='string');
     const base='http://127.0.0.1:'+address.port;
     const get=(path:string,token?:string)=>fetch(base+path,{headers:token?{Authorization:'Bearer '+token}:{}});
+    const directory=await get('/.well-known/ai-catalog.json');
+    assert.equal(directory.headers.get('access-control-allow-origin'),'*');
+    assert.equal(directory.headers.get('access-control-allow-credentials'),null);
+    assert.equal((await directory.json()).entries[0].url,storeOrigin+'/.well-known/mcp/server-card.json');
+    const search=await get('/.well-known/search?q=delivery');
+    assert.match(search.headers.get('content-type')!,/^text\/markdown/);
+    const md=await search.text();
+    assert.match(md,/Desk lamp/);
+    assert.ok(md.includes(storeOrigin+'/contact'));
+    assert.doesNotMatch(md,/costPerItem|sku|stock/);
+    for(const suffix of ['', '?q=a&q=b','?q='+ 'a'.repeat(81),'?q=a%0Ab','?q=lamp&userId=1']){
+      assert.equal((await get('/.well-known/search'+suffix)).status,400);
+    }
     const post=(path:string,body:object,token?:string)=>fetch(base+path,{method:'POST',body:JSON.stringify(body),
       headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})}});
     const doc=await (await get('/auth.md')).text();

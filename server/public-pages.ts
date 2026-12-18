@@ -3,7 +3,7 @@ import {contactEmail,homeTitle,infoPage,intro,profiles,type PublicItem} from '..
 export function escapeHtml(value:string){
   return value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 }
-const markdown=(value:string)=>value.replace(/\s+/g,' ').replace(/[\\\[\]()*_<>#`]/g,c=>'\\'+c);
+export const markdown=(value:string)=>value.replace(/\s+/g,' ').replace(/[\\\[\]()*_<>#`]/g,c=>'\\'+c);
 export const links=[['Shop','/shop'],['Checkout','/checkout'],['About Thingly','/about'],['Contact','/contact'],['Terms of sale','/terms'],['Track your order','/track-order']];
 export function llms(origin:string,email:string){
   return ['# Thingly Bangladesh','', '> '+intro,'','## Store',

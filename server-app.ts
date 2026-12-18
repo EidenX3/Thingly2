@@ -1,4 +1,4 @@
-import {registerAgentServices} from './server/agent-services.ts';
+import {registerAgentServices,registerPublicDirectory,searchMetadata} from './server/agent-services.ts';
 import {registerCatalogAgent,registerServerCard,visible} from './server/catalog-agent.ts';
 import {escapeHtml,llms,publicCopy} from './server/public-pages.ts';
 import {homeTitle,infoPage,intro,storeGraph} from './src/lib/store-info.ts';
@@ -246,6 +246,7 @@ export function createApp() {
 
   const allowedOrigins = buildAllowedOrigins();
   registerServerCard(app);
+  registerPublicDirectory(app);
   app.use(
     cors({
       origin: (origin, callback) => {
@@ -1179,7 +1180,7 @@ function attachFrontendRoutes(app: express.Express) {
     const hero=config.heroSection?.enabled===false?undefined:config.heroSection?.slides?.[0]??{title:config.heroTitle,subtitle:config.heroSubtitle};
     const copy=publicCopy(pathname,siteOrigin,config.contactEmail,items,undefined,hero);
     advertise(res,url);
-    if(wantsMarkdown(req)){res.type('text/markdown').send(copy.md);return;}
+    if(wantsMarkdown(req)){res.type('text/markdown').send(searchMetadata+copy.md);return;}
     const html=renderSeoIndex({
       title:page?page.title+' | Thingly':pathname==='/'?homeTitle:'Shop Thingly | Lighting and home decor',
       description:page?.description??intro,url,type:'website',body:copy.html,
@@ -1284,7 +1285,7 @@ function attachFrontendRoutes(app: express.Express) {
       variants:product.variants.map(v=>({...v,price:v.price.toFixed(2)}))
     });
     advertise(res,url);
-    if(wantsMarkdown(req)){res.type('text/markdown').send(copy.md);return;}
+    if(wantsMarkdown(req)){res.type('text/markdown').send(searchMetadata+copy.md);return;}
     const html = renderSeoIndex({ title, description, url, image, type: 'product', schema,body:copy.html });
     if (!html) {
       res.status(500).send('Production build missing dist/index.html. Run npm run build.');
