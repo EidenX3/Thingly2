@@ -17,6 +17,13 @@ type GoogleReport = {
   rows?: { dimensionValues?: { value: string }[]; metricValues?: { value: string }[] }[];
 };
 
+// The BI calendar uses fixed UTC+06:00. GA4 can return a fixed zone instead
+// of an IANA city. IANA Etc/GMT names use the opposite sign.
+export function matchesDhakaCalendar(zone: string) {
+  return ['Asia/Dhaka', 'Asia/Dacca', 'Etc/GMT-6'].includes(zone)
+    || /^(?:GMT|UTC)?\+0?6(?::?00)?$/.test(zone);
+}
+
 export function gaDateRanges(range: AnalyticsDateRange) {
   const asDhaka = (utc: Date) => new Date(utc.getTime() + 21_600_000).toISOString().slice(0, 10);
   return [
@@ -97,8 +104,9 @@ export class GA4Reporting {
     return { connected: true, timezone: result.metadata?.timeZone };
   }
   private checkTimezone(report: GoogleReport) {
-    if (report.metadata?.timeZone && report.metadata.timeZone !== 'Asia/Dhaka') {
-      throw new AnalyticsServiceError('Set the GA4 property reporting timezone to Asia/Dhaka before comparing dates.', 409);
+    const zone = report.metadata?.timeZone;
+    if (zone && !matchesDhakaCalendar(zone)) {
+      throw new AnalyticsServiceError(`GA4 returned ${zone}. Set the property reporting timezone to Asia/Dhaka before comparing dates.`, 409);
     }
   }
   async report(range: AnalyticsDateRange, view: Dimension, page: number, size: number) {

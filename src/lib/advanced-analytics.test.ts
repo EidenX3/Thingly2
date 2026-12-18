@@ -4,8 +4,15 @@ import test from 'node:test';
 import type { PrismaClient } from '@prisma/client';
 import { funnelStep } from '../../server/advanced-analytics.ts';
 import { makeAnalyticsDateRange } from '../../server/business-analytics.ts';
-import { GA4Reporting, gaDateRanges, reportingCredentials } from '../../server/ga4-reporting.ts';
+import { GA4Reporting, gaDateRanges, matchesDhakaCalendar, reportingCredentials } from '../../server/ga4-reporting.ts';
 import { bodySchemas } from '../../server/validation.ts';
+
+test('GA4 accepts Dhaka and fixed UTC+6 calendars but rejects other day boundaries', () => {
+  for (const zone of ['Asia/Dhaka', 'Asia/Dacca', 'GMT+06:00', 'UTC+06:00', 'Etc/GMT-6', '+0600'])
+    assert.equal(matchesDhakaCalendar(zone), true, zone);
+  for (const zone of ['GMT-06:00', 'GMT+06:30', 'Etc/GMT+6', 'Europe/London', 'UTC', ''])
+    assert.equal(matchesDhakaCalendar(zone), false, zone);
+});
 
 test('GA4 uses one complete reporting identity without mixing credentials',()=>{
   const shared={BUSINESS_EXPORT_SHEETS_EMAIL:'reports@example.invalid',BUSINESS_EXPORT_SHEETS_KEY:'a\\nb'};
@@ -48,7 +55,7 @@ test('GA4 reporting uses the OAuth service-account flow and adjacent Dhaka date 
       }
       const payload = JSON.parse(String(init.body));
       assert.equal((init.headers as Record<string,string>).Authorization,'Bearer fixture-token');
-      if (input.endsWith(':runReport')) return Response.json({ metadata: { timeZone: 'Asia/Dhaka' } });
+      if (input.endsWith(':runReport')) return Response.json({ metadata: { timeZone: 'GMT+06:00' } });
       assert.equal(input,'https://analyticsdata.googleapis.com/v1beta/properties/12345:batchRunReports');
       assert.deepEqual(payload.requests[4].dimensions,[{ name: 'sessionDefaultChannelGroup' }]);
       assert.equal(payload.requests[4].offset,25);
