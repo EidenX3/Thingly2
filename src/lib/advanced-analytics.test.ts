@@ -4,8 +4,16 @@ import test from 'node:test';
 import type { PrismaClient } from '@prisma/client';
 import { funnelStep } from '../../server/advanced-analytics.ts';
 import { makeAnalyticsDateRange } from '../../server/business-analytics.ts';
-import { GA4Reporting, gaDateRanges } from '../../server/ga4-reporting.ts';
+import { GA4Reporting, gaDateRanges, reportingCredentials } from '../../server/ga4-reporting.ts';
 import { bodySchemas } from '../../server/validation.ts';
+
+test('GA4 uses one complete reporting identity without mixing credentials',()=>{
+  const shared={BUSINESS_EXPORT_SHEETS_EMAIL:'reports@example.invalid',BUSINESS_EXPORT_SHEETS_KEY:'a\\nb'};
+  assert.equal(reportingCredentials({}),undefined);
+  assert.deepEqual(reportingCredentials(shared),{email:shared.BUSINESS_EXPORT_SHEETS_EMAIL,key:'a\nb'});
+  assert.equal(reportingCredentials({...shared,GA4_CLIENT_EMAIL:'other@example.invalid'}),undefined);
+  assert.deepEqual(reportingCredentials({...shared,GA4_CLIENT_EMAIL:'ga@example.invalid',GA4_PRIVATE_KEY:'ga'}),{email:'ga@example.invalid',key:'ga'});
+});
 
 test('funnel compares adjacent distinct session counts without inventing a rate', () => {
   assert.deepEqual(funnelStep(4,3), { abandonment: 1, conversion: 75 });

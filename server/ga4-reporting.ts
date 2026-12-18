@@ -26,9 +26,16 @@ export function gaDateRanges(range: AnalyticsDateRange) {
 }
 
 let credentialCache: { email: string; key: string; expires: number; token: Promise<string> } | undefined;
+// Use the configured reports account only when neither dedicated GA4 field is set.
+export function reportingCredentials(env:NodeJS.ProcessEnv=process.env) {
+  const dedicated=!!(env.GA4_CLIENT_EMAIL?.trim() || env.GA4_PRIVATE_KEY?.trim());
+  const email=(dedicated?env.GA4_CLIENT_EMAIL:env.BUSINESS_EXPORT_SHEETS_EMAIL)?.trim();
+  const key=(dedicated?env.GA4_PRIVATE_KEY:env.BUSINESS_EXPORT_SHEETS_KEY)?.replace(/\\n/g, '\n').trim();
+  return email && key ? {email,key} : undefined;
+}
+
 async function getToken() {
-  const email = process.env.GA4_CLIENT_EMAIL?.trim();
-  const key = process.env.GA4_PRIVATE_KEY?.replace(/\\n/g, '\n').trim();
+  const {email,key}=reportingCredentials()??{};
   if (!email || !key) throw new AnalyticsServiceError('Add GA4 service account credentials to the server environment.', 409);
   if (credentialCache?.email === email && credentialCache.key === key && credentialCache.expires > Date.now()) return credentialCache.token;
   const token = (async () => {
@@ -71,7 +78,7 @@ export class GA4Reporting {
     const value = (await this.database.storeSetting.findUnique({ where: { key: setting } }))?.value as Config | undefined;
     return {
       propertyId: value?.propertyId ?? '', enabled: value?.enabled ?? false,
-      credentialsConfigured: Boolean(process.env.GA4_CLIENT_EMAIL?.trim() && process.env.GA4_PRIVATE_KEY?.trim()),
+      credentialsConfigured: Boolean(reportingCredentials()),
     };
   }
   async save(config: Config, actorUserId: string) {
