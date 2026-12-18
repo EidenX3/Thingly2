@@ -30,6 +30,9 @@ test('agent discovery, A2A lookup and least-privilege catalog registration',asyn
     const get=(path:string,token?:string)=>fetch(base+path,{headers:token?{Authorization:'Bearer '+token}:{}});
     const post=(path:string,body:object,token?:string)=>fetch(base+path,{method:'POST',body:JSON.stringify(body),
       headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})}});
+    const doc=await (await get('/auth.md')).text();
+    assert.match(doc,/^# auth\.md/);
+    assert.ok(doc.includes('POST /agent-auth HTTP/1.1') && doc.includes('"register_uri": "'+storeOrigin+'/agent-auth"'));
     const catalog=await get('/.well-known/api-catalog');
     assert.match(catalog.headers.get('content-type')!,/application\/linkset\+json/);
     const {linkset}=await catalog.json();
