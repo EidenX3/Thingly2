@@ -1,3 +1,4 @@
+import {infoPage,storeGraph,homeTitle,intro} from './store-info.ts';
 import type { Product } from './types.ts';
 
 const SITE_ORIGIN = 'https://thingly.store';
@@ -77,7 +78,7 @@ export function setSeoMetadata(metadata: SeoMetadata): void {
   }
 }
 
-export function getPageSeo(pathname: string, products: Product[]): SeoMetadata {
+export function getPageSeo(pathname: string, products: Product[],email?:string): SeoMetadata {
   const cleanPath = pathname.replace(/\/+$/, '') || '/';
   const productSlug = cleanPath.startsWith('/product/') ? cleanPath.slice('/product/'.length) : '';
   const product = productSlug ? products.find((item) => item.slug === productSlug && item.status === 'active') : undefined;
@@ -117,31 +118,14 @@ export function getPageSeo(pathname: string, products: Product[]): SeoMetadata {
     };
   }
 
-  if (cleanPath === '/') {
+  const info=infoPage(cleanPath);
+  if(info || cleanPath==='/' || cleanPath==='/shop'){
+    const items=info?[]:products.slice(0,cleanPath==='/'?12:100);
     return {
-      title: DEFAULT_TITLE,
-      description: DEFAULT_DESCRIPTION,
-      path: '/',
-      schema: {
-        '@context': 'https://schema.org',
-        '@type': 'WebSite',
-        name: SITE_NAME,
-        url: SITE_ORIGIN,
-      },
-    };
-  }
-  if (cleanPath === '/shop') {
-    return {
-      title: `Shop Lifestyle Objects & Ambient Lighting | ${SITE_NAME}`,
-      description: 'Browse ambient lighting, kinetic desk objects, and curated decor from Thingly. Delivery across Bangladesh.',
-      path: '/shop',
-    };
-  }
-  if (cleanPath === '/about') {
-    return {
-      title: `About ${SITE_NAME} | Thoughtful Objects for Everyday Spaces`,
-      description: 'Learn about Thingly and our collection of expressive lifestyle objects, ambient lighting, and room decor.',
-      path: '/about',
+      title:info?info.title+' | Thingly':cleanPath==='/'?homeTitle:'Shop Thingly | Lighting and home decor',
+      description:info?.description??intro,
+      path:cleanPath,
+      schema:storeGraph(cleanPath,items,email)
     };
   }
 

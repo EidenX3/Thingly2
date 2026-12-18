@@ -228,6 +228,7 @@ export function HomePage() {
 
   return (
     <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 sm:pt-10 pb-8 space-y-16">
+      <h1 className="sr-only">Thingly Bangladesh | Ambient lighting and room decor</h1>
       {sectionOrder.map((key) => renderSection(key))}
     </main>
   );

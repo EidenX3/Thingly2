@@ -1,3 +1,4 @@
+import {InformationPage} from './pages/InformationPage.tsx';
 import { lazy, Suspense, useEffect } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -26,12 +27,12 @@ function PageLoadingState() {
 }
 
 function AppShell() {
-  const { route, products, isCartOpen, trackCartActivity } = useStore();
-  const pathname = route.split('?')[0];
+  const { route, products, settings, isCartOpen, trackCartActivity } = useStore();
+  const pathname = route.split(/[?#]/)[0].replace(/\/+$/, '') || '/';
 
   useEffect(() => {
-    setSeoMetadata(getPageSeo(pathname, products));
-  }, [pathname, products]);
+    setSeoMetadata(getPageSeo(pathname, products,settings.contactEmail));
+  }, [pathname, products,settings.contactEmail]);
 
   useEffect(() => {
     captureMarketingAttribution(window.location.search, pathname, document.referrer);
@@ -56,6 +57,7 @@ function AppShell() {
   const renderPage = () => {
     if (pathname === '/' || pathname === '') return <HomePage />;
     if (pathname === '/shop') return <ShopPage />;
+    if (pathname==='/contact'||pathname==='/terms') return <InformationPage path={pathname}/>;
     if (pathname === '/about') return <AboutPage />;
     if (pathname.startsWith('/product/')) {
       const slug = pathname.replace('/product/', '').split('/')[0];
@@ -68,7 +70,7 @@ function AppShell() {
       return <OrderConfirmationPage orderNumber={orderNum} />;
     }
     if (pathname === '/account') return <AccountPage />;
-    return <HomePage />;
+    return <main className="mx-auto max-w-4xl py-20 px-5"><h1>Page not found</h1><a href="/shop">Browse products</a></main>;
   };
 
   return (

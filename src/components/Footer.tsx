@@ -1,3 +1,4 @@
+import {contactEmail,profiles} from '../lib/store-info.ts';
 import { useStore } from '../context/StoreContext.tsx';
 import { ThinglyLogo } from './ThinglyLogo.tsx';
 
@@ -13,7 +14,8 @@ export function Footer() {
           <p className="mt-3 text-sm text-gray-600 leading-relaxed max-w-xs">
             Curated ambient lighting, kinetic desk sculptures, and tactile objects designed to elevate everyday spaces.
           </p>
-          <p className="mt-4 text-xs text-gray-500 font-mono-num">{settings.contactEmail}</p>
+          <p className="mt-4 text-xs text-gray-500 font-mono-num"><a href={'mailto:'+contactEmail(settings.contactEmail)}>{contactEmail(settings.contactEmail)}</a></p>
+          <div className="mt-3 flex gap-4 text-sm">{profiles.map(p=><a key={p.url} rel="me" className="hover:underline" href={p.url}>{p.name}</a>)}</div>
         </div>
 
         <div>
@@ -75,18 +77,9 @@ export function Footer() {
                 Track Your Order
               </a>
             </li>
-            <li>
-              <a
-                href="/checkout"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate('/checkout');
-                }}
-                className="hover:text-gray-900 transition-colors"
-              >
-                Shipping & Returns
-              </a>
-            </li>
+            <li><a className="hover:underline" href="/contact">Contact us</a></li>
+            <li><a className="hover:underline" href="/terms">Terms of sale</a></li>
+            <li><a className="hover:underline" href="/terms#shipping">Shipping &amp; Returns</a></li>
           </ul>
         </div>
 

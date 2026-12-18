@@ -1,3 +1,7 @@
+import {registerCatalogAgent,registerServerCard,visible} from './server/catalog-agent.ts';
+import {escapeHtml,llms,publicCopy} from './server/public-pages.ts';
+import {homeTitle,infoPage,intro,storeGraph} from './src/lib/store-info.ts';
+import {mapSettingValueToDto} from './server/mappers.ts';
 import { invoicePdf, receiptHash, startReceiptWorker } from './server/receipts.ts';
 import { mapOrderToDto } from './server/mappers.ts';
 function customerOrder(order:import('./src/lib/types.ts').Order) {
@@ -240,6 +244,7 @@ export function createApp() {
   );
 
   const allowedOrigins = buildAllowedOrigins();
+  registerServerCard(app);
   app.use(
     cors({
       origin: (origin, callback) => {
@@ -287,6 +292,7 @@ export function createApp() {
     next();
   });
 
+  registerCatalogAgent(app,getPrisma);
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 40,
@@ -1104,8 +1110,8 @@ function attachFrontendRoutes(app: express.Express) {
     const expression = new RegExp(`<meta\\s+${attribute}=["']${escapedKey}["'][^>]*\\/?\\s*>`, 'i');
     const tag = `<meta ${attribute}="${key}" content="${htmlEscape(content)}" />`;
     return expression.test(html)
-      ? html.replace(expression, tag)
-      : html.replace('</head>', `  ${tag}\n  </head>`);
+      ? html.replace(expression, ()=>tag)
+      : html.replace('</head>', ()=>`  ${tag}\n  </head>`);
   };
   const renderSeoIndex = (input: {
     title: string;
@@ -1115,12 +1121,13 @@ function attachFrontendRoutes(app: express.Express) {
     type: 'website' | 'product';
     indexable?: boolean;
     schema?: Record<string, unknown>;
+    body?:string;
   }) => {
     const indexFile = path.join(distDir, 'index.html');
     if (!fs.existsSync(indexFile)) return null;
     let html = fs.readFileSync(indexFile, 'utf8');
     const description = input.description.slice(0, 300);
-    html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${htmlEscape(input.title)}</title>`);
+    html = html.replace(/<title>[\s\S]*?<\/title>/i, ()=>`<title>${htmlEscape(input.title)}</title>`);
     html = replaceHeadMeta(html, 'name', 'description', description);
     html = replaceHeadMeta(html, 'name', 'robots', input.indexable === false ? 'noindex,nofollow' : 'index,follow');
     html = replaceHeadMeta(html, 'property', 'og:site_name', 'Thingly');
@@ -1142,15 +1149,52 @@ function attachFrontendRoutes(app: express.Express) {
     if (input.schema) {
       const safeSchema = JSON.stringify(input.schema).replace(/</g, '\\u003c');
       html = html.replace(/<script[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/i, '');
-      html = html.replace('</head>', `  <script id="thingly-seo-schema" type="application/ld+json">${safeSchema}</script>\n  </head>`);
+      html = html.replace('</head>', ()=>`  <script id="thingly-seo-schema" type="application/ld+json">${safeSchema}</script>\n  </head>`);
     }
-    return html;
+    const body=input.body??'<main><h1>'+escapeHtml(input.title.split(' | ')[0])+'</h1></main>';
+    return html.replace('<div id="root"></div>',()=>'<div id="root">'+body+'</div>');
   };
+
+  const settings=async()=>mapSettingValueToDto((await getPrisma().storeSetting.findUnique({where:{key:'store_settings'}}))?.value);
+  function advertise(res:Response,url:string){
+    res.vary('Accept');
+    res.set('Link','<'+siteOrigin+'/llms.txt>; rel="describedby"; type="text/plain", <'+url+'>; rel="alternate"; type="text/markdown", <'+siteOrigin+'/.well-known/mcp/server-card.json>; rel="service-desc"; type="application/json"');
+  }
+  const wantsMarkdown=(req:Request)=>req.accepts(['text/html','text/markdown'])==='text/markdown';
+  app.get('/llms.txt',asyncHandler(async(_req,res)=>{
+    res.type('text/plain').send(llms(siteOrigin,(await settings()).contactEmail));
+  }));
+
+  if(IS_PRODUCTION) app.get(['/','/shop','/about','/contact','/terms'],asyncHandler(async(req,res)=>{
+    const pathname=req.path.replace(/\/+$/,'')||'/';
+    const page=infoPage(pathname);
+    const [config,rows]=await Promise.all([settings(),page?[]:getPrisma().product.findMany({
+      where:visible,select:{name:true,slug:true,price:true,stock:true},
+      orderBy:[{createdAt:'desc'},{id:'asc'}],take:pathname==='/'?12:100
+    })]);
+    const items=rows.map(p=>({title:p.name,slug:p.slug,basePrice:Number(p.price),stock:p.stock,images:[]}));
+    const url=siteOrigin+pathname;
+    const hero=config.heroSection?.enabled===false?undefined:config.heroSection?.slides?.[0]??{title:config.heroTitle,subtitle:config.heroSubtitle};
+    const copy=publicCopy(pathname,siteOrigin,config.contactEmail,items,undefined,hero);
+    advertise(res,url);
+    if(wantsMarkdown(req)){res.type('text/markdown').send(copy.md);return;}
+    const html=renderSeoIndex({
+      title:page?page.title+' | Thingly':pathname==='/'?homeTitle:'Shop Thingly | Lighting and home decor',
+      description:page?.description??intro,url,type:'website',body:copy.html,
+      image:siteOrigin+'/products/hero_starry_projector_1797063300249.jpg',
+      schema:storeGraph(pathname,items,config.contactEmail,siteOrigin)
+    });
+    if(!html){serveBuiltDist(res);return;}
+    res.type('html').send(html);
+  }));
+
+  app.get('/favicon.ico',(_req,res)=>res.redirect(301,'/thingly_favicon.jpeg'));
 
   app.get('/robots.txt', (_req, res) => {
     res.type('text/plain').send([
       'User-agent: *',
       'Allow: /',
+      'Content-Signal: search=yes, ai-train=no',
       'Disallow: /api/',
       `Sitemap: ${siteOrigin}/sitemap.xml`,
       '',
@@ -1159,7 +1203,7 @@ function attachFrontendRoutes(app: express.Express) {
 
   app.get('/sitemap.xml', asyncHandler(async (_req, res) => {
     const products = await getPrisma().product.findMany({
-      where: { status: 'ACTIVE' },
+      where: visible,
       select: { slug: true, updatedAt: true },
       orderBy: { updatedAt: 'desc' },
     });
@@ -1167,6 +1211,8 @@ function attachFrontendRoutes(app: express.Express) {
       { url: `${siteOrigin}/` },
       { url: `${siteOrigin}/shop` },
       { url: `${siteOrigin}/about` },
+      {url:siteOrigin+'/contact'},
+      {url:siteOrigin+'/terms'},
       ...products.map((product) => ({
         url: `${siteOrigin}/product/${encodeURIComponent(product.slug)}`,
         lastmod: product.updatedAt.toISOString().slice(0, 10),
@@ -1182,9 +1228,10 @@ function attachFrontendRoutes(app: express.Express) {
 
   app.get('/product/:slug', asyncHandler(async (req, res) => {
     const product = await getPrisma().product.findFirst({
-      where: { slug: req.params.slug, status: 'ACTIVE' },
+      where: { slug: req.params.slug, ...visible },
       include: {
         category: { select: { name: true } },
+        variants:{select:{name:true,price:true,stock:true},orderBy:{sortOrder:'asc'}},
         media: { where: { mediaType: 'IMAGE' }, orderBy: { sortOrder: 'asc' }, select: { url: true } },
       },
     });
@@ -1230,7 +1277,13 @@ function attachFrontendRoutes(app: express.Express) {
       schema.aggregateRating = { '@type': 'AggregateRating', ratingValue: rating, reviewCount: product.reviewCount };
     }
     const title = `${product.name} | Thingly`;
-    const html = renderSeoIndex({ title, description, url, image, type: 'product', schema });
+    const copy=publicCopy(req.path,siteOrigin,(await settings()).contactEmail,[],{
+      title:product.name,description:product.description,price:product.price.toFixed(2),sku:product.sku,stock:product.stock,
+      variants:product.variants.map(v=>({...v,price:v.price.toFixed(2)}))
+    });
+    advertise(res,url);
+    if(wantsMarkdown(req)){res.type('text/markdown').send(copy.md);return;}
+    const html = renderSeoIndex({ title, description, url, image, type: 'product', schema,body:copy.html });
     if (!html) {
       res.status(500).send('Production build missing dist/index.html. Run npm run build.');
       return;
@@ -1255,40 +1308,21 @@ function attachFrontendRoutes(app: express.Express) {
       const pathname = req.path.replace(/\/+$/, '') || '/';
       const isPrivate = pathname === '/checkout' || pathname === '/account' || pathname === '/track-order' ||
         pathname.startsWith('/admin') || pathname.startsWith('/order/');
-      const page = pathname === '/'
-        ? {
-            title: 'Thingly | Aesthetic Room Decor & Ambient Lighting',
-            description: 'Shop curated lifestyle objects, ambient lighting, kinetic desk sculptures, and thoughtful room decor from Thingly Bangladesh.',
-            url: `${siteOrigin}/`,
-          }
-        : pathname === '/shop'
-          ? {
-              title: 'Shop Lifestyle Objects & Ambient Lighting | Thingly',
-              description: 'Browse ambient lighting, kinetic desk objects, and curated decor from Thingly. Delivery across Bangladesh.',
-              url: `${siteOrigin}/shop`,
-            }
-          : pathname === '/about'
-            ? {
-                title: 'About Thingly | Thoughtful Objects for Everyday Spaces',
-                description: 'Learn about Thingly and our collection of expressive lifestyle objects, ambient lighting, and room decor.',
-                url: `${siteOrigin}/about`,
-              }
-            : {
-                title: isPrivate ? 'Thingly | Your Store' : 'Thingly | Page not found',
-                description: 'Shop curated lifestyle objects, ambient lighting, kinetic desk sculptures, and thoughtful room decor from Thingly Bangladesh.',
-                url: `${siteOrigin}${pathname}`,
-              };
+      const heading=pathname==='/checkout'?'Checkout':pathname==='/account'?'Your account':
+        pathname==='/track-order'?'Track your order':pathname.startsWith('/admin')?'Administrator access':
+        pathname.startsWith('/order/')?'Order confirmation':'Page not found';
+      const page={title:heading+' | Thingly',description:heading,url:siteOrigin+pathname};
       const html = renderSeoIndex({
         ...page,
         image: `${siteOrigin}/products/hero_starry_projector_1797063300249.jpg`,
         type: 'website',
-        indexable: !isPrivate && (pathname === '/' || pathname === '/shop' || pathname === '/about'),
+        indexable: false,
       });
       if (!html) {
         serveBuiltDist(res);
         return;
       }
-      if (!isPrivate && !['/', '/shop', '/about'].includes(pathname)) res.status(404);
+      if (!isPrivate) res.status(404);
       res.type('html').send(html);
     });
     return;

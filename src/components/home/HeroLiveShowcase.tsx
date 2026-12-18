@@ -78,12 +78,12 @@ export function HeroLiveShowcase({
             )}
           </div>
 
-          <h1
+          <h2
             key={current.id}
             className="font-display text-3xl sm:text-4xl lg:text-[42px] font-bold text-[#111827] leading-[1.12] tracking-tight text-balance transition-opacity duration-300"
           >
             {current.title}
-          </h1>
+          </h2>
           <p className="mt-4 text-base text-gray-600 leading-relaxed max-w-md">
             {current.subtitle}
           </p>

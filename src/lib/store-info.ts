@@ -1,0 +1,63 @@
+export const storeOrigin='https://thingly.store';
+export const homeTitle='Thingly Bangladesh | Ambient lighting and room decor';
+export const intro='Shop ambient lamps, kinetic desk sculptures and everyday objects for your home or workspace. Thingly delivers across Bangladesh. Compare prices in taka, choose a variant and check availability before ordering.';
+export const infoPages={
+  '/about':{
+    title:'About Thingly',
+    description:'Thingly is an online store for ambient lighting, room decor and desk accessories in Bangladesh.',
+    sections:[
+      ['Our collection','Explore projection lamps, desk lighting and moving sculptures. Check each listing for dimensions, finishes and the options available to order.'],
+      ['Shopping with us','Choose cash on delivery or submit a bKash payment for verification. Keep your order number for support and order tracking.'],
+    ]
+  },
+  '/contact':{
+    title:'Contact Thingly',
+    description:'Ask about a product, check an order or get help with a delivery anywhere in Bangladesh.',
+    sections:[
+      ['Product advice','Tell us which product you are considering and what you need to know. Include the product link and the variant if there is one.'],
+      ['Orders and returns','Email us from your checkout address. Include your order number and a short description of the issue. For a damaged item, include a photo if possible.'],
+      ['Keep your details safe','Never send passwords, PINs, verification codes or payment credentials. Use the checkout form for payment details.'],
+    ]
+  },
+  '/terms':{
+    title:'Terms of sale',
+    description:'How ordering, payment, delivery and returns work when you shop at Thingly.',
+    sections:[
+      ['Products and prices','Prices are in Bangladeshi taka (BDT). Check your selected variant, quantity, discount, delivery charge and total before submitting an order. Availability is checked at checkout.'],
+      ['Payment and confirmation','Pay on delivery or follow the bKash instructions at checkout. Online payments are checked manually. Allow up to one hour for confirmation. An order number or invoice alone does not confirm payment.'],
+      ['Shipping and returns','We deliver within Bangladesh. Enter an accurate delivery address and phone number. For changes, a cancellation or a return under our 30-day studio trial, contact us with your order number for instructions before sending items back.'],
+      ['Invoices and tracking','Download your PDF after checkout. Sign in with the verified email used for the purchase to see your orders and invoices later.'],
+    ]
+  }
+} as const;
+export function infoPage(path:string){
+  return Object.hasOwn(infoPages,path)?infoPages[path as keyof typeof infoPages]:undefined;
+}
+export const profiles=[
+  {name:'Instagram',url:'https://www.instagram.com/thingly.bd/'},
+  {name:'Facebook',url:'https://www.facebook.com/profile.php?id=61597179855289'}
+];
+export function contactEmail(value?:string){
+  return value && /^[\w.+-]+@[\w.-]+\.[a-z]{2,}$/i.test(value.trim())?value.trim():'concierge@thingly.store';
+}
+export type PublicItem={title:string;slug:string;basePrice:number;stock:number;images:string[]};
+export function storeGraph(path:string,items:PublicItem[],email?:string,origin=storeOrigin){
+  const org=origin+'/#organization';
+  const site=origin+'/#website';
+  const sameAs=profiles.map(p=>p.url);
+  const page=infoPage(path);
+  const graph:Record<string,unknown>[]=[
+    {'@type':'Organization','@id':org,name:'Thingly',url:origin+'/',logo:origin+'/thingly_favicon.jpeg',
+      description:infoPages['/about'].description,email:contactEmail(email),areaServed:{'@type':'Country',name:'Bangladesh'},
+      contactPoint:{'@type':'ContactPoint',contactType:'customer support',email:contactEmail(email),url:origin+'/contact'},
+      ...(sameAs.length?{sameAs}:{})},
+    {'@type':'WebSite','@id':site,url:origin+'/',name:'Thingly',publisher:{'@id':org}},
+    {'@type':path==='/about'?'AboutPage':path==='/contact'?'ContactPage':path==='/shop'?'CollectionPage':'WebPage',
+      url:origin+path,name:page?.title??(path==='/'?homeTitle:'Shop Thingly'),isPartOf:{'@id':site},about:{'@id':org},
+      ...(items.length?{mainEntity:{'@id':origin+path+'#products'}}:{})}
+  ];
+  if(items.length)graph.push({'@type':'ItemList','@id':origin+path+'#products',itemListElement:items.map((p,index)=>({
+    '@type':'ListItem',position:index+1,name:p.title,url:origin+'/product/'+encodeURIComponent(p.slug)
+  }))});
+  return {'@context':'https://schema.org','@graph':graph};
+}
