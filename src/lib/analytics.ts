@@ -59,7 +59,10 @@ async function getBrowserAnalytics(): Promise<Analytics | null> {
     analyticsPromise = isSupported()
       .then((supported) =>
         supported
-          ? initializeAnalytics(firebaseApp, { config: { send_page_view: false } })
+          ? initializeAnalytics(firebaseApp, { config: {
+              send_page_view: false,
+              cookie_flags: window.location.protocol === 'https:' ? 'SameSite=Lax;Secure' : 'SameSite=Lax',
+            } })
           : null,
       )
       .catch(() => null);

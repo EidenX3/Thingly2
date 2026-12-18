@@ -1,11 +1,15 @@
 @import "tailwindcss";
+@import "@fontsource-variable/plus-jakarta-sans/wght.css";
+@import "@fontsource-variable/dm-sans/standard.css";
+@import "@fontsource-variable/dm-sans/standard-italic.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
 
 @layer base {
   :root,
   html[data-theme='grey'] {
-    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --font-display: 'Plus Jakarta Sans Variable', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans Variable', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
 
     --bg-canvas: #E4E7EC;
     --bg-surface: #F3F4F6;

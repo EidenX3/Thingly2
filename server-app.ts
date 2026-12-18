@@ -231,8 +231,8 @@ export function createApp() {
       contentSecurityPolicy: IS_PRODUCTION ? {directives:{
         defaultSrc:["'self'"], baseUri:["'none'"], frameAncestors:["'none'"], objectSrc:["'none'"],
         scriptSrc:["'self'",'https://apis.google.com','https://www.gstatic.com','https://www.googletagmanager.com','https://www.google-analytics.com'],
-        styleSrc:["'self'","'unsafe-inline'",'https://fonts.googleapis.com'],
-        fontSrc:["'self'",'data:','https://fonts.gstatic.com'],
+        styleSrc:["'self'","'unsafe-inline'"],
+        fontSrc:["'self'",'data:'],
         imgSrc:["'self'",'https:','data:','blob:'],mediaSrc:["'self'",'https:','blob:','data:'],
         connectSrc:["'self'",'https://*.googleapis.com','https://*.google-analytics.com','https://*.analytics.google.com',
           'https://*.googletagmanager.com','https://*.firebaseapp.com','https://www.gstatic.com','https://accounts.google.com'],

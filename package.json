@@ -28,6 +28,9 @@
     "admin:create": "tsx scripts/create-admin.ts"
   },
   "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@fontsource/noto-sans-bengali": "^5.3.1",
     "@google/genai": "^2.4.0",
     "@prisma/client": "^6.19.3",

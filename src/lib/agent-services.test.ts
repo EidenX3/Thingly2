@@ -32,7 +32,7 @@ test('agent discovery, A2A lookup and least-privilege catalog registration',asyn
       headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})}});
     const doc=await (await get('/auth.md')).text();
     assert.match(doc,/^# auth\.md/);
-    assert.ok(doc.includes('POST /agent-auth HTTP/1.1') && doc.includes('"register_uri": "'+storeOrigin+'/agent-auth"'));
+    assert.ok(doc.includes('POST /agent/auth HTTP/1.1') && doc.includes('"register_uri": "'+storeOrigin+'/agent/auth"'));
     const catalog=await get('/.well-known/api-catalog');
     assert.match(catalog.headers.get('content-type')!,/application\/linkset\+json/);
     const {linkset}=await catalog.json();
@@ -51,7 +51,7 @@ test('agent discovery, A2A lookup and least-privilege catalog registration',asyn
     const payload={identity_type:'anonymous',scope:'catalog:read'};
     assert.equal((await post('/agent-auth',{...payload,scope:'manage_orders'})).status,400);
     assert.equal((await post('/agent-auth',{...payload,userId:'customer'})).status,400);
-    const issued=await post('/agent-auth',payload);
+    const issued=await post('/agent/auth',payload);
     assert.equal(issued.status,201);
     assert.equal(issued.headers.get('cache-control'),'no-store');
     const {access_token:token}=await issued.json();

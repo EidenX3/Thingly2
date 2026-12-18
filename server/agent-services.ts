@@ -33,13 +33,15 @@ const card={
 };
 const authDoc=[
   '# auth.md — Thingly agent registration','',
-  '## Register an agent',
-  'AI agents can register for read-only access to the public product catalog at '+base+'/agent-auth.',
+  '## Agent registration',
+  'AI agents can register for read-only access to the public product catalog at '+base+'/agent/auth.',
   'Use anonymous registration to obtain a short-lived bearer token. Do not send customer data.',
   'MCP and A2A searches are public. There is no account linking or delegated access.',
-  '','```http','POST /agent-auth HTTP/1.1','Host: thingly.store','Content-Type: application/json','','{"identity_type":"anonymous","scope":"catalog:read"}','```','',
-  '## Registration metadata for the standalone catalog API',
-  '```json',JSON.stringify({register_uri:base+'/agent-auth',identity_types_supported:['anonymous'],
+  '','```http','POST /agent/auth HTTP/1.1','Host: thingly.store','Content-Type: application/json','','{"identity_type":"anonymous","scope":"catalog:read"}','```','',
+  '## Registration methods',
+  'POST '+base+'/agent/auth with anonymous identity. The original POST /agent-auth endpoint is also supported.',
+  'The agent_auth metadata below describes the supported credential type and scope.',
+  '```json',JSON.stringify({register_uri:base+'/agent/auth',identity_types_supported:['anonymous'],
     anonymous:{credential_types_supported:['access_token']},scopes_supported:['catalog:read'],
     revocation_uri:base+'/agent-auth/revoke'},null,2),'```','',
   'A successful registration returns HTTP 201 with access_token, token_type Bearer, scope catalog:read and expires_in 600 (seconds).',
@@ -65,7 +67,7 @@ const spec={
   openapi:'3.1.0',info:{title:'Thingly public product APIs',version:'1.0.0'},servers:[{url:base}],
   components:{securitySchemes:{catalogToken:{type:'http',scheme:'bearer'}}},
   paths:{
-    '/agent-auth':{post:{summary:'Issue a ten-minute public catalog token',requestBody:body({type:'object',
+    '/agent/auth':{post:{summary:'Issue a ten-minute public catalog token',requestBody:body({type:'object',
       additionalProperties:false,required:['identity_type','scope'],properties:{identity_type:{const:'anonymous'},scope:{const:'catalog:read'}}}),
       responses:{201:{description:'Short-lived bearer credential'}}}},
     '/agent-auth/revoke':{post:{summary:'Revoke this credential',security:bearer,responses:{204:{description:'Revoked'}}}},
@@ -97,7 +99,7 @@ export function registerAgentServices(app:Express,getDb:()=>PrismaClient){
   // Opaque capabilities live in this single server process. Never link them to Firebase or a store user.
   const tokens=new Map<string,number>();
   const limiter=(limit:number)=>rateLimit({windowMs:60000,limit,standardHeaders:true,legacyHeaders:false});
-  app.post('/agent-auth',limiter(5),(req,res)=>{
+  app.post(['/agent/auth','/agent-auth'],limiter(5),(req,res)=>{
     res.set('Cache-Control','no-store');
     if(!registration.safeParse(req.body).success)return res.status(400).json({error:'Expected anonymous catalog:read registration'});
     const now=Date.now();
