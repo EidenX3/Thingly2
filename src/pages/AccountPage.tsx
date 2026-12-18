@@ -1,3 +1,4 @@
+import { ShippingLocation } from '../components/ShippingLocation.tsx';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ImagePlus,
@@ -55,7 +56,8 @@ export function AccountPage() {
   const [fullName, setFullName] = useState(user?.displayName || '');
   const [phone, setPhone] = useState('');
   const [line1, setLine1] = useState('');
-  const [city, setCity] = useState('');
+  const [district,setDistrict]=useState('');
+  const [thana, setThana] = useState('');
   const [stateRegion, setStateRegion] = useState('');
   const [postalCode, setPostalCode] = useState('');
 
@@ -171,7 +173,7 @@ export function AccountPage() {
         fullName,
         phone,
         line1,
-        city,
+        city: thana, district,
         state: stateRegion,
         postalCode,
         country: FIXED_CHECKOUT_COUNTRY,
@@ -184,7 +186,8 @@ export function AccountPage() {
     }
     setAddresses(data.addresses);
     setLine1('');
-    setCity('');
+    setDistrict('');
+    setThana('');
     setStateRegion('');
     setPostalCode('');
     toast('Address saved.');
@@ -550,7 +553,7 @@ export function AccountPage() {
                         {addr.line1}
                         {addr.line2 ? `, ${addr.line2}` : ''}
                         <br />
-                        {addr.city}, {addr.state} {addr.postalCode}, {addr.country}
+                        {[addr.city,addr.district].filter(Boolean).join(', ')}, {addr.state} {addr.postalCode}, {addr.country}
                       </p>
                     </div>
                     <button
@@ -606,31 +609,14 @@ export function AccountPage() {
                 placeholder="Street Address"
                 className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg"
               />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  required
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  placeholder="City"
-                  className="px-3 py-2 text-sm border border-gray-300 rounded-lg"
-                />
-                <input
-                  type="text"
-                  required
-                  value={stateRegion}
-                  onChange={(e) => setStateRegion(e.target.value)}
-                  placeholder="State"
-                  className="px-3 py-2 text-sm border border-gray-300 rounded-lg"
-                />
-              </div>
+              <div className="grid gap-3"><ShippingLocation division={stateRegion} district={district} thana={thana} onChange={(division,nextDistrict,thana)=>{setStateRegion(division);setDistrict(nextDistrict);setThana(thana);}} /></div>
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
                   required
                   value={postalCode}
                   onChange={(e) => setPostalCode(e.target.value)}
-                  placeholder="Postal Code (1205)"
+                  aria-label="Postal Code" autoComplete="postal-code" inputMode="numeric" placeholder="Postal Code (1205)"
                   className="px-3 py-2 text-sm border border-gray-300 rounded-lg"
                 />
                 <input

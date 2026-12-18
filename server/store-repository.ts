@@ -1671,6 +1671,7 @@ export class StoreRepository {
       phone?: string;
       line1?: string;
       line2?: string;
+      district?: string;
       city?: string;
       state?: string;
       postalCode?: string;
@@ -1697,6 +1698,7 @@ export class StoreRepository {
           phone: input.phone!.trim().slice(0, 32),
           addressLine: input.line1!.trim().slice(0, 255),
           addressLine2: input.line2?.trim().slice(0, 255) || null,
+          district: input.district,
           city: input.city!.trim().slice(0, 100),
           area: input.state!.trim().slice(0, 100),
           postalCode: input.postalCode!.trim().slice(0, 32),

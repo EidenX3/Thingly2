@@ -230,6 +230,7 @@ model Address {
   phone         String   @db.VarChar(32)
   addressLine   String   @db.VarChar(255)
   addressLine2  String?  @db.VarChar(255)
+  district      String?  @db.VarChar(100)
   city          String   @db.VarChar(100)
   area          String   @db.VarChar(100)
   postalCode    String   @db.VarChar(32)

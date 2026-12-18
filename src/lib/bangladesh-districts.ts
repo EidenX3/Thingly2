@@ -1,3 +1,4 @@
+import {thanas} from './thanas.ts';
 export const bangladeshDistricts: Record<string, readonly string[]> = {
   Dhaka: ['Dhaka','Faridpur','Gazipur','Gopalganj','Kishoreganj','Madaripur','Manikganj','Munshiganj','Narayanganj','Narsingdi','Rajbari','Shariatpur','Tangail'],
   Chattogram: ['Bandarban','Brahmanbaria','Chandpur','Chattogram','Cumilla',"Cox's Bazar",'Feni','Khagrachhari','Lakshmipur','Noakhali','Rangamati'],
@@ -8,3 +9,8 @@ export const bangladeshDistricts: Record<string, readonly string[]> = {
   Rangpur: ['Dinajpur','Gaibandha','Kurigram','Lalmonirhat','Nilphamari','Panchagarh','Rangpur','Thakurgaon'],
   Mymensingh: ['Jamalpur','Mymensingh','Netrokona','Sherpur'],
 };
+
+// The existing city column holds the selected thana for new addresses.
+export function validLocation({state,district,city}:{state:string;district?:string;city:string}) {
+  return !!district && Object.hasOwn(bangladeshDistricts,state) && bangladeshDistricts[state].includes(district) && thanas[district].includes(city);
+}

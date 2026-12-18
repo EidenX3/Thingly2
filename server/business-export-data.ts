@@ -40,7 +40,7 @@ const sources: Record<RecordDataset, Source> = {
   customers: { table: 'users', permission: 'manage_customers', date: 'r.createdAt',
     fields: 'id,accountStatus,createdAt,updatedAt', sensitive: 'fullName,email,phone', where: "r.role='CUSTOMER'" },
   addresses: { table: 'addresses', permission: 'manage_customers', date: 'r.createdAt',
-    fields: 'id,userId,city,area,country,isDefault,createdAt,updatedAt', sensitive: 'label,recipientName,phone,addressLine,addressLine2,postalCode' },
+    fields: 'id,userId,city,district,area,country,isDefault,createdAt,updatedAt', sensitive: 'label,recipientName,phone,addressLine,addressLine2,postalCode' },
   categories: { table: 'categories', permission: 'manage_categories',
     fields: 'id,name,slug,description,createdAt,updatedAt' },
   products: { table: 'products', permission: 'manage_products',

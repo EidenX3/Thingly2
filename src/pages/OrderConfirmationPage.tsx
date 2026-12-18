@@ -154,7 +154,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
               {order.shippingAddress.line1}
               {order.shippingAddress.line2 ? `, ${order.shippingAddress.line2}` : ''}
               <br />
-              {order.shippingAddress.city}, {order.shippingAddress.state}{' '}
+              {[order.shippingAddress.city,order.shippingAddress.district].filter(Boolean).join(', ')}, {order.shippingAddress.state}{' '}
               {order.shippingAddress.postalCode}
               <br />
               {order.shippingAddress.country}

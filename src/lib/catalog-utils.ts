@@ -1,3 +1,4 @@
+import {validLocation} from './bangladesh-districts.ts';
 import type {
   AnalyticsSummary,
   CartItem,
@@ -315,8 +316,8 @@ export function validateCheckoutInput(payload: CheckoutPayload): Record<string, 
   if (!addr.line1 || addr.line1.trim().length < 4) {
     errors.line1 = 'Street address is required.';
   }
-  if (!addr.city || addr.city.trim().length < 2) {
-    errors.city = 'City is required.';
+  if (!validLocation(addr)) {
+    errors.city = 'Select a division, district and thana.';
   }
   if (!addr.state || addr.state.trim().length < 2) {
     errors.state = 'Division or area is required.';

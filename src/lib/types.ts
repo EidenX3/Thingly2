@@ -20,6 +20,7 @@ export interface Address {
   phone: string;
   line1: string;
   line2?: string;
+  district?: string;
   city: string;
   state: string;
   postalCode: string;

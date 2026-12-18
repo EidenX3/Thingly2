@@ -1,0 +1,1 @@
+ALTER TABLE `addresses` ADD COLUMN `district` VARCHAR(100) NULL;

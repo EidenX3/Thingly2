@@ -1,3 +1,4 @@
+import { validLocation } from '../src/lib/bangladesh-districts.ts';
 import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import { isValidBangladeshPhoneNumber } from '../src/lib/catalog-utils.ts';
@@ -71,10 +72,10 @@ export const bodySchemas = {
       line2: z.string().max(255).optional(),
       city: z.string().trim().min(2).max(100),
       state: z.string().trim().min(2).max(100),
-      district: z.string().trim().min(2).max(100).optional(),
+      district: z.string().trim().min(2).max(100),
       postalCode: z.string().trim().min(3).max(32),
       country: z.string().max(80).optional(),
-    }),
+    }).refine(validLocation,'Choose a valid division, district and thana.'),
     shippingMethod: z.enum(['STANDARD', 'EXPRESS']).optional(),
     paymentMethod: z.enum(['ONLINE', 'COD']),
     bkashNumber: phone.optional(),
@@ -137,11 +138,12 @@ export const bodySchemas = {
     phone,
     line1: z.string().trim().min(4).max(255),
     line2: z.string().max(255).optional(),
+    district: z.string().trim().min(2).max(100),
     city: z.string().trim().min(2).max(100),
     state: z.string().trim().min(2).max(100),
     postalCode: z.string().trim().min(3).max(32),
     country: z.literal('Bangladesh').optional(),
-  }),
+  }).refine(validLocation,'Choose a valid division, district and thana.'),
   profile: z.object({ displayName: z.string().trim().min(2).max(120), phone: phone.optional() }),
   review: z.object({
     productId: id,

@@ -452,7 +452,7 @@ export function AdminOrders({
                 <br />
                 {selectedOrder.shippingAddress.line1}
                 <br />
-                {selectedOrder.shippingAddress.city}, {selectedOrder.shippingAddress.state}{' '}
+                {[selectedOrder.shippingAddress.city,selectedOrder.shippingAddress.district].filter(Boolean).join(', ')}, {selectedOrder.shippingAddress.state}{' '}
                 {selectedOrder.shippingAddress.postalCode}, {selectedOrder.shippingAddress.country}
               </p>
               {selectedOrder.paymentMethod === 'ONLINE' && (
