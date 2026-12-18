@@ -65,6 +65,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
   const [reviewAuthor, setReviewAuthor] = useState(user?.displayName || '');
   const mine=useMyReviews(authToken);
   const ownReview=mine.items.find(r=>r.productId===product?.id);
+  const [anonymous,setAnonymous]=useState(false);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewMedia, setReviewMedia] = useState<ReviewMediaItem[]>([]);
@@ -73,6 +74,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
 
   useEffect(()=>{
     setReviewAuthor(ownReview?.authorName||user?.displayName||'');
+    setAnonymous(ownReview?.anonymous??false);
     setReviewRating(ownReview?.rating??5);
     setReviewComment(ownReview?.comment??'');
     setReviewMedia(ownReview?.media??[]);
@@ -217,6 +219,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
         headers,
         body: JSON.stringify({
           productId: product.id,
+          anonymous,
           authorName: reviewAuthor || user.displayName || 'Verified Buyer',
           rating: reviewRating,
           comment: reviewComment,
@@ -620,6 +623,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                         </div>
                       ) : (
                         <form onSubmit={handleReviewSubmit} className="space-y-3">
+              <label className="flex items-start gap-2 text-sm text-gray-700"><input className="mt-1 accent-indigo-600" type="checkbox" checked={anonymous} onChange={e=>setAnonymous(e.target.checked)}/><span>Hide my full name <small className="block text-gray-500">Only the first and last letters will appear, like Fa***id. Your comment and media remain visible.</small></span></label>
                           <h3 className="text-xs font-semibold text-gray-900">
                             {ownReview?'Edit your review':'Write a Verified Buyer Review'}
                           </h3>

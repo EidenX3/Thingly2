@@ -62,14 +62,7 @@ export function phoneNumbersMatch(
 
 export const FIXED_CHECKOUT_COUNTRY = 'Bangladesh';
 export const BKASH_SEND_MONEY_NUMBER = '01798086775';
-export const ORDER_TRACKING_OTP = '111';
 
-export function verifyOrderTrackingOtp(
-  otp: string | undefined | null,
-  expectedOtp: string = ORDER_TRACKING_OTP,
-): boolean {
-  return String(otp ?? '').trim() === expectedOtp;
-}
 
 export function findOrdersByPhone(
   orders: Order[],

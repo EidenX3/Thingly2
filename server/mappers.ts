@@ -203,6 +203,7 @@ export function mapReviewToDto(review: PrismaReview & { media?: PrismaReviewMedi
     id: review.id,
     productId: review.productId,
     userId: review.userId ?? 'curated-admin',
+    anonymous: review.anonymous,
     authorName: review.authorName,
     rating: review.rating,
     comment: review.comment,
@@ -210,7 +211,7 @@ export function mapReviewToDto(review: PrismaReview & { media?: PrismaReviewMedi
     photos: imageUrls.length > 0 ? imageUrls : undefined,
     media: rawMedia.length > 0 ? rawMedia : undefined,
     featuredOnHome: review.featuredOnHome,
-    verifiedPurchase: review.verifiedPurchase,
+    verifiedPurchase: review.customerSubmission === true && review.verifiedPurchase,
     status:
       review.status === 'APPROVED'
         ? 'approved'

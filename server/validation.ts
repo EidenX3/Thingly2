@@ -93,12 +93,8 @@ export const bodySchemas = {
       quantity: z.coerce.number().int().min(1).max(99),
     })).min(1).max(50),
   }),
-  tracking: z.object({ phone, otp: z.string().trim().min(1).max(32) }),
   cartSession: z.object({
     items: z.array(z.object({ productId: id, variantId: id.optional(), quantity: z.coerce.number().int().min(1).max(99) })).max(50),
-    customerName: z.string().trim().min(2).max(120).optional(),
-    customerEmail: email.optional(),
-    customerPhone: phone.optional(),
   }),
   cartEvent: z.object({
     eventKey: z.string().trim().min(8).max(80).regex(/^[A-Za-z0-9_-]+$/),
@@ -109,9 +105,6 @@ export const bodySchemas = {
     productId: id.optional(),
     variantId: id.optional(),
     quantity: z.coerce.number().int().min(0).max(99).optional(),
-    customerName: z.string().trim().min(2).max(120).optional(),
-    customerEmail: email.optional(),
-    customerPhone: phone.optional(),
   }).superRefine((event, ctx) => {
     if (['ITEM_ADDED', 'QUANTITY_CHANGED', 'ITEM_REMOVED', 'PRODUCT_VIEWED', 'SEARCH_PRODUCT_OPENED', 'WISHLIST_ADDED'].includes(event.type) && !event.productId) {
       ctx.addIssue({ code: 'custom', path: ['productId'], message: 'A product is required for this cart event.' });
@@ -147,6 +140,7 @@ export const bodySchemas = {
   profile: z.object({ displayName: z.string().trim().min(2).max(120), phone: phone.optional() }),
   review: z.object({
     productId: id,
+    anonymous: z.boolean().optional(),
     authorName: z.string().max(120).optional(),
     rating: z.coerce.number().int().min(1).max(5),
     comment: z.string().trim().min(1).max(10000),
@@ -165,7 +159,7 @@ export const bodySchemas = {
   paymentDecision: z.object({ decision: z.enum(['PAID', 'REJECTED']), notes: z.string().max(255).optional() }),
   couponCreate: z.object({ code: z.string().trim().min(1).max(60), type: z.enum(['PERCENT', 'FIXED']), value: z.coerce.number().finite().positive().max(9999999999), minOrderValue: z.coerce.number().finite().nonnegative().max(9999999999).optional(), maximumDiscount: z.coerce.number().finite().nonnegative().max(9999999999).optional(), usageLimit: z.coerce.number().int().positive().max(2147483647).optional(), expiresAt: z.string().datetime().optional(), active: z.boolean().optional() }),
   couponUpdate: z.object({ code: z.string().trim().min(1).max(60).optional(), type: z.enum(['PERCENT', 'FIXED']).optional(), value: z.coerce.number().finite().positive().max(9999999999).optional(), minOrderValue: z.coerce.number().finite().nonnegative().max(9999999999).optional(), maximumDiscount: z.coerce.number().finite().nonnegative().max(9999999999).nullable().optional(), usageLimit: z.coerce.number().int().positive().max(2147483647).optional(), expiresAt: z.string().datetime().nullable().optional(), active: z.boolean().optional() }),
-  adminReview: z.object({ productId: id, authorName: z.string().trim().min(1).max(120), rating: z.coerce.number().int().min(1).max(5), comment: z.string().trim().min(1).max(10000), status: z.enum(['approved', 'pending', 'hidden']).optional(), featuredOnHome: z.boolean().optional(), verifiedPurchase: z.boolean().optional(), media: z.array(z.object({ type: z.enum(['image', 'video']), url: mediaUrl })).max(4).optional() }),
+  adminReview: z.object({ productId: id, authorName: z.string().trim().min(1).max(120), rating: z.coerce.number().int().min(1).max(5), comment: z.string().trim().min(1).max(10000), status: z.enum(['approved', 'pending', 'hidden']).optional(), featuredOnHome: z.boolean().optional(), media: z.array(z.object({ type: z.enum(['image', 'video']), url: mediaUrl })).max(4).optional() }),
   reviewUpdate: z.object({ status: z.enum(['approved', 'pending', 'hidden']).optional(), featuredOnHome: z.boolean().optional() }),
   settings: z.record(z.string(), z.unknown()),
   tagRules: z.record(z.string(), z.unknown()),

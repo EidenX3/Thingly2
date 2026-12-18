@@ -1,3 +1,4 @@
+import { InvoiceButton } from '../components/InvoiceButton.tsx';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Package, Truck } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
@@ -53,6 +54,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           Sign in with the verified email used at checkout to view your order history.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3">
+          <InvoiceButton orderNumber={orderNumber}/>
           <button
             type="button"
             onClick={() => navigate('/track-order')}
@@ -96,6 +98,8 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           </div>
         </div>
 
+        <InvoiceButton orderNumber={order.orderNumber}/>
+        {!authToken && <p className="text-xs text-gray-500">Download your invoice now, or sign in with your verified checkout email later.</p>}
         {order.paymentMethod === 'ONLINE' &&
           (order.paymentStatus === 'PENDING' || order.paymentStatus === 'PENDING_VERIFICATION') && (
           <div
@@ -229,7 +233,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
             onClick={() => navigate('/track-order')}
             className="px-5 py-2.5 rounded-lg border border-gray-300 text-sm font-semibold text-gray-800 hover:bg-gray-50"
           >
-            Track Order (Phone & OTP)
+            Track Order
           </button>
         </div>
       </div>

@@ -280,6 +280,7 @@ export function AdminOrders({
       expectedRefundedAmount: canVerifyPayments && refundAmount ? selectedOrder.refundedAmount : undefined,
     };
     if (canVerifyPayments && paymentStatus !== selectedOrder.paymentStatus) {
+      if(paymentStatus==='REJECTED' && !window.confirm('Reject payment, cancel this order and restore its stock?')) return;
       payload.paymentStatus = paymentStatus;
     }
 
@@ -304,6 +305,7 @@ export function AdminOrders({
 
   const handlePaymentDecision = async (decision: 'PAID' | 'REJECTED') => {
     if (!selectedOrder) return;
+    if(decision==='REJECTED' && !window.confirm('Reject payment, cancel this order and restore its stock?')) return;
     const res = await fetch(`/api/admin/payments/${selectedOrder.id}/verify`, {
       method: 'POST',
       headers: {
@@ -878,7 +880,6 @@ export function AdminReviews({
   const [rating, setRating] = useState(5);
   const [status, setStatus] = useState<'approved' | 'pending' | 'hidden'>('approved');
   const [comment, setComment] = useState('');
-  const [verifiedPurchase, setVerifiedPurchase] = useState(true);
   const [featuredOnHome, setFeaturedOnHome] = useState(true);
   const [media, setMedia] = useState<ReviewMediaItem[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
@@ -936,7 +937,6 @@ export function AdminReviews({
           rating,
           status,
           comment,
-          verifiedPurchase,
           featuredOnHome,
           media,
         }),
@@ -950,7 +950,6 @@ export function AdminReviews({
       setRating(5);
       setStatus('approved');
       setComment('');
-      setVerifiedPurchase(true);
       setFeaturedOnHome(true);
       setMedia([]);
       setComposerOpen(false);
@@ -1103,15 +1102,7 @@ export function AdminReviews({
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
             <div className="flex flex-wrap items-center gap-4">
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-gray-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={verifiedPurchase}
-                  onChange={(e) => setVerifiedPurchase(e.target.checked)}
-                  className="accent-[#4F46E5]"
-                />
-                <span>Verified Buyer badge</span>
-              </label>
+              <span className="text-xs">Curated reviews do not receive a verified purchase badge.</span>
               <label className="inline-flex items-center gap-2 text-xs font-medium text-gray-800 cursor-pointer">
                 <input
                   type="checkbox"

@@ -1,3 +1,4 @@
+import {maskedName} from './storefront-privacy.ts';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import type { AnalyticsDateRange } from './business-analytics.ts';
 import { recordDatasets, type ExportFilters, type RecordDataset } from '../src/lib/business-export-options.ts';
@@ -84,7 +85,7 @@ const sources: Record<RecordDataset, Source> = {
   couponRedemptions: { table: 'coupon_redemptions', permission: 'manage_coupons', date: 'r.createdAt',
     fields: 'id,couponId,orderId,code,discount,createdAt' },
   reviews: { table: 'reviews', permission: 'manage_reviews', date: 'r.createdAt',
-    fields: 'id,productId,rating,verifiedPurchase,status,createdAt,updatedAt', sensitive: 'authorName,userId' },
+    fields: 'id,productId,rating,verifiedPurchase,anonymous,status,createdAt,updatedAt', sensitive: 'authorName,userId' },
   reviewMedia: { table: 'review_media', permission: 'manage_reviews', date: 'parent.createdAt',
     join: 'JOIN reviews parent ON parent.id=r.reviewId', fields: 'id,reviewId,type,url,sortOrder,createdAt' },
 };
@@ -220,6 +221,12 @@ export function operationalDataset(db: PrismaClient, dataset: RecordDataset, ran
           ORDER BY ${Prisma.join(key.map(column))} LIMIT 500
         `);
         if (!rows.length) break;
+        if(dataset==='reviews'){
+          for(const row of rows) if(Number(row.anonymous)===1) {
+            if('authorName' in row) row.authorName=maskedName(String(row.authorName??''));
+            if('userId' in row) row.userId=null;
+          }
+        }
         cursor = key.map((field) => String(rows.at(-1)![field]));
         yield rows.map((row) => Object.fromEntries(Object.entries(row).map(([field, value]) => [
           field, typeof value === 'string' && ['url','referrer','landingPage'].includes(field)

@@ -1,3 +1,5 @@
+import { publicProduct, publicReview } from './storefront-privacy.ts';
+import {mailReady} from './receipts.ts';
 import crypto from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import {
@@ -12,12 +14,12 @@ import {
   normalizePhoneNumber,
   normalizeStoreSettings,
   normalizeTagRules,
-  phoneNumbersMatch,
+
   resolveProductBadge,
   slugify,
   validateCheckoutInput,
   validateCouponForSubtotal,
-  verifyOrderTrackingOtp,
+
 } from '../src/lib/catalog-utils.ts';
 import { INITIAL_STORE_SETTINGS } from '../src/lib/seed-data.ts';
 import type {
@@ -1064,24 +1066,19 @@ export class StoreRepository {
     return mapUserToProfile(user);
   }
 
-  async getStorefrontData(): Promise<{
-    categories: Category[];
-    products: Product[];
-    reviews: Review[];
-    settings: StoreSettings;
-  }> {
+  async getStorefrontData() {
     const [categories, products, reviews, settings] = await Promise.all([
       this.prisma.category.findMany({
         where: { status: 'ACTIVE' },
         orderBy: { sortOrder: 'asc' },
       }),
       this.prisma.product.findMany({
-        where: { status: 'ACTIVE' },
+        where: { status: 'ACTIVE', category:{status:'ACTIVE'} },
         orderBy: { createdAt: 'desc' },
         include: PRODUCT_RELATIONS,
       }),
       this.prisma.review.findMany({
-        where: { status: 'APPROVED' },
+        where: { status: 'APPROVED', product:{status:'ACTIVE',category:{status:'ACTIVE'}} },
         orderBy: { createdAt: 'desc' },
         include: { media: { orderBy: { sortOrder: 'asc' } } },
       }),
@@ -1098,8 +1095,8 @@ export class StoreRepository {
 
     return {
       categories: categories.map(mapCategoryToDto),
-      products: mappedProducts,
-      reviews: reviews.map(mapReviewToDto),
+      products: mappedProducts.map(publicProduct),
+      reviews: reviews.map(mapReviewToDto).map(publicReview),
       settings,
     };
   }
@@ -1122,6 +1119,7 @@ export class StoreRepository {
   }
 
   async createOrderCheckout(input: {
+    invoiceHash?: string;
     payload: CheckoutPayload;
     authUser?: UserProfile | null;
     cartSessionHash?: string;
@@ -1174,6 +1172,11 @@ export class StoreRepository {
         }
       }
 
+      if (input.invoiceHash) {
+        const recent=await tx.order.count({where:{createdAt:{gte:new Date(Date.now()-15*60000)},
+          OR:[{customerPhone:normalizedPhone},{customerEmail:cleanEmail}]}});
+        if(recent>=4) throw new AppError(429,'Too many recent orders. Please wait before placing another.');
+      }
       if (normalizedPayload.paymentMethod === 'ONLINE' && bkashTrx) {
         const duplicateTrx = await tx.payment.findFirst({
           where: {
@@ -1419,6 +1422,8 @@ export class StoreRepository {
       const created = await tx.order.create({
         data: {
           orderNumber: createOrderNumber(),
+          invoiceHash: authUser ? null : input.invoiceHash,
+          mailDue: mailReady() ? new Date() : null,
           idempotencyKey,
           userId: authUser?.uid ?? null,
           customerEmail: cleanEmail,
@@ -1594,32 +1599,6 @@ export class StoreRepository {
     }
   }
 
-  async trackOrdersByPhone(input: { phone?: string; otp?: string }): Promise<Order[]> {
-    if (process.env.NODE_ENV === 'production') {
-      throw new AppError(503, 'Guest tracking is unavailable. Sign in with the verified email used at checkout.');
-    }
-    const cleanPhone = normalizePhoneNumber(String(input.phone || ''));
-    if (!isValidBangladeshPhoneNumber(input.phone)) {
-      throw new AppError(400, 'Enter a valid Bangladesh mobile number used when ordering.');
-    }
-    if (!verifyOrderTrackingOtp(String(input.otp || ''), process.env.ORDER_TRACKING_OTP?.trim() || undefined)) {
-      throw new AppError(401, 'Invalid verification code. Please check the code and try again.');
-    }
-    const candidates = await this.prisma.order.findMany({
-      where: { customerPhone: cleanPhone },
-      include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
-      orderBy: { createdAt: 'desc' },
-    });
-    const matched = candidates
-      .map(mapOrderToDto)
-      .filter((ord) => phoneNumbersMatch(ord.shippingAddress.phone, cleanPhone));
-
-    if (matched.length === 0) {
-      throw new AppError(404, 'No orders found for this phone number.');
-    }
-    return matched;
-  }
-
   async lookupOrderForViewer(input: {
     orderNumber: string;
     authUser?: UserProfile | null;
@@ -1790,6 +1769,7 @@ export class StoreRepository {
     user: UserProfile,
     input: {
       productId?: string;
+      anonymous?: boolean;
       authorName?: string;
       rating?: number;
       comment?: string;
@@ -1835,6 +1815,7 @@ export class StoreRepository {
         storageKey:getStorageKeyFromUrl(item.url)??null,sortOrder,
       }));
       const fields={
+        anonymous:input.anonymous ?? existing?.anonymous ?? false,
         authorName:(input.authorName||existing?.authorName||user.displayName||'Verified Buyer').trim().slice(0,120),
         rating:ratingNum,comment,featuredOnHome:false,status:'PENDING' as const,
       };
@@ -2601,6 +2582,20 @@ export class StoreRepository {
         throw new AppError(409, 'Cancelled and delivered orders cannot change fulfillment status. Use a return for delivered items.');
       }
 
+      if (input.paymentStatus === 'PAID' && nextFulfillment === 'CANCELLED') {
+        throw new AppError(409,'Cannot approve a cancelled order.');
+      }
+      if (input.paymentStatus === 'REJECTED' && ['SHIPPED','DELIVERED'].includes(previousFulfillment)) {
+        throw new AppError(409,'Resolve dispatched orders manually before rejecting a payment.');
+      }
+      if (input.paymentStatus === 'REJECTED' && ['PENDING','PROCESSING'].includes(previousFulfillment)) {
+        nextFulfillment='CANCELLED';
+      }
+      if (order.paymentMethod==='ONLINE' && ['SHIPPED','DELIVERED'].includes(nextFulfillment)
+        && nextFulfillment!==previousFulfillment && (input.paymentStatus ?? order.paymentStatus)!=='PAID') {
+        throw new AppError(409,'Verify bKash payment before dispatch or delivery.');
+      }
+
       // Restore inventory if cancelling an active order
       if (previousFulfillment !== 'CANCELLED' && nextFulfillment === 'CANCELLED') {
         const settings = await this.loadSettingsFromDb(tx);
@@ -2933,7 +2928,7 @@ export class StoreRepository {
           rating: ratingNum,
           comment,
           featuredOnHome: input.featuredOnHome ?? sanitizedMedia.length > 0,
-          verifiedPurchase: input.verifiedPurchase ?? true,
+          verifiedPurchase: false,
           status: statusPrisma,
           media: {
             create: sanitizedMedia.map((item, sortOrder) => ({

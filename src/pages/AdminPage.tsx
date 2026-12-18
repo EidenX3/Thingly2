@@ -1,3 +1,4 @@
+import { Authenticator } from '../components/admin/Authenticator.tsx';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
@@ -247,6 +248,7 @@ export function AdminPage() {
             <h1 className="font-semibold text-gray-900">{activeNav.label}</h1>
           </div>
           <div className="flex items-center gap-3">
+            <Authenticator/>
             <span className="hidden sm:inline text-xs font-medium text-gray-600">{user.email}</span>
             <button
               type="button"

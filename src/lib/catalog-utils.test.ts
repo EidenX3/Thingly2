@@ -34,7 +34,6 @@ import {
   syncProductBadgesWithTagRules,
   validateCheckoutInput,
   validateCouponForSubtotal,
-  verifyOrderTrackingOtp,
 } from './catalog-utils.ts';
 import type { Category, Coupon, Order, Product, Review, StoreSettings } from './types.ts';
 
@@ -735,7 +734,7 @@ test('getEffectiveProductTags, collectAvailableCatalogTags, and filterAndSortPro
   assert.equal(customTagFiltered[0].id, customProducts[0].id);
 });
 
-test('phone normalization, tracking OTP 111 check, and findOrdersByPhone match BD/formatted phone numbers accurately', () => {
+test('phone normalization, and findOrdersByPhone match BD/formatted phone numbers accurately', () => {
   assert.equal(normalizePhoneNumber('+880 1711-000148'), '01711000148');
   assert.equal(normalizePhoneNumber('01711 000 148'), '01711000148');
   assert.equal(phoneNumbersMatch('+8801711000148', '01711-000148'), true);
@@ -743,11 +742,6 @@ test('phone normalization, tracking OTP 111 check, and findOrdersByPhone match B
   assert.equal(isValidBangladeshPhoneNumber('+880 1711-000148'), true);
   assert.equal(isValidBangladeshPhoneNumber('123456'), false);
 
-  assert.equal(verifyOrderTrackingOtp('111'), true);
-  assert.equal(verifyOrderTrackingOtp(' 111 '), true);
-  assert.equal(verifyOrderTrackingOtp('999'), false);
-  assert.equal(verifyOrderTrackingOtp(''), false);
-  assert.equal(verifyOrderTrackingOtp('834921', '834921'), true);
 
   const sampleOrders: Order[] = [
     {

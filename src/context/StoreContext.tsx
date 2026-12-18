@@ -1,3 +1,13 @@
+import {getMultiFactorResolver,TotpMultiFactorGenerator,type MultiFactorError} from 'firebase/auth';
+async function completeAuthenticator(error:unknown):Promise<UserCredential>{
+  if((error as {code?:string}).code!=='auth/multi-factor-auth-required') throw error;
+  const resolver=getMultiFactorResolver(requireFirebaseAuth(),error as MultiFactorError);
+  const hint=resolver.hints.find(h=>h.factorId==='totp');
+  if(!hint) throw new Error('Your account needs a supported authenticator.');
+  const code=window.prompt('Enter the six-digit code from your authenticator app.')?.trim();
+  if(!code || !/^\d{6}$/.test(code)) throw new Error('A six-digit authenticator code is required.');
+  return resolver.resolveSignIn(TotpMultiFactorGenerator.assertionForSignIn(hint.uid,code));
+}
 import {
   createContext,
   useCallback,
@@ -272,7 +282,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       unsubscribe = onIdTokenChanged(requireFirebaseAuth(), async (firebaseUser) => {
         if (!firebaseUser || !firebaseUser.emailVerified) {
           if (!cancelled) {
-            setUser(null);
+            setUser(null); setLastOrder(null);
             setAuthToken(null);
             setAuthReady(true);
           }
@@ -294,14 +304,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           setAuthReady(true);
         } catch {
           if (!cancelled) {
-            setUser(null);
+            setUser(null); setLastOrder(null);
             setAuthToken(null);
             setAuthReady(true);
           }
         }
       });
     } catch {
-      setUser(null);
+      setUser(null); setLastOrder(null);
       setAuthToken(null);
       setAuthReady(true);
     }
@@ -552,7 +562,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const loginWithEmail = useCallback(async (email:string,password:string) =>
-    finishLogin(await signInWithEmailAndPassword(requireFirebaseAuth(),email.trim(),password)),[finishLogin]);
+    finishLogin(await signInWithEmailAndPassword(requireFirebaseAuth(),email.trim(),password).catch(completeAuthenticator)),[finishLogin]);
 
   const loginWithGoogle = useCallback(async () => {
     const provider=new GoogleAuthProvider();
@@ -562,6 +572,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       result=await signInWithPopup(requireFirebaseAuth(),provider);
     } catch(error) {
       const code=(error as {code?:string}).code;
+      if(code==='auth/multi-factor-auth-required') return finishLogin(await completeAuthenticator(error));
       if(code==='auth/popup-blocked') throw new Error('Allow pop-ups for this site and try Google again.');
       if(code==='auth/popup-closed-by-user'||code==='auth/cancelled-popup-request') throw new Error('Google sign-in cancelled.');
       if(code==='auth/account-exists-with-different-credential') throw new Error('Please sign in with your existing account method.');
@@ -581,7 +592,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       await updateProfile(credential.user, { displayName: displayName.trim() });
       await sendEmailVerification(credential.user);
       await signOut(auth);
-      setUser(null);
+      setUser(null); setLastOrder(null);
       setAuthToken(null);
       setAuthModalOpen(false);
       toast('Account created. Verify your email before signing in.');
@@ -596,7 +607,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await signOut(requireFirebaseAuth()).catch(() => {});
-    setUser(null);
+    setUser(null); setLastOrder(null);
     setAuthToken(null);
     setAdminOverview(null);
     setAdminError(null);

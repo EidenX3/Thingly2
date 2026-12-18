@@ -376,6 +376,10 @@ model ProductTag {
 }
 
 model Order {
+  invoiceHash String? @db.Char(64)
+  mailDue DateTime?
+  mailAttempts Int @default(0)
+  mailSentAt DateTime?
   id                      String                 @id @default(cuid()) @db.VarChar(191)
   orderNumber             String                 @unique @db.VarChar(40)
   idempotencyKey          String?                @unique @db.VarChar(128)
@@ -417,6 +421,7 @@ model Order {
   @@index([customerEmail, createdAt])
   @@index([customerPhone, createdAt(sort: Desc)])
   @@index([orderStatus, createdAt(sort: Desc)])
+  @@index([mailDue])
   @@map("orders")
 }
 
@@ -526,6 +531,7 @@ model CouponRedemption {
 }
 
 model Review {
+  anonymous Boolean @default(false)
   customerSubmission Boolean?
   id               String       @id @default(cuid()) @db.VarChar(191)
   productId        String       @db.VarChar(191)

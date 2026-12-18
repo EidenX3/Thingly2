@@ -1,3 +1,5 @@
+import {maskedName} from '../../server/storefront-privacy.ts';
+import {sendDueReceipts} from '../../server/receipts.ts';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
@@ -13,6 +15,18 @@ import { recordDatasets,reportModules } from './business-export-options.ts';
 import { bodySchemas } from '../../server/validation.ts';
 import { INITIAL_STORE_SETTINGS } from './seed-data.ts';
 import type { CheckoutPayload, UserProfile } from './types.ts';
+
+test('anonymous names hide short identities and retain Bengali graphemes',()=>{
+  assert.equal(maskedName('AB'),'Anonymous');
+  assert.equal(maskedName('Fahim Rashid'),'Fa***id');
+  assert.equal(maskedName('নাদিয়া'),'না***য়া');
+});
+
+test('pre-order activity validation drops typed contact fields',()=>{
+  const details=bodySchemas.cartEvent.parse({eventKey:'details_test',type:'CHECKOUT_DETAILS_UPDATED',
+    customerEmail:'test@example.invalid',customerName:'Private',customerPhone:'01712345678'});
+  assert.deepEqual(details,{eventKey:'details_test',type:'CHECKOUT_DETAILS_UPDATED'});
+});
 
 test('checkout request validation drops client totals and rejects invalid line quantities', () => {
   const payload = {
@@ -223,6 +237,10 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         },
       });
       adminId = admin.id;
+      for (const fulfillmentStatus of ['SHIPPED','DELIVERED'] as const) {
+        await assert.rejects(repo.updateAdminOrder(onlineOrderId,adminId,{fulfillmentStatus}),
+          (error:unknown)=>error instanceof AppError && error.statusCode===409);
+      }
       await assert.rejects(repo.updateAdminOrder(onlineOrderId, adminId, { refundAmount: 1000, expectedRefundedAmount: 0 }),
         (error: unknown) => error instanceof AppError && error.statusCode === 409);
       assert.equal(await prisma.refundRecord.count({ where: { orderId: onlineOrderId } }), 0);
@@ -250,6 +268,51 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.equal(Number(refundRows[0]?.amount), 1000);
     });
 
+    await t.test('rejected payment releases inventory and cannot be dispatched',async()=>{
+      const current=()=>prisma.product.findUniqueOrThrow({where:{id:ordinaryProductId}}).then(p=>p.stock);
+      const stock=await current();
+      const placed=await repo.createOrderCheckout({payload:checkout(ordinaryProductId,prefix+'-reject@example.invalid',{
+        paymentMethod:'ONLINE',bkashNumber:'01712345678',bkashTransactionId:'TRX'+suffix+'B'
+      })});
+      assert.equal(await current(),stock-1);
+      const rejected=await repo.verifyOrRejectPayment({orderId:placed.order.id,adminUserId:adminId,decision:'REJECTED'});
+      assert.equal(rejected.fulfillmentStatus,'CANCELLED');
+      assert.equal(rejected.paymentStatus,'REJECTED');
+      assert.equal(await current(),stock);
+      await assert.rejects(repo.updateAdminOrder(placed.order.id,adminId,{fulfillmentStatus:'SHIPPED'}));
+    });
+    await t.test('order receipt is queued once, retried and sent with a PDF through a stub provider',async ctx=>{
+      const before=[process.env.RESEND_API_KEY,process.env.ORDER_EMAIL_FROM];
+      const calls:RequestInit[]=[];
+      ctx.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+        assert.equal(url,'https://api.resend.com/emails');
+        calls.push(init);
+        return new Response('{}',{status:calls.length===1?503:200});
+      });
+      try{
+        process.env.RESEND_API_KEY='test-fixture';
+        process.env.ORDER_EMAIL_FROM='orders@example.invalid';
+        const payload=checkout(ordinaryProductId,prefix+'-receipt@example.invalid',{idempotencyKey:prefix+'-mail'});
+        const placed=await repo.createOrderCheckout({payload});
+        await repo.createOrderCheckout({payload});
+        const where={id:placed.order.id};
+        await sendDueReceipts(prisma);
+        assert.equal((await prisma.order.findUniqueOrThrow({where})).mailAttempts,1);
+        await prisma.order.update({where,data:{mailDue:new Date()}});
+        await Promise.all([sendDueReceipts(prisma),sendDueReceipts(prisma)]);
+        assert.equal(calls.length,2);
+        assert.ok((await prisma.order.findUniqueOrThrow({where})).mailSentAt);
+        assert.equal(calls[0].body,calls[1].body);
+        const body=JSON.parse(String(calls[0].body));
+        assert.deepEqual(body.to,[payload.customerEmail]);
+        assert.equal(Buffer.from(body.attachments[0].content,'base64').subarray(0,5).toString(),'%PDF-');
+        assert.ok(!body.text.includes(payload.shippingAddress.phone));
+      }finally{
+        for(const [i,key] of ['RESEND_API_KEY','ORDER_EMAIL_FROM'].entries()){
+          if(before[i]===undefined) delete process.env[key];else process.env[key]=before[i];
+        }
+      }
+    });
     await t.test('COD delivered transitions to PAID', async () => {
       const created = await repo.createOrderCheckout({
         payload: checkout(ordinaryProductId, `${prefix}-cod@example.invalid`),
@@ -299,7 +362,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         (error: unknown) => error instanceof AppError && error.statusCode === 403,
       );
       const review = await repo.createCustomerReview(customerProfile, {
-        productId: ordinaryProductId, rating: 5, comment: 'Verified fixture review',
+        productId: ordinaryProductId, rating: 5, comment: 'Verified fixture review', anonymous:true, authorName:'Test Reader',
       });
       assert.equal(review.verifiedPurchase, true);
       assert.equal(review.status, 'pending');
@@ -307,6 +370,10 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       await assert.rejects(repo.createCustomerReview(customerProfile,change),(e:unknown)=>e instanceof AppError&&e.statusCode===409);
       await assert.rejects(repo.createCustomerReview(customerProfile,change,'other-id'),(e:unknown)=>e instanceof AppError&&e.statusCode===404);
       await repo.updateAdminReview(review.id,{status:'approved'});
+      const visible=(await repo.getStorefrontData()).reviews.find(r=>r.id===review.id)!;
+      assert.equal(visible.authorName,'Te***er');
+      assert.ok(!('userId' in visible));
+      assert.equal((await repo.customerReviews(customerProfile.uid))[0].authorName,'Test Reader');
       const edited=await repo.createCustomerReview(customerProfile,change,review.id);
       assert.equal(edited.id,review.id);
       assert.equal(edited.status,'pending');
@@ -441,6 +508,48 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           const headers = { Authorization: 'Bearer fixture-admin' };
           const jsonHeaders = { ...headers, 'Content-Type': 'application/json' };
           const customerHeaders = { Authorization: 'Bearer customer' };
+          await httpTest.test('storefront privacy, headers, removed phone routes, request limits and invoice ownership', async ()=>{
+            const store=await fetch(origin+'/api/storefront');
+            assert.equal(store.headers.get('x-frame-options'),'DENY');
+            const catalog=await store.json();
+            const product=catalog.products.find((p:{id:string})=>p.id===ordinaryProductId);
+            assert.ok(product.basePrice>0);
+            assert.equal('costPerItem' in product,false);
+            assert.ok(catalog.reviews.every((r:object)=>!('userId' in r)));
+            assert.equal((await fetch(origin+'/api/orders/tracking-options')).status,404);
+            assert.equal((await fetch(origin+'/api/orders/track',{method:'POST'})).status,404);
+            assert.equal((await fetch(origin+'/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({junk:'a'.repeat(270000)})})).status,413);
+            const path=origin+'/api/orders/invoice?orderNumber=';
+            assert.equal((await fetch(path+customerOrderNumber)).status,401);
+            assert.equal((await fetch(path+customerOrderNumber,{headers})).status,403);
+            const own=await fetch(path+customerOrderNumber,{headers:customerHeaders});
+            assert.equal(own.status,200);
+            assert.match(own.headers.get('cache-control')!,/no-store/);
+            assert.equal(Buffer.from(await own.arrayBuffer()).subarray(0,5).toString(),'%PDF-');
+            const guest=checkout(ordinaryProductId,prefix+'-invoice@example.invalid',{idempotencyKey:prefix+'-invoice'});
+            guest.shippingAddress.phone='01876543210';
+            const place=()=>fetch(origin+'/api/checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(guest)});
+            const placed=await place();
+            assert.equal(placed.status,201);
+            const cookie=placed.headers.getSetCookie().find(c=>c.startsWith('thingly_invoice_'))!;
+            assert.match(cookie,/HttpOnly/);
+            const number=(await placed.json()).order.orderNumber;
+            const guestHeaders={Cookie:cookie.split(';')[0]};
+            assert.equal((await fetch(path+number)).status,401);
+            assert.equal((await fetch(path+number,{headers:guestHeaders})).status,200);
+            assert.equal((await fetch(path+customerOrderNumber,{headers:guestHeaders})).status,401);
+            assert.equal((await place()).headers.getSetCookie().some(c=>c.startsWith('thingly_invoice_')),false);
+            await prisma.order.update({where:{orderNumber:number},data:{createdAt:new Date(Date.now()-3700000)}});
+            assert.equal((await fetch(path+number,{headers:guestHeaders})).status,403);
+          });
+          const previousMfa=process.env.ADMIN_REQUIRE_TOTP;
+          try{
+            process.env.ADMIN_REQUIRE_TOTP='true';
+            assert.equal((await fetch(origin+'/api/admin/overview',{headers})).status,403);
+            assert.equal((await fetch(origin+'/api/auth/me',{headers:customerHeaders})).status,200);
+          }finally{
+            if(previousMfa===undefined) delete process.env.ADMIN_REQUIRE_TOTP; else process.env.ADMIN_REQUIRE_TOTP=previousMfa;
+          }
           const addresses = origin + '/api/account/addresses';
           assert.equal((await fetch(addresses, { headers: customerHeaders })).status, 200);
           assert.equal((await fetch(addresses, { headers: { Authorization: 'Bearer invalid' } })).status, 401);

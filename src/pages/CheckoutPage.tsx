@@ -13,7 +13,7 @@ import {
   formatCurrency,
   getEffectiveUnitPrice,
   getVariantImageSource,
-  isValidBangladeshPhoneNumber,
+
   validateCheckoutInput,
 } from '../lib/catalog-utils.ts';
 import type { CartItem, Category, CheckoutPayload, PaymentMethod, Product } from '../lib/types.ts';
@@ -89,7 +89,7 @@ export function CheckoutPage() {
 
   useEffect(() => {
     if (user) {
-      setCustomerEmail((prev) => prev || user.email);
+      setCustomerEmail(user.email);
       setCustomerName((prev) => prev || user.displayName);
       if (user.phone) setPhone((prev) => prev || user.phone || '');
     }
@@ -113,20 +113,12 @@ export function CheckoutPage() {
 
   useEffect(() => {
     if (cart.length === 0 || !route.startsWith('/checkout')) return;
-    const timer = window.setTimeout(() => {
-      const cleanEmail = customerEmail.trim();
-      const cleanName = customerName.trim();
-      const cleanPhone = isValidBangladeshPhoneNumber(phone) ? phone.trim() : undefined;
-      trackCartActivity({
-        type: 'CHECKOUT_DETAILS_UPDATED',
-        eventKey: `details_${idempotencyKey}_${Date.now()}`,
-        ...(cleanName.length >= 2 ? { customerName: cleanName } : {}),
-        ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ? { customerEmail: cleanEmail } : {}),
-        ...(cleanPhone ? { customerPhone: cleanPhone } : {}),
-      });
-    }, 900);
-    return () => window.clearTimeout(timer);
-  }, [cart.length, route, customerEmail, customerName, phone, idempotencyKey, trackCartActivity]);
+    if (!customerEmail.trim() && !customerName.trim() && !phone.trim()) return;
+    const timer=window.setTimeout(()=>{
+      trackCartActivity({type:'CHECKOUT_DETAILS_UPDATED',eventKey:'details_'+idempotencyKey});
+    },900);
+    return ()=>window.clearTimeout(timer);
+  },[cart.length,route,customerEmail,customerName,phone,idempotencyKey,trackCartActivity]);
 
   useEffect(() => {
     if (cart.length === 0 || !route.startsWith('/checkout')) return;
@@ -323,11 +315,13 @@ export function CheckoutPage() {
                 )}
               </div>
               <div>
-                <label htmlFor="chk-email" className="block text-xs font-medium text-gray-700 mb-1">
+                <p className="mb-3 text-xs text-gray-600">We record checkout progress for cart analytics. Contact details are used to process your order when you submit it.</p>
+              <label htmlFor="chk-email" className="block text-xs font-medium text-gray-700 mb-1">
                   Email Address *
                 </label>
                 <input
                   id="chk-email"
+                  readOnly={Boolean(user)}
                   type="email"
                   value={customerEmail}
                   onChange={(e) => setCustomerEmail(e.target.value)}

@@ -1,3 +1,4 @@
+import { InvoiceButton } from '../components/InvoiceButton.tsx';
 import {useMyReviews} from '../lib/useMyReviews.ts';
 import { ShippingLocation } from '../components/ShippingLocation.tsx';
 import { useCallback, useEffect, useState } from 'react';
@@ -73,6 +74,7 @@ export function AccountPage() {
   } | null>(null);
   const mine=useMyReviews(authToken);
   const ownReview=mine.items.find(r=>r.productId===reviewTarget?.productId);
+  const [anonymous,setAnonymous]=useState(false);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewMedia, setReviewMedia] = useState<ReviewMediaItem[]>([]);
@@ -151,7 +153,7 @@ export function AccountPage() {
             onClick={() => navigate('/track-order')}
             className="px-6 py-3 rounded-lg border border-gray-300 text-gray-800 text-sm font-semibold hover:bg-gray-50"
           >
-            Track Order (Phone & OTP)
+            Track Order
           </button>
         </div>
       </main>
@@ -261,6 +263,7 @@ export function AccountPage() {
   const openOrderReview = (productId: string, title: string) => {
     setReviewTarget({ productId, title });
     const previous=mine.items.find(r=>r.productId===productId);
+    setAnonymous(previous?.anonymous??false);
     setReviewRating(previous?.rating??5);
     setReviewComment(previous?.comment??'');
     setReviewMedia(previous?.media??[]);
@@ -302,6 +305,7 @@ export function AccountPage() {
         headers,
         body: JSON.stringify({
           productId: reviewTarget.productId,
+          anonymous,
           authorName: ownReview?.authorName || user.displayName || 'Verified Buyer',
           rating: reviewRating,
           comment: reviewComment,
@@ -418,6 +422,7 @@ export function AccountPage() {
                         <span className="font-mono-num text-sm font-bold text-gray-900">
                           {ord.orderNumber}
                         </span>
+                        <InvoiceButton orderNumber={ord.orderNumber}/>
                         <span className="mx-2 text-gray-300">·</span>
                         <span className="text-xs text-gray-500">
                           {new Date(ord.createdAt).toLocaleDateString()}
@@ -753,6 +758,7 @@ export function AccountPage() {
             <p className="text-xs text-gray-500 mt-0.5">{reviewTarget.title}</p>
 
             <form onSubmit={handleSubmitOrderReview} className="mt-4 space-y-4">
+              <label className="flex items-start gap-2 text-sm text-gray-700"><input className="mt-1 accent-indigo-600" type="checkbox" checked={anonymous} onChange={e=>setAnonymous(e.target.checked)}/><span>Hide my full name <small className="block text-gray-500">Only the first and last letters will appear, like Fa***id. Your comment and media remain visible.</small></span></label>
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1.5">
                   Rating

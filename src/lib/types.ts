@@ -87,6 +87,7 @@ export interface ReviewMediaItem {
 }
 
 export interface Review {
+  anonymous?: boolean;
   id: string;
   productId: string;
   userId: string;

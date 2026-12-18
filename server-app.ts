@@ -1,3 +1,10 @@
+import { invoicePdf, receiptHash, startReceiptWorker } from './server/receipts.ts';
+import { mapOrderToDto } from './server/mappers.ts';
+function customerOrder(order:import('./src/lib/types.ts').Order) {
+  const {paymentVerifiedBy,paymentNotes,statusHistory,...safe}=order;
+  return safe;
+}
+const receiptCookie=(number:string)=>'thingly_invoice_'+receiptHash(number.toUpperCase()).slice(0,20);
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -146,6 +153,9 @@ async function resolveAuthUserFromRequest(req: AuthedRequest): Promise<UserProfi
   }
   const repo = getRepo();
   const linkedUser = await repo.getUserByFirebaseUid(claims.uid);
+  if(linkedUser?.role==='ADMIN' && process.env.ADMIN_REQUIRE_TOTP==='true' && claims.firebase?.sign_in_second_factor!=='totp') {
+    throw new AppError(403,'Administrator authenticator verification required. Sign in again.');
+  }
   if (linkedUser && linkedUser.email.toLowerCase() === claims.email.trim().toLowerCase()) return linkedUser;
   return repo.syncFirebaseUser({
     firebaseUid: claims.uid,
@@ -212,9 +222,18 @@ export function createApp() {
 
   app.use(
     helmet({
-      // Allow embedded preview iframe while keeping core HTTP hardening enabled
-      contentSecurityPolicy: false,
-      frameguard: false,
+      frameguard: {action:'deny'},
+      contentSecurityPolicy: IS_PRODUCTION ? {directives:{
+        defaultSrc:["'self'"], baseUri:["'none'"], frameAncestors:["'none'"], objectSrc:["'none'"],
+        scriptSrc:["'self'",'https://apis.google.com','https://www.gstatic.com','https://www.googletagmanager.com','https://www.google-analytics.com'],
+        styleSrc:["'self'","'unsafe-inline'",'https://fonts.googleapis.com'],
+        fontSrc:["'self'",'data:','https://fonts.gstatic.com'],
+        imgSrc:["'self'",'https:','data:','blob:'],mediaSrc:["'self'",'https:','blob:','data:'],
+        connectSrc:["'self'",'https://*.googleapis.com','https://*.google-analytics.com','https://*.analytics.google.com',
+          'https://*.googletagmanager.com','https://*.firebaseapp.com','https://www.gstatic.com','https://accounts.google.com'],
+        frameSrc:["'self'",'https://*.firebaseapp.com','https://accounts.google.com','https://www.googletagmanager.com'],
+        formAction:["'self'"]
+      }} : false,
       crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
@@ -241,7 +260,11 @@ export function createApp() {
     }),
   );
 
-  app.use(express.json({ limit: '15mb' }));
+  const smallJson=express.json({limit:'256kb'});
+  app.use((req,res,next)=>{
+    if(req.method==='POST' && ['/api/admin/uploads/product-media','/api/uploads/review-media'].includes(req.path)) return next();
+    smallJson(req,res,next);
+  });
 
   app.use((req, res, next) => {
     const requestId = crypto.randomUUID();
@@ -249,6 +272,9 @@ export function createApp() {
     res.setHeader('X-Request-Id', requestId);
     res.on('finish', () => {
       if (req.path === '/api/health') return;
+      if (res.statusCode===429 || (req.path.startsWith('/api/admin/') && [401,403].includes(res.statusCode))) {
+        console.warn(JSON.stringify({event:'security_denial',requestId,status:res.statusCode,admin:req.path.startsWith('/api/admin/')}));
+      }
       console.info(JSON.stringify({
         level: 'info',
         requestId,
@@ -314,7 +340,7 @@ export function createApp() {
           ok: dbHealth.ok,
           configured: dbHealth.configured,
           latencyMs: dbHealth.latencyMs,
-          ...(dbHealth.ok ? {} : { error: dbHealth.error }),
+
         },
         storageProvider: getMediaStorageProvider(),
         mediaStorageConfigured: isMediaStorageConfigured(),
@@ -366,18 +392,28 @@ export function createApp() {
   app.post(
     '/api/checkout',
     checkoutLimiter,
+    rateLimit({windowMs:15*60000,limit:8,standardHeaders:true,legacyHeaders:false,message:{error:'Too many order attempts. Try again later.'}}),
     optionalAuth,
     validateBody(bodySchemas.checkout),
     asyncHandler(async (req: AuthedRequest, res) => {
       const payload = req.body as CheckoutPayload;
+      if(req.authUser && req.authUser.email.toLowerCase()!==payload.customerEmail.trim().toLowerCase()){
+        throw new AppError(400,'Please use your verified account email for this invoice.');
+      }
       const cartSessionHash = await ensureRequestCartSession(req, res);
+      const token=crypto.randomBytes(32).toString('hex');
       const result = await getRepo().createOrderCheckout({
+        invoiceHash: receiptHash(token),
         payload,
         authUser: req.authUser,
         cartSessionHash,
       });
       res.setHeader('Cache-Control', 'private, no-store');
-      res.status(result.idempotentReplay ? 200 : 201).json(result);
+      if(!req.authUser && !result.idempotentReplay) {
+        res.cookie(receiptCookie(result.order.orderNumber),token,{path:'/api/orders/invoice',httpOnly:true,
+          secure:IS_PRODUCTION,sameSite:'strict',maxAge:3600000});
+      }
+      res.status(result.idempotentReplay ? 200 : 201).json({...result,order:customerOrder(result.order)});
     }),
   );
 
@@ -392,9 +428,6 @@ export function createApp() {
         sessionHash,
         userId: req.authUser?.uid,
         items: req.body.items,
-        customerName: req.body.customerName,
-        customerEmail: req.body.customerEmail,
-        customerPhone: req.body.customerPhone,
       });
       res.json({ ok: true });
     }),
@@ -418,31 +451,30 @@ export function createApp() {
         productId: req.body.productId,
         variantId: req.body.variantId,
         quantity: req.body.quantity,
-        customerName: req.body.customerName,
-        customerEmail: req.body.customerEmail,
-        customerPhone: req.body.customerPhone,
       });
       res.status(202).json({ ok: true });
     }),
   );
 
-  app.get('/api/orders/tracking-options', (_req, res) => {
-    res.json({ guestTrackingEnabled: !IS_PRODUCTION });
-  });
-
-  // Guest order tracking is available in development only.
-  app.post(
-    '/api/orders/track',
-    trackLimiter,
-    validateBody(bodySchemas.tracking),
-    asyncHandler(async (req, res) => {
-      const orders = await getRepo().trackOrdersByPhone({
-        phone: req.body?.phone,
-        otp: req.body?.otp,
-      });
-      res.json({ orders });
-    }),
-  );
+  app.get('/api/orders/invoice', trackLimiter, optionalAuth, validateQuery(querySchemas.orderLookup),
+    asyncHandler(async (req:AuthedRequest,res)=>{
+      res.setHeader('Cache-Control','private, no-store');
+      const orderNumber=String(req.query.orderNumber).toUpperCase();
+      let order;
+      if(req.authUser) {
+        order=await getRepo().lookupOrderForViewer({orderNumber,authUser:req.authUser});
+      } else {
+        const key=receiptCookie(orderNumber);
+        const token=req.headers.cookie?.split(';').map(c=>c.trim()).find(c=>c.startsWith(key+'='))?.slice(key.length+1);
+        if(!token || !/^[a-f0-9]{64}$/.test(token)) throw new AppError(401,'Sign in using your verified checkout email.');
+        const row=await getPrisma().order.findFirst({where:{orderNumber,userId:null,invoiceHash:receiptHash(token),
+          createdAt:{gte:new Date(Date.now()-3600000)}},include:{items:true}});
+        if(!row) throw new AppError(403,'Invoice access expired. Sign in with your checkout email.');
+        order=mapOrderToDto(row);
+      }
+      const file=await invoicePdf(order);
+      res.attachment('Thingly-'+order.orderNumber.replace(/[^a-zA-Z0-9-]/g,'')+'.pdf').type('application/pdf').send(file);
+    }));
 
   app.get(
     '/api/orders/lookup',
@@ -454,7 +486,7 @@ export function createApp() {
         orderNumber: String(req.query.orderNumber || ''),
         authUser: req.authUser,
       });
-      res.json({ order });
+      res.json({ order:customerOrder(order) });
     }),
   );
 
@@ -464,7 +496,7 @@ export function createApp() {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res) => {
       const orders = await getRepo().getAccountOrders(req.authUser!);
-      res.json({ orders });
+      res.json({ orders:orders.map(customerOrder) });
     }),
   );
 
@@ -531,6 +563,7 @@ export function createApp() {
     '/api/uploads/review-media',
     uploadLimiter,
     requireAuth,
+    express.json({limit:'12mb'}),
     validateBody(bodySchemas.upload),
     asyncHandler(async (req, res) => {
       const dataUrl = String(req.body?.dataUrl || '');
@@ -723,6 +756,7 @@ export function createApp() {
     '/api/admin/uploads/product-media',
     uploadLimiter,
     requireAdmin('manage_products'),
+    express.json({limit:'12mb'}),
     validateBody(bodySchemas.upload),
     asyncHandler(async (req, res) => {
       const uploaded = await uploadMediaAsset({
@@ -886,6 +920,9 @@ export function createApp() {
     validateBody(bodySchemas.paymentDecision),
     asyncHandler(async (req: AuthedRequest, res) => {
       const decision = req.body?.decision === 'REJECTED' ? 'REJECTED' : 'PAID';
+      if(decision==='REJECTED' && !hasAdminPermission(req.authUser,'manage_orders')) {
+        throw new AppError(403,'Rejecting a payment also cancels the order. Order management permission required.');
+      }
       const order = await getRepo().verifyOrRejectPayment({
         orderId: req.params.orderId,
         adminUserId: req.authUser!.uid,
@@ -991,6 +1028,11 @@ export function createApp() {
 
   // Centralized error handler mapping Prisma / Validation / DB unavailability cleanly
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const bodyError=(err as {type?:string})?.type;
+    if(bodyError==='entity.too.large'||bodyError==='entity.parse.failed'){
+      res.status(bodyError==='entity.too.large'?413:400).json({error:'Invalid or oversized request.'});
+      return;
+    }
     if (err instanceof AppError) {
       res.status(err.statusCode).json({
         error: err.message,
@@ -1032,7 +1074,7 @@ export function createApp() {
     if (!IS_PRODUCTION) {
       console.error('Unhandled server error:', err);
     } else {
-      console.error('Unhandled server error:', err instanceof Error ? err.message : 'Unknown error');
+      console.error('Unhandled server error', {requestId:res.getHeader('X-Request-Id')});
     }
 
     res.status(500).json({ error: 'Internal server error.' });
@@ -1296,7 +1338,7 @@ function attachFrontendRoutes(app: express.Express) {
 export function startServer() {
   const app = createApp();
   attachFrontendRoutes(app);
-  if (process.env.DATABASE_URL) startExportWorker(getPrisma);
+  if (process.env.DATABASE_URL) { startExportWorker(getPrisma); startReceiptWorker(getPrisma()); }
   return app.listen(port, process.env.APP_BIND_HOST?.trim() || '0.0.0.0', () => {
     console.log(`Server listening on port ${port} (${IS_PRODUCTION ? 'production' : 'development'})`);
   });

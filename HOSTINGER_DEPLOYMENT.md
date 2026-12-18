@@ -76,7 +76,6 @@ Copy every variable name from [`.env.example`](.env.example) into the Hostinger 
 | `FIREBASE_CLIENT_EMAIL` | Firebase Admin service account email |
 | `FIREBASE_PRIVATE_KEY` | Private key, with newline characters preserved or represented as `\\n` per `.env.example` |
 | `MEDIA_STORAGE_DIR` | Absolute writable persistent folder outside the deploy directory; see section 3 |
-| `ORDER_TRACKING_OTP` | Development-only shared demo code. Leave unset in production. |
 | `ADMIN_NAME` | Optional display name used only by the admin CLI |
 
 Vite variables are embedded in the browser bundle at build time. If you change any `VITE_*` value, redeploy/rebuild the app. Server-only variable changes need an app restart; Hostinger documents this distinction in its [Node.js app deployment guide](https://www.hostinger.com/support/how-to-deploy-a-nodejs-website-in-hostinger/).
@@ -160,7 +159,7 @@ There is no public admin bootstrap button and no hardcoded admin email. To grant
 
 ## Production limitations to address before taking orders
 
-1. Production order tracking uses verified Firebase sign-in. Guest orders appear under the verified email supplied at checkout. Phone-only guest tracking requires a provider that verifies possession through individual, expiring codes.
+1. Production order tracking uses verified Firebase sign-in. Guest orders appear under the verified email supplied at checkout. Phone and SMS tracking have been removed. See [Phase 7](docs/phase-7.md) for invoices, email delivery and administrator MFA.
 2. bKash is implemented as manual Send Money instructions and admin verification, not a payment gateway integration. Reconcile each transaction in the bKash account before marking it paid.
 3. Do not accept real orders until you have tested one end-to-end order on a staging database, verified payment handling, cancellation/restocking, tracking, email verification/password reset, and a successful database restore.
 
