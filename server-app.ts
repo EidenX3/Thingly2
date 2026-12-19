@@ -1,3 +1,4 @@
+import {registerCommerce} from './server/commerce.ts';
 import {registerAgentServices,registerPublicDirectory,searchMetadata} from './server/agent-services.ts';
 import {registerCatalogAgent,registerServerCard,visible} from './server/catalog-agent.ts';
 import {escapeHtml,llms,publicCopy} from './server/public-pages.ts';
@@ -296,6 +297,7 @@ export function createApp() {
 
   registerCatalogAgent(app,getPrisma);
   registerAgentServices(app,getPrisma);
+  registerCommerce(app,getPrisma);
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 40,

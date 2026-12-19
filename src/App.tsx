@@ -1,3 +1,4 @@
+import {AgentReview} from './pages/AgentReview.tsx';
 import {InformationPage} from './pages/InformationPage.tsx';
 import { lazy, Suspense, useEffect } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext.tsx';
@@ -56,7 +57,10 @@ function AppShell() {
 
   const renderPage = () => {
     if (pathname === '/' || pathname === '') return <HomePage />;
-    if (pathname === '/shop') return <ShopPage />;
+    if (pathname === '/shop') {
+      const share=window.location.hash.match(/^#review=([\w-]{43})$/)?.[1];
+      return share?<AgentReview key={share} share={share}/>:<ShopPage />;
+    }
     if (pathname==='/contact'||pathname==='/terms') return <InformationPage path={pathname}/>;
     if (pathname === '/about') return <AboutPage />;
     if (pathname.startsWith('/product/')) {

@@ -111,7 +111,8 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
 
   useEffect(() => {
     if (product) {
-      const initialVariant = product.variants[0];
+      const requested = new URLSearchParams(window.location.search).get('variant');
+      const initialVariant = product.variants.find(v=>v.id===requested) ?? product.variants[0];
       setSelectedVariantId(initialVariant?.id);
       setSelectedImageIdx(resolveVariantImageIndex(product, initialVariant));
       setZoomed(false);
