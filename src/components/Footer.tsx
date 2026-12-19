@@ -1,3 +1,4 @@
+import {MetaPreferences} from './MetaPreferences.tsx';
 import {contactEmail,profiles} from '../lib/store-info.ts';
 import { useStore } from '../context/StoreContext.tsx';
 import { ThinglyLogo } from './ThinglyLogo.tsx';
@@ -95,6 +96,7 @@ export function Footer() {
       </div>
       <div className="border-t border-gray-100 py-5 px-4 sm:px-6 max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-gray-500">
         <span>© {new Date().getFullYear()} Thingly Studio. All rights reserved.</span>
+        <MetaPreferences/>
         <span>Secure Online Payment & Cash on Delivery checkout</span>
       </div>
     </footer>

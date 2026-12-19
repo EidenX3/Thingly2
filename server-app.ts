@@ -1,3 +1,4 @@
+import {metaPurchase,pixelId} from './server/meta.ts';
 import {registerCommerce} from './server/commerce.ts';
 import {registerAgentServices,registerPublicDirectory,searchMetadata} from './server/agent-services.ts';
 import {registerCatalogAgent,registerServerCard,visible} from './server/catalog-agent.ts';
@@ -235,7 +236,7 @@ export function createApp() {
         styleSrc:["'self'","'unsafe-inline'"],
         fontSrc:["'self'",'data:'],
         imgSrc:["'self'",'https:','data:','blob:'],mediaSrc:["'self'",'https:','blob:','data:'],
-        connectSrc:["'self'",'https://*.googleapis.com','https://*.google-analytics.com','https://*.analytics.google.com',
+        connectSrc:["'self'",...(pixelId()?['https://www.facebook.com/tr/']:[]),'https://*.googleapis.com','https://*.google-analytics.com','https://*.analytics.google.com',
           'https://*.googletagmanager.com','https://*.firebaseapp.com','https://www.gstatic.com','https://accounts.google.com'],
         frameSrc:["'self'",'https://*.firebaseapp.com','https://accounts.google.com','https://www.googletagmanager.com'],
         formAction:["'self'"]
@@ -298,6 +299,7 @@ export function createApp() {
   registerCatalogAgent(app,getPrisma);
   registerAgentServices(app,getPrisma);
   registerCommerce(app,getPrisma);
+  app.get('/api/meta/config',(req,res)=>res.set('Cache-Control','no-store').json({pixelId:req.get('Sec-GPC')==='1'?null:pixelId()}));
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 40,
@@ -424,7 +426,8 @@ export function createApp() {
         res.cookie(receiptCookie(result.order.orderNumber),token,{path:'/api/orders/invoice',httpOnly:true,
           secure:IS_PRODUCTION,sameSite:'strict',maxAge:3600000});
       }
-      res.status(result.idempotentReplay ? 200 : 201).json({...result,order:customerOrder(result.order)});
+      const meta=metaPurchase(req,result.order.total,result.idempotentReplay);
+      res.status(result.idempotentReplay ? 200 : 201).json({...result,meta,order:customerOrder(result.order)});
     }),
   );
 

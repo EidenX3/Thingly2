@@ -1,3 +1,4 @@
+import {trackMeta} from '../lib/meta-browser.ts';
 import { ShippingLocation } from '../components/ShippingLocation.tsx';
 import { GoogleSignIn } from '../components/GoogleSignIn.tsx';
 import { useEffect, useRef, useState } from 'react';
@@ -246,6 +247,7 @@ export function CheckoutPage() {
         return;
       }
 
+      if(data.meta)trackMeta('purchase',data.meta.value,data.meta.eventID);
       trackAnalyticsEvent('purchase', {
         currency: 'BDT',
         value: totals.subtotal - totals.discountAmount,

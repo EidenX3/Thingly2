@@ -1,3 +1,4 @@
+import {trackMeta} from './meta-browser.ts';
 import { initializeAnalytics, isSupported, logEvent, type Analytics, type EventParams } from 'firebase/analytics';
 import { firebaseApp } from './firebase.ts';
 
@@ -77,6 +78,7 @@ async function getBrowserAnalytics(): Promise<Analytics | null> {
 }
 
 export function trackAnalyticsEvent(eventName: string, params: EventParams = {}): void {
+  if(eventName!=='purchase')trackMeta(eventName,params.value);
   void getBrowserAnalytics().then((analytics) => {
     if (analytics) {
       logEvent(analytics, eventName, {
