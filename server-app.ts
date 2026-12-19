@@ -3,7 +3,7 @@ import {registerCommerce} from './server/commerce.ts';
 import {registerAgentServices,registerPublicDirectory,searchMetadata} from './server/agent-services.ts';
 import {registerCatalogAgent,registerServerCard,visible} from './server/catalog-agent.ts';
 import {escapeHtml,llms,publicCopy} from './server/public-pages.ts';
-import {homeTitle,infoPage,intro,storeGraph} from './src/lib/store-info.ts';
+import {homeTitle,shopTitle,productSearchTitle,searchImage,infoPage,intro,storeGraph} from './src/lib/store-info.ts';
 import {mapSettingValueToDto} from './server/mappers.ts';
 import { invoicePdf, receiptHash, startReceiptWorker } from './server/receipts.ts';
 import { mapOrderToDto } from './server/mappers.ts';
@@ -1187,7 +1187,7 @@ function attachFrontendRoutes(app: express.Express) {
     advertise(res,url);
     if(wantsMarkdown(req)){res.type('text/markdown').send(searchMetadata+copy.md);return;}
     const html=renderSeoIndex({
-      title:page?page.title+' | Thingly':pathname==='/'?homeTitle:'Shop Thingly | Lighting and home decor',
+      title:page?page.title+' | Thingly':pathname==='/'?homeTitle:shopTitle,
       description:page?.description??intro,url,type:'website',body:copy.html,
       image:siteOrigin+'/products/hero_starry_projector_1797063300249.jpg',
       schema:storeGraph(pathname,items,config.contactEmail,siteOrigin)
@@ -1259,8 +1259,8 @@ function attachFrontendRoutes(app: express.Express) {
     }
 
     const url = `${siteOrigin}/product/${encodeURIComponent(product.slug)}`;
-    const imagePath = product.media[0]?.url || '/products/hero_starry_projector_1797063300249.jpg';
-    const image = /^https:\/\//i.test(imagePath) ? imagePath : new URL(imagePath, siteOrigin).toString();
+    const images=product.media.map(media=>searchImage(media.url,siteOrigin)).filter(Boolean);
+    const image=images[0]??siteOrigin+'/products/hero_starry_projector_1797063300249.jpg';
     const description = (product.shortDescription || product.description).replace(/\s+/g, ' ').trim();
     const schema: Record<string, unknown> = {
       '@context': 'https://schema.org',
@@ -1269,7 +1269,7 @@ function attachFrontendRoutes(app: express.Express) {
       description,
       sku: product.sku,
       category: product.category.name,
-      image: product.media.map((media) => /^https:\/\//i.test(media.url) ? media.url : new URL(media.url, siteOrigin).toString()),
+      image: images,
       brand: { '@type': 'Brand', name: 'Thingly' },
       offers: {
         '@type': 'Offer',
@@ -1284,7 +1284,7 @@ function attachFrontendRoutes(app: express.Express) {
     if (rating > 0 && product.reviewCount > 0) {
       schema.aggregateRating = { '@type': 'AggregateRating', ratingValue: rating, reviewCount: product.reviewCount };
     }
-    const title = `${product.name} | Thingly`;
+    const title = productSearchTitle(product.slug,product.name);
     const copy=publicCopy(req.path,siteOrigin,(await settings()).contactEmail,[],{
       title:product.name,description:product.description,price:product.price.toFixed(2),sku:product.sku,stock:product.stock,
       variants:product.variants.map(v=>({...v,price:v.price.toFixed(2)}))

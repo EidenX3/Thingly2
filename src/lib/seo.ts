@@ -1,4 +1,4 @@
-import {infoPage,storeGraph,homeTitle,intro} from './store-info.ts';
+import {infoPage,storeGraph,homeTitle,shopTitle,productSearchTitle,searchImage,intro} from './store-info.ts';
 import type { Product } from './types.ts';
 
 const SITE_ORIGIN = 'https://thingly.store';
@@ -84,14 +84,16 @@ export function getPageSeo(pathname: string, products: Product[],email?:string):
   const product = productSlug ? products.find((item) => item.slug === productSlug && item.status === 'active') : undefined;
 
   if (product) {
-    const image = product.images[0] || product.variants.find((variant) => variant.imageUrl)?.imageUrl;
+    const images = [...new Set([...product.images,...product.variants.map(v=>v.imageUrl??'')]
+      .map(url=>searchImage(url)).filter(Boolean))];
+    const image = images[0];
     const schema: Record<string, unknown> = {
       '@context': 'https://schema.org',
       '@type': 'Product',
       name: product.title,
       description: product.description,
       sku: product.sku,
-      image: product.images.map((url) => absoluteImageUrl(url)),
+      image: images,
       brand: { '@type': 'Brand', name: SITE_NAME },
       offers: {
         '@type': 'Offer',
@@ -110,7 +112,7 @@ export function getPageSeo(pathname: string, products: Product[],email?:string):
       };
     }
     return {
-      title: `${product.title} | ${SITE_NAME}`,
+      title: productSearchTitle(product.slug,product.title),
       description: product.description,
       path: `/product/${encodeURIComponent(product.slug)}`,
       image,
@@ -122,7 +124,7 @@ export function getPageSeo(pathname: string, products: Product[],email?:string):
   if(info || cleanPath==='/' || cleanPath==='/shop'){
     const items=info?[]:products.slice(0,cleanPath==='/'?12:100);
     return {
-      title:info?info.title+' | Thingly':cleanPath==='/'?homeTitle:'Shop Thingly | Lighting and home decor',
+      title:info?info.title+' | Thingly':cleanPath==='/'?homeTitle:shopTitle,
       description:info?.description??intro,
       path:cleanPath,
       schema:storeGraph(cleanPath,items,email)

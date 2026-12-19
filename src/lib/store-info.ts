@@ -1,5 +1,30 @@
 export const storeOrigin='https://thingly.store';
-export const homeTitle='Thingly Bangladesh | Ambient lighting and room decor';
+export const homeTitle='Ambient Lighting & Room Decor in Bangladesh | Thingly';
+export const shopTitle='Shop Ambient Lamps & Desk Decor in Bangladesh | Thingly';
+const productSearchNames = new Map([
+  ['horizon-sunset-projection-lamp','Sunset Projection Lamp'],
+  ['starry-night-galaxy-projector-lamp','Galaxy Projector Lamp'],
+  ['equilibrium-kinetic-brass-pendulum','Kinetic Brass Pendulum'],
+  ['hexa-acoustic-modular-light-panels','Modular Hexagon Light Panels'],
+  ['luna-magnetic-floating-moon-lamp','Magnetic Floating Moon Lamp'],
+  ['vortex-ferrofluid-magnetic-bottle','Ferrofluid Magnetic Bottle'],
+  ['lumin-borosilicate-lamp-speaker','Borosilicate Lamp Speaker'],
+  ['terracotta-mist-ultrasonic-diffuser','Ultrasonic Aroma Diffuser'],
+  ['aero-levitating-ceramic-planter','Levitating Ceramic Planter'],
+  ['chrono-nixie-filament-desk-clock','Nixie-Style Filament Desk Clock'],
+]);
+export function productSearchTitle(slug:string,name:string){
+  return (productSearchNames.get(slug)??name.trim())+' | Thingly Bangladesh';
+}
+export function searchImage(value:string,origin=storeOrigin){
+  const illustration=value.match(/^svg:(diffuser|hex-panels|ferrofluid|moon-lamp)$/);
+  if(illustration)return origin+'/products/illustration-'+illustration[1]+'.png';
+  if(!/^https:\/\/|^\/[^/\\]/i.test(value))return undefined;
+  try{
+    const url=new URL(value,origin);
+    if(url.protocol==='https:'&&!url.username&&!url.password)return url.href;
+  }catch{ return undefined; }
+}
 export const intro='Shop ambient lamps, kinetic desk sculptures and everyday objects for your home or workspace. Thingly delivers across Bangladesh. Compare prices in taka, choose a variant and check availability before ordering.';
 export const infoPages={
   '/about':{
@@ -60,7 +85,7 @@ export function storeGraph(path:string,items:PublicItem[],email?:string,origin=s
     '@type':'ListItem',position:index+1,item:{
       '@type':'Product','@id':origin+'/product/'+encodeURIComponent(p.slug)+'#product',name:p.title,
       url:origin+'/product/'+encodeURIComponent(p.slug),
-      image:p.images.filter(i=>/^https:\/\/|^\/[^/]/i.test(i)).map(i=>i.startsWith('/')?origin+i:i),
+      image:p.images.map(i=>searchImage(i,origin)).filter(Boolean),
       offers:{'@type':'Offer',url:origin+'/product/'+encodeURIComponent(p.slug),
         price:p.basePrice.toFixed(2),priceCurrency:'BDT',seller:{'@id':org},
         availability:'https://schema.org/'+(p.stock>0?'InStock':'OutOfStock')}
