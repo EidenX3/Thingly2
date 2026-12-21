@@ -5,27 +5,12 @@
 @import "@fontsource-variable/jetbrains-mono/wght.css";
 
 @layer base {
-  :root,
-  html[data-theme='grey'] {
+  :root {
+    color-scheme: light;
     --font-display: 'Plus Jakarta Sans Variable', system-ui, -apple-system, sans-serif;
     --font-sans: 'DM Sans Variable', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
 
-    --bg-canvas: #E4E7EC;
-    --bg-surface: #F3F4F6;
-    --bg-surface-translucent: rgba(243, 244, 246, 0.94);
-    --bg-subtle: #EAECEF;
-    --bg-muted: #DCE0E7;
-    --border-subtle: #CFD4DD;
-    --border-strong: #BFC6D2;
-    --text-primary: #111827;
-    --text-body: #374151;
-    --text-secondary: #4B5563;
-    --text-muted: #6B7280;
-    --input-bg: #F9FAFB;
-  }
-
-  html[data-theme='light'] {
     --bg-canvas: #FAFAFA;
     --bg-surface: #FFFFFF;
     --bg-surface-translucent: rgba(255, 255, 255, 0.95);
@@ -41,6 +26,7 @@
   }
 
   html[data-theme='dark'] {
+    color-scheme: dark;
     --bg-canvas: #0B0F17;
     --bg-surface: #151B26;
     --bg-surface-translucent: rgba(21, 27, 38, 0.94);

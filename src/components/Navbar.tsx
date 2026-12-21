@@ -75,8 +75,8 @@ export function Navbar() {
     navigate('/');
   };
 
-  const themeLabel = theme === 'grey' ? 'Grey' : theme === 'dark' ? 'Dark' : 'Light';
-  const nextThemeLabel = theme === 'grey' ? 'Dark' : theme === 'dark' ? 'Light' : 'Grey';
+  const themeLabel = theme === 'system' ? 'System' : theme === 'dark' ? 'Dark' : 'Light';
+  const nextThemeLabel = theme === 'system' ? 'Dark' : theme === 'dark' ? 'Light' : 'System';
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Contrast;
 
   const announcementCopy = updateLegacyShippingCopy(settings.announcementText?.trim() || '') || SHIPPING_NOTICE;

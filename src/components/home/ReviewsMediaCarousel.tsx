@@ -201,7 +201,7 @@ export function ReviewsMediaCarousel({
                         playsInline
                         preload="auto"
                         onPlay={() => setPaused(true)}
-                        className="w-full h-full object-cover"
+                        className="absolute inset-0 h-full w-full object-contain"
                       />
                       <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/70 text-white text-[11px] font-medium pointer-events-none">
                         <Film className="w-3 h-3" />

@@ -5,8 +5,8 @@ interface ThinglyLogoProps {
 }
 
 export function ThinglyLogo({ className = 'h-8 w-auto' }: ThinglyLogoProps) {
-  const { theme } = useStore();
-  const src = theme === 'dark' ? '/thingly-logo-dark.svg' : '/thingly-logo-light.svg';
+  const { resolvedTheme } = useStore();
+  const src = resolvedTheme === 'dark' ? '/thingly-logo-dark.svg' : '/thingly-logo-light.svg';
 
   return (
     <img

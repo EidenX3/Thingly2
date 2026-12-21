@@ -64,12 +64,13 @@ interface ToastMessage {
   tone: 'success' | 'error' | 'info';
 }
 
-export type ThemeMode = 'grey' | 'light' | 'dark';
+export type ThemeMode = 'system' | 'light' | 'dark';
 
 interface StoreContextValue {
   route: string;
   navigate: (to: string) => void;
   theme: ThemeMode;
+  resolvedTheme: Exclude<ThemeMode, 'system'>;
   setTheme: (mode: ThemeMode) => void;
   cycleTheme: () => void;
   categories: Category[];
@@ -166,12 +167,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
-      if (saved === 'grey' || saved === 'light' || saved === 'dark') return saved;
+      if (saved === 'system' || saved === 'light' || saved === 'dark') return saved;
     } catch {
       // Ignore storage errors
     }
-    return 'grey';
+    return 'system';
   });
+  const [systemDark, setSystemDark] = useState(() =>
+    window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ?? false,
+  );
+  const resolvedTheme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
 
   const [isCartOpen, setCartOpen] = useState(false);
   const [variantPickerProductId, setVariantPickerProductId] = useState<string | null>(null);
@@ -352,8 +357,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [authToken, refreshStorefront, toast, user]);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme === 'dark' ? 'dark' : 'light';
+    const query = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!query) return;
+    const update = () => setSystemDark(query.matches);
+    query.addEventListener('change', update);
+    update();
+    return () => query.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+  }, [resolvedTheme]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
@@ -362,7 +378,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   const cycleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'grey' ? 'dark' : prev === 'dark' ? 'light' : 'grey'));
+    setTheme((prev) => (prev === 'system' ? 'dark' : prev === 'dark' ? 'light' : 'system'));
   }, []);
 
   useEffect(() => {
@@ -623,6 +639,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     route,
     navigate,
     theme,
+    resolvedTheme,
     setTheme,
     cycleTheme,
     categories,
