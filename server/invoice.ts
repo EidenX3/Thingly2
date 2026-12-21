@@ -1,8 +1,12 @@
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import PDFDocument from 'pdfkit';
 import type { Order } from '../src/lib/types.ts';
 
 const load = createRequire(import.meta.url);
+const logoPaths = ['../dist/thingly-invoice-logo.jpeg', '../public/thingly-invoice-logo.jpeg']
+  .map(path => fileURLToPath(new URL(path, import.meta.url)));
 const ink = '#17182C';
 const muted = '#505471';
 const accent = '#4F46E5';
@@ -19,6 +23,7 @@ const statusLabel = (status:string) => status.toLowerCase().replaceAll('_',' ').
 const bangla = /[\u0980-\u09ff]/u;
 
 export async function invoicePdf(order:Order):Promise<Buffer> {
+  const logo = logoPaths.find(path => existsSync(path));
   const pdf = new PDFDocument({size:'A4',margin:0,bufferPages:true,
     info:{Title:'Thingly invoice '+order.orderNumber,Author:'Thingly',CreationDate:new Date(order.createdAt)}});
   const chunks:Buffer[] = [];
@@ -63,9 +68,11 @@ export async function invoicePdf(order:Order):Promise<Buffer> {
   }
   function divider(y:number){pdf.strokeColor(rule).lineWidth(0.7).moveTo(left,y).lineTo(right,y).stroke()}
   function brand(y:number){
-    pdf.roundedRect(left,y-16,25,25,6).fill(accent);
-    text('T',left+8,y+2,15,'#FFFFFF',true);
-    text('Thingly',left+35,y+2,17,ink,true);
+    if(logo){
+      pdf.image(logo,left-1,y-20,{fit:[132,39]});
+    }else{
+      text('Thingly',left,y+2,17,ink,true);
+    }
   }
   function tableHeading(y:number){
     pdf.roundedRect(left,y,width,27,4).fill(tint);
