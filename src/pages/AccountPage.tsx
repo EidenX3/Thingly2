@@ -34,6 +34,7 @@ export function AccountPage() {
     refreshStorefront,
     setAuthModalOpen,
     logout,
+    deleteAccount,
     updateLocalUser,
     sendPasswordReset,
     navigate,
@@ -71,6 +72,10 @@ export function AccountPage() {
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [profilePhone, setProfilePhone] = useState(user?.phone || '');
   const [sendingReset, setSendingReset] = useState(false);
+  const [confirmDeletion, setConfirmDeletion] = useState(false);
+  const [deletionPassword, setDeletionPassword] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deletionError, setDeletionError] = useState('');
 
   // Delivered-item review composer
   const [reviewTarget, setReviewTarget] = useState<{
@@ -265,8 +270,29 @@ export function AccountPage() {
   };
 
   const handleLogout = async () => {
-    await logout();
-    navigate('/');
+    try {
+      await logout();
+      navigate('/');
+    } catch {
+      toast('Could not sign out. Please try again.', 'error');
+    }
+  };
+
+  const handleAccountDeletion = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!confirmDeletion || deleting) return;
+    setDeleting(true);
+    setDeletionError('');
+    try {
+      await deleteAccount(deletionPassword);
+      setDeletionPassword('');
+      toast('Your account has been deleted.');
+      navigate('/');
+    } catch (error) {
+      setDeletionError(error instanceof Error ? error.message : 'Could not delete your account.');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const openOrderReview = (productId: string, title: string) => {
@@ -789,16 +815,56 @@ export function AccountPage() {
               <h3 className="font-display text-base font-semibold text-gray-900">
                 Password & Security
               </h3>
-              <p className="text-sm text-gray-600">Password changes are handled securely by Firebase Authentication.</p>
-              <button
-                type="button"
-                onClick={() => void handlePasswordReset()}
-                disabled={sendingReset}
-                className="px-5 py-2.5 rounded-lg bg-gray-900 text-white text-sm font-semibold hover:bg-gray-800 disabled:opacity-50"
-              >
-                {sendingReset ? 'Sending...' : 'Email me a password reset link'}
-              </button>
+              {user.authProvider === 'google.com' ? (
+                <p className="text-sm text-gray-600">You sign in with Google. Manage your password in your Google Account.</p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handlePasswordReset()}
+                  disabled={sendingReset}
+                  className="px-5 py-2.5 rounded-lg bg-gray-900 text-white text-sm font-semibold hover:bg-gray-800 disabled:opacity-50"
+                >
+                  {sendingReset ? 'Sending…' : 'Email me a password reset link'}
+                </button>
+              )}
             </section>
+            {user.role === 'CUSTOMER' && (
+              <section aria-labelledby="delete-account-heading" className="space-y-3 border-t border-gray-200 pt-6">
+                <h3 id="delete-account-heading" className="font-display font-semibold text-gray-900">Delete account</h3>
+                <p className="text-sm text-gray-600">This permanently removes your sign-in, saved addresses and submitted reviews. Existing orders and invoices are retained. Deleting your account does not cancel an order.</p>
+                {confirmDeletion ? (
+                  <form onSubmit={handleAccountDeletion} className="max-w-sm space-y-3">
+                    {user.authProvider !== 'google.com' && (
+                      <label className="block space-y-1 text-sm text-gray-700">
+                        <span>Confirm your password</span>
+                        <input type="password" autoComplete="current-password" required value={deletionPassword}
+                          onChange={event => setDeletionPassword(event.target.value)} disabled={deleting}
+                          className="block w-full rounded-lg border border-gray-300 px-3 py-2" />
+                      </label>
+                    )}
+                    {deletionError && <p role="alert" className="text-sm text-red-600">{deletionError}</p>}
+                    <div className="flex flex-wrap gap-2">
+                      <button type="submit" disabled={deleting}
+                        className="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-50">
+                        {deleting ? 'Deleting…' : user.authProvider === 'google.com' ? 'Verify with Google and delete' : 'Permanently delete account'}
+                      </button>
+                      <button type="button" disabled={deleting} onClick={() => {
+                        setConfirmDeletion(false);
+                        setDeletionPassword('');
+                        setDeletionError('');
+                      }} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700">
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <button type="button" onClick={() => setConfirmDeletion(true)}
+                    className="rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold text-red-600 hover:bg-red-50">
+                    Delete my account
+                  </button>
+                )}
+              </section>
+            )}
           </div>
         )}
       </div>

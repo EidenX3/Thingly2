@@ -316,6 +316,24 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         }
       }
     });
+    await t.test('customer provider stays bound and deletion retains order records', async () => {
+      const email = prefix + '-delete@example.invalid';
+      const firebaseUid = prefix + '-delete-firebase';
+      const customer = await repo.syncFirebaseUser({ email, firebaseUid, authProvider: 'google.com' });
+      const secondSession = await repo.syncFirebaseUser({ email, firebaseUid, authProvider: 'password' });
+      assert.equal(secondSession.authProvider, 'google.com');
+      const sessionHash = '0' + suffix.padEnd(63, '0');
+      assert.equal(await repo.ensureCartSession(sessionHash, customer.uid), true);
+      assert.equal(await repo.ensureCartSession(sessionHash, 'different-account'), false);
+      const placed = await repo.createOrderCheckout({
+        payload: checkout(ordinaryProductId, email), authUser: customer,
+      });
+      await repo.deleteCustomerAccount(customer.uid, firebaseUid);
+      assert.equal(await repo.getUserByFirebaseUid(firebaseUid), null);
+      assert.equal(await prisma.shoppingCart.findUnique({ where: { sessionHash } }), null);
+      assert.equal((await prisma.order.findUniqueOrThrow({ where: { id: placed.order.id } })).userId, null);
+    });
+
     await t.test('COD delivered transitions to PAID', async () => {
       const created = await repo.createOrderCheckout({
         payload: checkout(ordinaryProductId, `${prefix}-cod@example.invalid`),
@@ -499,11 +517,13 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         await prisma.adminPermission.create({ data: { userId: admin.id, permission: 'view_analytics' } });
         const otherAdmin = await prisma.user.create({ data:{firebaseUid:prefix+'-other-admin',email:prefix+'-other-admin@example.invalid',fullName:'Other Admin',role:'ADMIN',adminPermissions:{create:{permission:'view_analytics'}}} });
         const customerAccount = await prisma.user.findUniqueOrThrow({ where: { id: customerProfile!.uid } });
+        httpTest.mock.method(getAuth(firebase), 'getUser', async () => ({ providerData: [{ providerId: 'password' }] }));
         httpTest.mock.method(getAuth(firebase), 'verifyIdToken', async (token:string) => {
           if (token === 'invalid') throw new Error('Invalid test token');
-          if (token === 'reused-email') return { uid: prefix + '-different-firebase-uid', email: admin.email, email_verified: true } as DecodedIdToken;
-          const actor = token === 'other-admin' ? otherAdmin : token === 'customer' ? customerAccount : admin;
-          return { uid:actor.firebaseUid,email:actor.email,email_verified:true } as DecodedIdToken;
+          const firebase = { sign_in_provider: token === 'customer-via-google' ? 'google.com' : 'password', identities: {} };
+          if (token === 'reused-email') return { uid: prefix + '-different-firebase-uid', email: admin.email, email_verified: true, firebase } as DecodedIdToken;
+          const actor = token === 'other-admin' ? otherAdmin : token.startsWith('customer') ? customerAccount : admin;
+          return { uid:actor.firebaseUid,email:actor.email,email_verified:true, firebase, auth_time: Math.floor(Date.now()/1000)-600 } as DecodedIdToken;
         });
         const http = createApp().listen(0, '127.0.0.1');
         try {
@@ -514,6 +534,11 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           const headers = { Authorization: 'Bearer fixture-admin' };
           const jsonHeaders = { ...headers, 'Content-Type': 'application/json' };
           const customerHeaders = { Authorization: 'Bearer customer' };
+          const wrongProvider = await fetch(origin+'/api/auth/session', { headers: { Authorization: 'Bearer customer-via-google' } });
+          assert.equal(wrongProvider.status, 409);
+          assert.match((await wrongProvider.json()).error, /Sign in with email and password/);
+          assert.equal((await fetch(origin+'/api/account', { method: 'DELETE', headers: customerHeaders })).status, 403);
+          assert.equal((await fetch(origin+'/api/account', { method: 'DELETE', headers })).status, 403);
           await httpTest.test('storefront privacy, headers, removed phone routes, request limits and invoice ownership', async ()=>{
             const store=await fetch(origin+'/api/storefront');
             assert.equal(store.headers.get('x-frame-options'),'DENY');

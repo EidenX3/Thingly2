@@ -64,6 +64,7 @@ export function mapUserToProfile(
     phone: user.phone ?? undefined,
     photoURL: user.photoURL ?? undefined,
     role: user.role,
+    authProvider: user.authProvider === 'google.com' || user.authProvider === 'password' ? user.authProvider : undefined,
     accountStatus: user.accountStatus,
     permissions: user.adminPermissions?.map((p) => p.permission),
     createdAt: user.createdAt.toISOString(),

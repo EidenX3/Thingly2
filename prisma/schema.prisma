@@ -128,6 +128,7 @@ enum ReturnStatus {
 model User {
   id               String        @id @default(cuid()) @db.VarChar(191)
   firebaseUid      String?       @unique @db.VarChar(128)
+  authProvider     String?       @db.VarChar(16)
   fullName         String        @db.VarChar(120)
   email            String        @unique @db.VarChar(191)
   phone            String?       @db.VarChar(32)

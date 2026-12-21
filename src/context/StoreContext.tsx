@@ -1,4 +1,5 @@
 import { fetchReadWithRetry } from '../lib/retry-read.ts';
+import { cartStorageKey, useAccountCart } from '../lib/use-account-cart.ts';
 import {getMultiFactorResolver,TotpMultiFactorGenerator,type MultiFactorError} from 'firebase/auth';
 async function completeAuthenticator(error:unknown):Promise<UserCredential>{
   if((error as {code?:string}).code!=='auth/multi-factor-auth-required') throw error;
@@ -26,6 +27,7 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   GoogleAuthProvider, signInWithPopup, type UserCredential,
+  EmailAuthProvider, reauthenticateWithCredential, reauthenticateWithPopup,
   signOut,
   updateProfile,
 } from 'firebase/auth';
@@ -122,6 +124,7 @@ interface StoreContextValue {
   registerWithEmail: (email: string, password: string, displayName: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
+  deleteAccount: (password?: string) => Promise<void>;
   updateLocalUser: (user: UserProfile) => void;
 
   lastOrder: Order | null;
@@ -141,7 +144,6 @@ interface StoreContextValue {
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
-const CART_STORAGE_KEY = 'thingly_cart_v1';
 const THEME_STORAGE_KEY = 'thingly_theme_v1';
 const RECENTLY_VIEWED_STORAGE_KEY = 'thingly_recently_viewed_v1';
 
@@ -154,16 +156,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [loadingStorefront, setLoadingStorefront] = useState(true);
   const [storefrontError, setStorefrontError] = useState<string | null>(null);
 
-  const [cart, setCart] = useState<CartItem[]>(() => {
-    try {
-      const raw = localStorage.getItem(CART_STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as CartItem[]) : [];
-    } catch {
-      return [];
-    }
-  });
-  const cartRef = useRef(cart);
-  cartRef.current = cart;
   const cartActivityQueue = useRef<Promise<void>>(Promise.resolve());
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
@@ -201,6 +193,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const cartOwner = authReady ? (user ? 'account:' + user.uid : 'guest') : null;
+  const { cart, setCart, scope: cartScope } = useAccountCart(cartOwner);
+  const cartRef = useRef(cart);
+  cartRef.current = cart;
   const [adminOverview, setAdminOverview] = useState<AdminOverviewData | null>(null);
   const [loadingAdmin, setLoadingAdmin] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
@@ -261,11 +257,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [refreshStorefront]);
 
   useEffect(() => {
-    if (!authReady || loadingStorefront) return;
+    if (!cartOwner || loadingStorefront) return;
     let cancelled = false;
     const headers: HeadersInit = { 'Content-Type': 'application/json' };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const request = cartActivityQueue.current.catch(() => undefined).then(async () => {
+      if (cancelled || cartScope.current !== cartOwner) return;
       const response = await fetch('/api/cart/session', {
         method: 'POST',
         credentials: 'include',
@@ -278,14 +275,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!cancelled) console.warn('Cart session could not be synchronized.', error);
     });
     return () => { cancelled = true; };
-  }, [authReady, authToken, loadingStorefront]);
+  }, [cartOwner, cartScope, authToken, loadingStorefront]);
 
   // Firebase persists the identity; the server resolves roles and permissions from MySQL.
   useEffect(() => {
     let cancelled = false;
     let unsubscribe: (() => void) | undefined;
+    let revision = 0;
+    let observedUid: string | undefined;
     try {
       unsubscribe = onIdTokenChanged(requireFirebaseAuth(), async (firebaseUser) => {
+        const observed = ++revision;
+        if (!cancelled && observedUid !== firebaseUser?.uid) {
+          observedUid = firebaseUser?.uid;
+          cartScope.current = null;
+          setAuthReady(false);
+          setUser(null);
+          setAuthToken(null);
+          setLastOrder(null);
+          setAppliedCoupon(null);
+          setCartOpen(false);
+          setVariantPickerProductId(null);
+          setAdminOverview(null);
+          setAdminError(null);
+        }
         if (!firebaseUser || !firebaseUser.emailVerified) {
           if (!cancelled) {
             setUser(null); setLastOrder(null);
@@ -296,20 +309,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         try {
           const token = await firebaseUser.getIdToken();
-          const res = await fetch('/api/auth/session', {
+          const res = await fetchReadWithRetry('/api/auth/session', {
             headers: { Authorization: `Bearer ${token}` },
           });
           const data = (await res.json().catch(() => ({}))) as {
             user?: UserProfile | null;
             error?: string;
           };
-          if (cancelled) return;
+          if (cancelled || observed !== revision) return;
           if (!res.ok || !data.user) throw new Error(data.error || 'Could not load account.');
           setUser(data.user);
           setAuthToken(token);
           setAuthReady(true);
         } catch {
-          if (!cancelled) {
+          if (!cancelled && observed === revision) {
             setUser(null); setLastOrder(null);
             setAuthToken(null);
             setAuthReady(true);
@@ -382,13 +395,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setTheme((prev) => (prev === 'system' ? 'dark' : prev === 'dark' ? 'light' : 'system'));
   }, []);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [cart]);
 
   useEffect(() => {
     try {
@@ -418,6 +424,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     customerEmail?: string;
     customerPhone?: string;
   }): Promise<void> => {
+    if (!cartOwner) return Promise.resolve();
     const headers: HeadersInit = { 'Content-Type': 'application/json' };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const eventKey = event.eventKey || (typeof crypto !== 'undefined' && crypto.randomUUID
@@ -432,6 +439,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const request = cartActivityQueue.current.catch(() => undefined).then(async () => {
       let lastError: unknown;
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (cartScope.current !== cartOwner) return;
         try {
           const response = await fetch('/api/cart/events', {
             method: 'POST',
@@ -450,7 +458,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     cartActivityQueue.current = request.catch((error) => console.warn('Cart activity could not be saved.', error));
     return cartActivityQueue.current;
-  }, [authToken]);
+  }, [authToken, cartOwner, cartScope]);
 
   const flushCartActivity = useCallback(() => cartActivityQueue.current, []);
 
@@ -504,7 +512,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast(`Added ${product.title} to your bag.`);
       if (openDrawer) setCartOpen(true);
     },
-    [categories, products, toast, trackCartActivity],
+    [categories, products, toast, trackCartActivity, setCart],
   );
 
   const updateCartQty = useCallback(
@@ -535,18 +543,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         );
       });
     },
-    [products, toast, trackCartActivity],
+    [products, toast, trackCartActivity, setCart],
   );
 
   const removeFromCart = useCallback((productId: string, variantId?: string) => {
     trackCartActivity({ type: 'ITEM_REMOVED', productId, variantId, quantity: 0 });
     setCart((prev) => prev.filter((item) => !(item.productId === productId && item.variantId === variantId)));
-  }, [trackCartActivity]);
+  }, [trackCartActivity, setCart]);
 
   const clearCart = useCallback(() => {
     setCart([]);
     setAppliedCoupon(null);
-  }, []);
+  }, [setCart]);
 
   const finishLogin = useCallback(
     async (credential: UserCredential): Promise<UserProfile> => {
@@ -558,19 +566,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         throw new Error('Verify your email before signing in. We sent a verification link if one was needed.');
       }
       const token = await credential.user.getIdToken(true);
-      const res = await fetch('/api/auth/session', {
+      const res = await fetchReadWithRetry('/api/auth/session', {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = (await res.json().catch(() => ({}))) as {
         user?: UserProfile;
         error?: string;
       };
+      if (auth.currentUser?.uid !== credential.user.uid) {
+        throw new Error('Your sign-in changed. Please try again.');
+      }
       if (!res.ok || !data.user) {
         await signOut(auth);
         throw new Error(data.error || 'Sign in failed.');
       }
       setUser(data.user);
       setAuthToken(token);
+      setAuthReady(true);
       setAuthModalOpen(false);
       toast(`Welcome back, ${data.user.displayName}.`);
       return data.user;
@@ -578,8 +590,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [toast],
   );
 
-  const loginWithEmail = useCallback(async (email:string,password:string) =>
-    finishLogin(await signInWithEmailAndPassword(requireFirebaseAuth(),email.trim(),password).catch(completeAuthenticator)),[finishLogin]);
+  const loginWithEmail = useCallback(async (email:string,password:string) => {
+    let credential: UserCredential;
+    try {
+      credential = await signInWithEmailAndPassword(requireFirebaseAuth(), email.trim(), password).catch(completeAuthenticator);
+    } catch (error) {
+      const code = (error as {code?:string}).code;
+      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+        throw new Error('Email or password did not match. If this email was registered with Google, sign in with Google.');
+      }
+      throw error;
+    }
+    return finishLogin(credential);
+  }, [finishLogin]);
 
   const loginWithGoogle = useCallback(async () => {
     const provider=new GoogleAuthProvider();
@@ -592,7 +615,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if(code==='auth/multi-factor-auth-required') return finishLogin(await completeAuthenticator(error));
       if(code==='auth/popup-blocked') throw new Error('Allow pop-ups for this site and try Google again.');
       if(code==='auth/popup-closed-by-user'||code==='auth/cancelled-popup-request') throw new Error('Google sign-in cancelled.');
-      if(code==='auth/account-exists-with-different-credential') throw new Error('Please sign in with your existing account method.');
+      if(code==='auth/account-exists-with-different-credential') throw new Error('Email already registered. Sign in with email and password.');
       throw new Error('Google sign-in is unavailable. Try again or use email.');
     }
     return finishLogin(result);
@@ -605,7 +628,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       displayName: string,
     ): Promise<void> => {
       const auth = requireFirebaseAuth();
-      const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      let credential: UserCredential;
+      try {
+        credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      } catch (error) {
+        if ((error as {code?:string}).code === 'auth/email-already-in-use') {
+          throw new Error('Email already registered. Sign in with your original method. If you registered with Google, sign in with Google.');
+        }
+        throw error;
+      }
       await updateProfile(credential.user, { displayName: displayName.trim() });
       await sendEmailVerification(credential.user);
       await signOut(auth);
@@ -619,17 +650,52 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const sendPasswordReset = useCallback(async (email: string) => {
     if (!email.trim()) throw new Error('Enter your email address first.');
+    if (user?.authProvider === 'google.com') throw new Error('This account signs in with Google.');
     await sendPasswordResetEmail(requireFirebaseAuth(), email.trim());
-  }, []);
+  }, [user?.authProvider]);
 
   const logout = useCallback(async () => {
-    await signOut(requireFirebaseAuth()).catch(() => {});
+    await signOut(requireFirebaseAuth());
     setUser(null); setLastOrder(null);
     setAuthToken(null);
     setAdminOverview(null);
     setAdminError(null);
     toast('Signed out.');
   }, [toast]);
+
+  const deleteAccount = useCallback(async (password?: string) => {
+    const auth = requireFirebaseAuth();
+    const identity = auth.currentUser;
+    if (!identity?.email || user?.role !== 'CUSTOMER') throw new Error('Sign in to your customer account again.');
+    try {
+      if (user.authProvider === 'google.com') {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ login_hint: identity.email });
+        await reauthenticateWithPopup(identity, provider).catch(completeAuthenticator);
+      } else {
+        if (!password) throw new Error('Enter your password to confirm deletion.');
+        await reauthenticateWithCredential(identity, EmailAuthProvider.credential(identity.email, password))
+          .catch(completeAuthenticator);
+      }
+    } catch (error) {
+      const code = (error as {code?:string}).code;
+      if (code?.startsWith('auth/')) throw new Error('Could not verify your sign-in. Use the same account and try again.');
+      throw error;
+    }
+    if (auth.currentUser?.uid !== identity.uid) throw new Error('Your sign-in changed. Please try again.');
+    const token = await identity.getIdToken(true);
+    const response = await fetch('/api/account', { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error || 'Could not delete your account. Try again.');
+    }
+    try { localStorage.removeItem(cartStorageKey('account:' + user.uid)); } catch { /* Storage may be disabled. */ }
+    await signOut(auth).catch(() => {});
+    setUser(null);
+    setAuthToken(null);
+    setLastOrder(null);
+    setAppliedCoupon(null);
+  }, [user]);
 
   const cartCount = useMemo(
     () => cart.reduce((sum, item) => sum + item.quantity, 0),
@@ -676,6 +742,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     registerWithEmail,
     sendPasswordReset,
     logout,
+    deleteAccount,
     updateLocalUser: setUser,
     lastOrder,
     setLastOrder,

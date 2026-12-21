@@ -987,6 +987,7 @@ export class StoreRepository {
 
   async syncFirebaseUser(input: {
     firebaseUid: string;
+    authProvider?: 'password' | 'google.com';
     email?: string;
     fullName?: string;
     phone?: string;
@@ -1029,6 +1030,10 @@ export class StoreRepository {
         data: profileFields,
       });
       if (!linked.count) throw new AppError(409, 'This verified email is already linked or requires administrator recovery.');
+      if (input.authProvider) await this.prisma.user.updateMany({
+        where: { id: existing.id, firebaseUid, authProvider: null },
+        data: { authProvider: input.authProvider },
+      });
       const user = await this.getUserByFirebaseUid(firebaseUid);
       if (!user) throw new AppError(403, 'This account is suspended or disabled.');
       return user;
@@ -1037,6 +1042,7 @@ export class StoreRepository {
     const user = await this.prisma.user.create({
       data: {
         ...profileFields,
+        authProvider: input.authProvider,
         fullName: fullName || email.split('@')[0].slice(0, 120),
         role: 'CUSTOMER',
         accountStatus: 'ACTIVE',
@@ -1044,6 +1050,22 @@ export class StoreRepository {
       include: { adminPermissions: true },
     });
     return mapUserToProfile(user);
+  }
+
+  async deleteCustomerAccount(userId: string, firebaseUid: string): Promise<void> {
+    await this.prisma.$transaction(async tx => {
+      const owner = await tx.user.findFirst({ where: { id: userId, firebaseUid, role: 'CUSTOMER' }, select: { id: true } });
+      if (!owner) throw new AppError(403, 'Only customer accounts can be deleted from this page.');
+      const reviews = await tx.review.findMany({ where: { userId, customerSubmission: true }, select: { productId: true } });
+      await tx.review.deleteMany({ where: { userId, customerSubmission: true } });
+      for (const id of new Set(reviews.map(review => review.productId))) await this.recomputeProductRatingTx(tx, id);
+      await tx.shoppingCart.deleteMany({ where: { userId, orderId: null } });
+      await tx.shoppingCart.updateMany({ where: { userId }, data: {
+        customerName: null, customerEmail: null, customerPhone: null, sessionHash: null,
+      } });
+      const deleted = await tx.user.deleteMany({ where: { id: userId, firebaseUid, role: 'CUSTOMER' } });
+      if (deleted.count !== 1) throw new AppError(409, 'The account changed. Please try again.');
+    });
   }
 
   async getUserById(userId: string): Promise<UserProfile | null> {

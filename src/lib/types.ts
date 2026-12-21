@@ -1,4 +1,5 @@
 export type UserRole = 'CUSTOMER' | 'ADMIN';
+export type AccountAuthProvider = 'password' | 'google.com';
 
 export interface UserProfile {
   uid: string;
@@ -7,6 +8,7 @@ export interface UserProfile {
   phone?: string;
   photoURL?: string;
   role: UserRole;
+  authProvider?: AccountAuthProvider;
   accountStatus?: 'ACTIVE' | 'SUSPENDED' | 'DISABLED';
   permissions?: string[];
   createdAt: string;

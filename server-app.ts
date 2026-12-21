@@ -21,7 +21,7 @@ import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
-import { FirebaseConfigurationError, hasAdminPermission, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
+import { FirebaseConfigurationError, getFirebaseAdminAuth, hasAdminPermission, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
 import {
   deleteStoredMediaAsset,
   getMediaStorageProvider,
@@ -163,13 +163,33 @@ async function resolveAuthUserFromRequest(req: AuthedRequest): Promise<UserProfi
   if(linkedUser?.role==='ADMIN' && process.env.ADMIN_REQUIRE_TOTP==='true' && claims.firebase?.sign_in_second_factor!=='totp') {
     throw new AppError(403,'Administrator authenticator verification required. Sign in again.');
   }
-  if (linkedUser && linkedUser.email.toLowerCase() === claims.email.trim().toLowerCase()) return linkedUser;
-  return repo.syncFirebaseUser({
+  const provider = claims.firebase?.sign_in_provider;
+  if (provider !== 'password' && provider !== 'google.com') {
+    throw new AppError(403, 'Sign in with Google or email and password.');
+  }
+  let required = linkedUser?.authProvider;
+  if (!required) {
+    const identity = await getFirebaseAdminAuth().getUser(claims.uid);
+    // Existing Firebase accounts with both credentials keep their password sign-in.
+    required = identity.providerData.some(method => method.providerId === 'password') ? 'password' : provider;
+  }
+  const providerError = () => new AppError(409, required === 'google.com'
+    ? 'Email already registered. Sign in with Google.'
+    : 'Email already registered. Sign in with email and password.');
+  if (provider !== required) throw providerError();
+  if (linkedUser?.authProvider && linkedUser.email.toLowerCase() === claims.email.trim().toLowerCase()) return linkedUser;
+  const user = await repo.syncFirebaseUser({
     firebaseUid: claims.uid,
+    authProvider: required,
     email: claims.email,
     fullName: typeof claims.name === 'string' ? claims.name : undefined,
     photoURL: typeof claims.picture === 'string' ? claims.picture : undefined,
   });
+  if (user.authProvider !== provider) {
+    required = user.authProvider;
+    throw providerError();
+  }
+  return user;
 }
 
 function optionalAuth(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -378,6 +398,28 @@ export function createApp() {
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
     res.json({ user: req.authUser });
   });
+
+  app.delete('/api/account', authLimiter, requireAuth, asyncHandler(async (req, res) => {
+    const user = req.authUser!;
+    if (user.role !== 'CUSTOMER') throw new AppError(403, 'Administrator accounts cannot be deleted here.');
+    const claims = await verifyFirebaseIdToken(extractTokenFromRequest(req)!);
+    if (Date.now() / 1000 - claims.auth_time > 300) throw new AppError(403, 'Verify your sign-in again before deleting your account.');
+    const firebase = getFirebaseAdminAuth();
+    await firebase.updateUser(claims.uid, { disabled: true });
+    try {
+      await getRepo().deleteCustomerAccount(user.uid, claims.uid);
+    } catch (error) {
+      await firebase.updateUser(claims.uid, { disabled: false });
+      throw error;
+    }
+    try {
+      await firebase.deleteUser(claims.uid);
+    } catch {
+      console.error(JSON.stringify({ event: 'deleted_customer_firebase_cleanup_failed', uid: claims.uid }));
+    }
+    res.clearCookie(CART_SESSION_COOKIE, { path: '/', secure: IS_PRODUCTION || req.secure, httpOnly: true, sameSite: 'lax' });
+    res.sendStatus(204);
+  }));
 
   // Public Storefront Catalog & Settings from MySQL
   app.get(
