@@ -212,7 +212,8 @@ export function ReviewsMediaCarousel({
                     <ProductVisual
                       src={primaryMedia.url}
                       alt={`${review.authorName} photo review`}
-                      className="w-full h-full object-cover"
+                      fit="contain"
+                      className="absolute inset-0"
                     />
                   ) : (
                     <ProductVisual

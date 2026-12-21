@@ -8,6 +8,7 @@ interface ProductVisualProps {
   sku?: string;
   dimensions?: string;
   compact?: boolean;
+  fit?: 'cover' | 'contain';
 }
 
 function ArchitecturalSvgVisual({
@@ -146,6 +147,7 @@ export function ProductVisual({
   sku,
   dimensions,
   compact = false,
+  fit = 'cover',
 }: ProductVisualProps) {
   const [failed, setFailed] = useState(false);
 
@@ -182,7 +184,7 @@ export function ProductVisual({
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`w-full h-full object-cover ${className}`}
+      className={`w-full h-full ${fit === 'contain' ? 'object-contain' : 'object-cover'} ${className}`}
     />
   );
 }
