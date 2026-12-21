@@ -6,7 +6,9 @@ import {
   ImagePlus,
   LogOut,
   MapPin,
+  MessageSquareText,
   Package,
+  Pencil,
   Plus,
   RefreshCw,
   Star,
@@ -15,17 +17,20 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
-import { FIXED_CHECKOUT_COUNTRY, formatCurrency } from '../lib/catalog-utils.ts';
+import { FIXED_CHECKOUT_COUNTRY, formatCurrency, getReviewMediaItems } from '../lib/catalog-utils.ts';
 import { readReviewMediaFiles } from '../lib/image-upload.ts';
 import type { Address, FulfillmentStatus, Order, ReviewMediaItem } from '../lib/types.ts';
 
 const TIMELINE: FulfillmentStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED'];
+type AccountTab = 'orders' | 'addresses' | 'profile' | 'reviews';
 
 export function AccountPage() {
   const {
     route,
     user,
     authToken,
+    authReady,
+    products,
     refreshStorefront,
     setAuthModalOpen,
     logout,
@@ -35,15 +40,15 @@ export function AccountPage() {
     toast,
   } = useStore();
 
-  const tabFromRoute = (): 'orders' | 'addresses' | 'profile' => {
+  const tabFromRoute = (): AccountTab => {
     const param = new URLSearchParams(route.split('?')[1] || '').get('tab');
-    if (param === 'profile' || param === 'addresses' || param === 'orders') {
+    if (param === 'profile' || param === 'addresses' || param === 'orders' || param === 'reviews') {
       return param;
     }
     return 'orders';
   };
 
-  const [tab, setTab] = useState<'orders' | 'addresses' | 'profile'>(tabFromRoute);
+  const [tab, setTab] = useState<AccountTab>(tabFromRoute);
   const [orders, setOrders] = useState<Order[]>([]);
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [loading, setLoading] = useState(false);
@@ -131,6 +136,10 @@ export function AccountPage() {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [loadAccountData, tab, user]);
+
+  if (!authReady) {
+    return <p role="status" className="px-4 py-20 text-center text-sm text-gray-600">Loading your account…</p>;
+  }
 
   if (!user) {
     return (
@@ -266,7 +275,7 @@ export function AccountPage() {
     setAnonymous(previous?.anonymous??false);
     setReviewRating(previous?.rating??5);
     setReviewComment(previous?.comment??'');
-    setReviewMedia(previous?.media??[]);
+    setReviewMedia(previous ? getReviewMediaItems(previous) : []);
   };
 
   const handleOrderReviewMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -356,6 +365,7 @@ export function AccountPage() {
           { id: 'orders' as const, label: 'Order History', icon: Package },
           { id: 'addresses' as const, label: 'Saved Addresses', icon: MapPin },
           { id: 'profile' as const, label: 'Customer Profile', icon: User },
+          { id: 'reviews' as const, label: 'Your Reviews', icon: MessageSquareText },
         ].map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
@@ -363,6 +373,7 @@ export function AccountPage() {
             <button
               key={item.id}
               type="button"
+              aria-current={active ? 'page' : undefined}
               onClick={() => {
                 setTab(item.id);
                 navigate(`/account?tab=${item.id}`);
@@ -418,15 +429,14 @@ export function AccountPage() {
                     className="bg-white border border-gray-200 rounded-xl p-6 space-y-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-4">
-                      <div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className="font-mono-num text-sm font-bold text-gray-900">
                           {ord.orderNumber}
                         </span>
-                        <InvoiceButton orderNumber={ord.orderNumber}/>
-                        <span className="mx-2 text-gray-300">·</span>
                         <span className="text-xs text-gray-500">
                           {new Date(ord.createdAt).toLocaleDateString()}
                         </span>
+                        <InvoiceButton orderNumber={ord.orderNumber}/>
                       </div>
                       <div className="flex items-center gap-4 text-sm">
                         <span className="font-mono-num font-bold text-gray-900">
@@ -528,6 +538,66 @@ export function AccountPage() {
               })
             )}
           </div>
+        )}
+
+        {tab === 'reviews' && (
+          <section aria-labelledby="your-reviews-heading" className="space-y-4">
+            <h2 id="your-reviews-heading" className="font-display text-xl font-bold text-gray-900">Your Reviews</h2>
+            {mine.loading ? (
+              <p role="status" className="text-sm text-gray-600">Loading your reviews…</p>
+            ) : mine.error ? (
+              <p role="alert" className="text-sm text-gray-600">Could not load your reviews. Refresh the page to try again.</p>
+            ) : mine.items.length === 0 ? (
+              <div className="rounded-xl border border-gray-200 bg-white p-6 text-sm text-gray-600">
+                <p>You haven’t written any reviews yet.</p>
+                <button type="button" onClick={() => navigate('/account?tab=orders')} className="mt-2 font-semibold text-[#4F46E5] hover:underline">
+                  Go to Order History
+                </button>
+              </div>
+            ) : (
+              <ul className="grid gap-4 lg:grid-cols-2">
+                {mine.items.map(review => {
+                  const product = products.find(item => item.id === review.productId);
+                  const title = review.productTitle ?? product?.title ??
+                    orders.flatMap(order => order.items).find(item => item.productId === review.productId)?.title ?? 'Purchased product';
+                  const media = getReviewMediaItems(review);
+                  return (
+                    <li key={review.id} className="min-w-0 space-y-3 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="font-semibold text-gray-900 break-words">{title}</h3>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600">
+                            <span className="inline-flex items-center gap-1">
+                              <Star size={13} className="fill-amber-400 text-amber-500" aria-hidden="true" /> {review.rating} out of 5
+                            </span>
+                            <time dateTime={review.createdAt}>{new Date(review.createdAt).toLocaleDateString()}</time>
+                          </div>
+                        </div>
+                        <button type="button" onClick={() => openOrderReview(review.productId, title)}
+                          aria-label={`Edit review for ${title}`}
+                          className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 text-xs font-semibold text-[#4F46E5] hover:bg-indigo-50">
+                          <Pencil size={13} aria-hidden="true" /> Edit review
+                        </button>
+                      </div>
+                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-gray-700">{review.comment}</p>
+                      {media.length > 0 && (
+                        <div className="grid max-w-md grid-cols-2 gap-2 sm:grid-cols-4">
+                          {media.map((item, index) => item.type === 'video' ? (
+                            <video key={item.id} src={item.url} controls playsInline preload="none"
+                              aria-label={`Review video ${index + 1}`}
+                              className="aspect-square w-full rounded-lg bg-black object-contain" />
+                          ) : (
+                            <img key={item.id} src={item.url} alt={`Review photo ${index + 1} for ${title}`} loading="lazy"
+                              referrerPolicy="no-referrer" className="aspect-square w-full rounded-lg bg-gray-50 object-contain" />
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
         )}
 
         {tab === 'addresses' && (

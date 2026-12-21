@@ -1105,7 +1105,7 @@ function attachFrontendRoutes(app: express.Express) {
   const serveBuiltDist = (res: Response) => {
     const indexFile = path.join(distDir, 'index.html');
     if (fs.existsSync(indexFile)) {
-      res.sendFile(indexFile);
+      res.set('Cache-Control','no-cache').sendFile(indexFile);
     } else {
       res.status(500).send('Production build missing dist/index.html. Run npm run build.');
     }
@@ -1193,7 +1193,7 @@ function attachFrontendRoutes(app: express.Express) {
       schema:storeGraph(pathname,items,config.contactEmail,siteOrigin)
     });
     if(!html){serveBuiltDist(res);return;}
-    res.type('html').send(html);
+    res.set('Cache-Control','no-cache').type('html').send(html);
   }));
 
   app.get('/favicon.ico',(_req,res)=>res.redirect(301,'/thingly-favicon-9b6e00c2.jpeg'));
@@ -1260,7 +1260,7 @@ function attachFrontendRoutes(app: express.Express) {
         type: 'website',
         indexable: false,
       });
-      if (missingPage) res.type('html').send(missingPage);
+      if (missingPage) res.set('Cache-Control','no-cache').type('html').send(missingPage);
       else serveBuiltDist(res);
       return;
     }
@@ -1303,7 +1303,7 @@ function attachFrontendRoutes(app: express.Express) {
       res.status(500).send('Production build missing dist/index.html. Run npm run build.');
       return;
     }
-    res.type('html').send(html);
+    res.set('Cache-Control','no-cache').type('html').send(html);
   }));
 
   // Uploads are stored outside the deploy bundle and served by Express.
@@ -1338,7 +1338,7 @@ function attachFrontendRoutes(app: express.Express) {
         return;
       }
       if (!isPrivate) res.status(404);
-      res.type('html').send(html);
+      res.set('Cache-Control','no-cache').type('html').send(html);
     });
     return;
   }

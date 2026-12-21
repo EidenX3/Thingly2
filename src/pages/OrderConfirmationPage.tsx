@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Package, Truck } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { formatCurrency } from '../lib/catalog-utils.ts';
+import { fetchReadWithRetry } from '../lib/retry-read.ts';
 import type { FulfillmentStatus, Order } from '../lib/types.ts';
 
 interface OrderConfirmationPageProps {
@@ -12,8 +13,8 @@ interface OrderConfirmationPageProps {
 const TIMELINE_STEPS: FulfillmentStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED'];
 
 export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProps) {
-  const { lastOrder, authToken, navigate } = useStore();
-  const [lookedUpOrder, setLookedUpOrder] = useState<{ token: string; order: Order } | null>(null);
+  const { lastOrder, authToken, authReady, navigate } = useStore();
+  const [lookup, setLookup] = useState<{ token: string; number: string; order?: Order; unavailable?: boolean }>();
 
   const matchedLastOrder =
     lastOrder && lastOrder.orderNumber.toUpperCase() === orderNumber.toUpperCase()
@@ -22,26 +23,29 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
 
   useEffect(() => {
     if (!authToken) return;
-    let cancelled = false;
+    const controller = new AbortController();
     const params = new URLSearchParams({ orderNumber });
-    fetch(`/api/orders/lookup?${params.toString()}`, {
+    const key = { token: authToken, number: orderNumber };
+    fetchReadWithRetry(`/api/orders/lookup?${params.toString()}`, {
       headers: { Authorization: `Bearer ${authToken}` },
+      signal: controller.signal,
     })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data?.order) {
-          setLookedUpOrder({ token: authToken, order: data.order as Order });
-        }
+      .then(async res => {
+        const data = res.ok ? await res.json() : null;
+        if (!controller.signal.aborted) setLookup({ ...key, order: data?.order, unavailable: res.status >= 500 });
       })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+      .catch(() => {
+        if (!controller.signal.aborted) setLookup({ ...key, unavailable: true });
+      });
+    return () => controller.abort();
   }, [authToken, orderNumber]);
 
-  const order = lookedUpOrder && lookedUpOrder.token === authToken &&
-    lookedUpOrder.order.orderNumber.toUpperCase() === orderNumber.toUpperCase()
-    ? lookedUpOrder.order : matchedLastOrder;
+  const current = lookup?.token === authToken && lookup.number === orderNumber ? lookup : undefined;
+  const order = current?.order ?? matchedLastOrder;
+
+  if (!order && (!authReady || (authToken && !current))) {
+    return <p role="status" className="px-4 py-20 text-center text-sm text-gray-600">Loading your order…</p>;
+  }
 
   if (!order) {
     return (
@@ -51,7 +55,9 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           Order {orderNumber}
         </h1>
         <p className="text-sm text-gray-600 mt-2 mb-6">
-          Sign in with the verified email used at checkout to view your order history.
+          {current?.unavailable
+            ? 'Order details are temporarily unavailable. Please try reloading this page.'
+            : 'Sign in with the verified email used at checkout to view your order history.'}
         </p>
         <div className="flex flex-wrap items-center justify-center gap-3">
           <InvoiceButton orderNumber={orderNumber}/>
@@ -98,8 +104,10 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
           </div>
         </div>
 
-        <InvoiceButton orderNumber={order.orderNumber}/>
-        {!authToken && <p className="text-xs text-gray-500">Download your invoice now, or sign in with your verified checkout email later.</p>}
+        <div className="space-y-2">
+          <InvoiceButton orderNumber={order.orderNumber}/>
+          {!authToken && <p className="text-xs text-gray-500">Download your invoice now, or sign in with your verified checkout email later.</p>}
+        </div>
         {order.paymentMethod === 'ONLINE' &&
           (order.paymentStatus === 'PENDING' || order.paymentStatus === 'PENDING_VERIFICATION') && (
           <div

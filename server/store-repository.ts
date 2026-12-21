@@ -1760,9 +1760,12 @@ export class StoreRepository {
   }
 
   async customerReviews(userId:string) {
-    const rows=await this.prisma.review.findMany({where:{userId,customerSubmission:true},
-      include:{media:{orderBy:{sortOrder:'asc'}}}});
-    return rows.map(mapReviewToDto);
+    const rows = await this.prisma.review.findMany({
+      where: { userId, customerSubmission: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      include: { product: { select: { name: true } }, media: { orderBy: { sortOrder: 'asc' } } },
+    });
+    return rows.map(row => ({ ...mapReviewToDto(row), productTitle: row.product.name }));
   }
 
   async createCustomerReview(

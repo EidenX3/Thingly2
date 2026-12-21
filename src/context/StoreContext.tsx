@@ -1,3 +1,4 @@
+import { fetchReadWithRetry } from '../lib/retry-read.ts';
 import {getMultiFactorResolver,TotpMultiFactorGenerator,type MultiFactorError} from 'firebase/auth';
 async function completeAuthenticator(error:unknown):Promise<UserCredential>{
   if((error as {code?:string}).code!=='auth/multi-factor-auth-required') throw error;
@@ -231,7 +232,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLoadingStorefront(true);
     setStorefrontError(null);
     try {
-      const res = await fetch('/api/storefront');
+      const res = await fetchReadWithRetry('/api/storefront');
       const data = (await res.json().catch(() => ({}))) as {
         categories?: Category[];
         products?: Product[];

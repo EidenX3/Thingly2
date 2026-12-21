@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, LoaderCircle } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
+import { fetchReadWithRetry } from '../lib/retry-read.ts';
 
 export function InvoiceButton({orderNumber}:{orderNumber:string}) {
   const {authToken,toast}=useStore();
@@ -8,7 +9,7 @@ export function InvoiceButton({orderNumber}:{orderNumber:string}) {
   async function download(){
     setBusy(true);
     try {
-      const res=await fetch('/api/orders/invoice?'+new URLSearchParams({orderNumber}),{
+      const res=await fetchReadWithRetry('/api/orders/invoice?'+new URLSearchParams({orderNumber}),{
         headers:authToken?{Authorization:'Bearer '+authToken}:{},cache:'no-store'
       });
       if(!res.ok || !res.headers.get('content-type')?.startsWith('application/pdf')){
@@ -25,7 +26,17 @@ export function InvoiceButton({orderNumber}:{orderNumber:string}) {
     } catch {toast('Unable to download invoice. Check your connection.');}
     finally {setBusy(false);}
   }
-  return <button type="button" onClick={download} disabled={busy} className="inline-flex items-center gap-2 rounded-lg border border-indigo-200 px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-60">
-    <Download size={16}/>{busy?'Preparing invoice…':'Download invoice (PDF)'}
-  </button>;
+  const Icon = busy ? LoaderCircle : Download;
+  return (
+    <button
+      type="button"
+      onClick={download}
+      disabled={busy}
+      aria-busy={busy}
+      className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-gray-200 bg-white px-2.5 text-xs font-semibold text-[#4F46E5] transition-colors hover:bg-indigo-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:opacity-60"
+    >
+      <Icon size={13} aria-hidden="true" className={busy ? 'motion-safe:animate-spin' : undefined} />
+      {busy ? 'Preparing…' : 'Download invoice'}
+    </button>
+  );
 }

@@ -376,7 +376,10 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       const visible=(await repo.getStorefrontData()).reviews.find(r=>r.id===review.id)!;
       assert.equal(visible.authorName,'Te***er');
       assert.ok(!('userId' in visible));
-      assert.equal((await repo.customerReviews(customerProfile.uid))[0].authorName,'Test Reader');
+      const [personalReview] = await repo.customerReviews(customerProfile.uid);
+      assert.equal(personalReview.authorName, 'Test Reader');
+      assert.equal(personalReview.productTitle, 'Test object ' + ordinaryProductId);
+      assert.deepEqual(await repo.customerReviews('unrelated-user'), []);
       const edited=await repo.createCustomerReview(customerProfile,change,review.id);
       assert.equal(edited.id,review.id);
       assert.equal(edited.status,'pending');
