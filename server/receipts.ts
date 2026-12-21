@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import { mapOrderToDto } from './mappers.ts';
+import { escapeHtml } from './public-pages.ts';
 
 import { invoicePdf } from './invoice.ts';
 export { invoicePdf } from './invoice.ts';
@@ -8,6 +9,35 @@ export { invoicePdf } from './invoice.ts';
 export const receiptHash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const mailReady = () => Boolean(process.env.RESEND_API_KEY?.trim() && process.env.ORDER_EMAIL_FROM?.trim());
 const money = (value:number) => '\u09f3' + value.toFixed(2);
+const trackOrderUrl = 'https://thingly.store/track-order';
+
+function confirmationHtml(orderNumber:string,total:number,status:string){
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;background:#f5f5fa;color:#17182c;font-family:Arial,sans-serif">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f5f5fa">
+    <tr><td align="center" style="padding:16px">
+      <table role="presentation" width="420" cellspacing="0" cellpadding="0" style="width:100%;max-width:420px;background:#fff">
+        <tr><td>
+          <img src="https://thingly.store/thingly-order-thanks.jpeg"
+            alt="Thingly. Thank you for your order." width="420"
+            style="display:block;width:100%;max-width:420px;height:auto;border:0">
+        </td></tr>
+        <tr><td style="padding:24px;line-height:1.5">
+          <h1 style="font-size:21px;margin:0 0 12px">Order ${escapeHtml(orderNumber)} received</h1>
+          <p style="margin:0 0 10px"><strong>Order total</strong> ${escapeHtml(money(total))}</p>
+          <p style="margin:0 0 12px">${escapeHtml(status)}</p>
+          <p style="margin:0 0 16px">Your PDF invoice is attached.</p>
+          <a href="${trackOrderUrl}" style="color:#4035ba;font-weight:bold">Track your order</a>
+          <p style="margin:8px 0 0;font-size:13px;color:#505471">Use your verified checkout email to view order details.</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+}
 
 // Lease a committed order. Provider idempotency covers retries after a lost response.
 export async function sendDueReceipts(db:PrismaClient) {
@@ -32,6 +62,7 @@ export async function sendDueReceipts(db:PrismaClient) {
         body:JSON.stringify({from:process.env.ORDER_EMAIL_FROM!.trim(),to:[row.customerEmail],
           subject:'Thingly order received - '+row.orderNumber,
           text:'Thank you for ordering from Thingly. We received order '+row.orderNumber+' for '+money(order.total)+'.\n'+status+'\nYour invoice is attached. Track your order at https://thingly.store/track-order using your verified checkout email.',
+          html:confirmationHtml(row.orderNumber,order.total,status),
           attachments:[{filename:row.orderNumber+'.pdf',content:file.toString('base64')}]})});
       if(!response.ok) throw new Error('Mail provider rejected request');
       await db.order.update({where:{id:job.id},data:{mailSentAt:new Date(),mailDue:null}});

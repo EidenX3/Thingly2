@@ -306,6 +306,8 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         assert.equal(calls[0].body,calls[1].body);
         const body=JSON.parse(String(calls[0].body));
         assert.deepEqual(body.to,[payload.customerEmail]);
+        assert.match(body.html, /<img src="https:\/\/thingly\.store\/thingly-order-thanks\.jpeg"/);
+        assert.equal(body.attachments.length,1);
         assert.equal(Buffer.from(body.attachments[0].content,'base64').subarray(0,5).toString(),'%PDF-');
         assert.ok(!body.text.includes(payload.shippingAddress.phone));
       }finally{
