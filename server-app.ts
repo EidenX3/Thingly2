@@ -1212,7 +1212,10 @@ function attachFrontendRoutes(app: express.Express) {
   app.get('/sitemap.xml', asyncHandler(async (_req, res) => {
     const products = await getPrisma().product.findMany({
       where: visible,
-      select: { slug: true, updatedAt: true },
+      select: {
+        slug: true, updatedAt: true,
+        media: { where: { mediaType: 'IMAGE' }, select: { url: true }, orderBy: { sortOrder: 'asc' }, take: 20 },
+      },
       orderBy: { updatedAt: 'desc' },
     });
     const pages = [
@@ -1224,13 +1227,17 @@ function attachFrontendRoutes(app: express.Express) {
       ...products.map((product) => ({
         url: `${siteOrigin}/product/${encodeURIComponent(product.slug)}`,
         lastmod: product.updatedAt.toISOString().slice(0, 10),
+        images: [...new Set(product.media.map(media=>searchImage(media.url,siteOrigin))
+          .filter((url):url is string=>Boolean(url)))],
       })),
     ];
     const entries = pages.map((page) =>
-      `  <url><loc>${page.url}</loc>${'lastmod' in page ? `<lastmod>${page.lastmod}</lastmod>` : ''}</url>`,
+      `  <url><loc>${htmlEscape(page.url)}</loc>${'lastmod' in page ? `<lastmod>${page.lastmod}</lastmod>` : ''}${
+        'images' in page ? page.images.map(url=>`<image:image><image:loc>${htmlEscape(url)}</image:loc></image:image>`).join('') : ''
+      }</url>`,
     ).join('\n');
     res.type('application/xml').set('Cache-Control', 'public, max-age=600').send(
-      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${entries}\n</urlset>`,
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${entries}\n</urlset>`,
     );
   }));
 
