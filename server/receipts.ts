@@ -1,54 +1,13 @@
-import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import PDFDocument from 'pdfkit';
 import type { PrismaClient } from '@prisma/client';
-import type { Order } from '../src/lib/types.ts';
 import { mapOrderToDto } from './mappers.ts';
 
-const load = createRequire(import.meta.url);
+import { invoicePdf } from './invoice.ts';
+export { invoicePdf } from './invoice.ts';
+
 export const receiptHash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const mailReady = () => Boolean(process.env.RESEND_API_KEY?.trim() && process.env.ORDER_EMAIL_FROM?.trim());
 const money = (value:number) => '\u09f3' + value.toFixed(2);
-
-export async function invoicePdf(order:Order) {
-  const pdf = new PDFDocument({ size:'A4', margin:46, info:{Title:'Thingly invoice '+order.orderNumber,CreationDate:new Date(order.createdAt)} });
-  const chunks:Buffer[] = [];
-  const done = new Promise<Buffer>((resolve,reject)=>{
-    pdf.on('data', b=>chunks.push(b));
-    pdf.on('end',()=>resolve(Buffer.concat(chunks)));
-    pdf.on('error',reject);
-  });
-  pdf.registerFont('Bangla',load.resolve('@fontsource/noto-sans-bengali/files/noto-sans-bengali-bengali-400-normal.woff'));
-  function line(value:string, size=11, bold=false) {
-    const parts = value.replace(/[\x00-\x1f\x7f]/g,' ').match(/[\u0980-\u09ff]+|[^\u0980-\u09ff]+/gu) ?? [];
-    parts.forEach((part,i)=>pdf.font(/[\u0980-\u09ff]/u.test(part)?'Bangla':bold?'Helvetica-Bold':'Helvetica')
-      .fontSize(size).text(part,{continued:i<parts.length-1,lineGap:3}));
-    pdf.moveDown(0.45);
-  }
-  pdf.fillColor('#34298c');
-  line('THINGLY     /     INVOICE',20,true);
-  pdf.fillColor('#202036');
-  line(order.orderNumber+'     |     '+new Date(order.createdAt).toLocaleDateString('en-GB',{timeZone:'Asia/Dhaka'}),13,true);
-  line('Billed to '+order.customerName);
-  line((order.paymentMethod==='COD'?'Cash on delivery':'bKash')+'   /   '+order.paymentStatus.replaceAll('_',' ')+'   /   '+order.fulfillmentStatus);
-  pdf.moveDown();
-  for (const item of order.items) {
-    if(pdf.y>685) pdf.addPage();
-    line([item.title,item.variantName].filter(Boolean).join(' - '),12,true);
-    line(item.sku+'    '+item.quantity+' x '+money(item.price)+'    =    '+money(item.price*item.quantity));
-  }
-  if(pdf.y>540) pdf.addPage();
-  pdf.moveDown();
-  line('Subtotal     '+money(order.subtotal));
-  line('Discount     -'+money(order.discountAmount));
-  line('Delivery     '+money(order.shippingAmount)+'     |     Tax     '+money(order.taxAmount));
-  line('Order total     '+money(order.total),15,true);
-  if(order.refundedAmount) line('Refunded     '+money(order.refundedAmount));
-  line('Amounts in BDT. Payment status is shown as of issue. This invoice does not confirm settlement.',9);
-  line('thingly.store/track-order',10,true);
-  pdf.end();
-  return done;
-}
 
 // Lease a committed order. Provider idempotency covers retries after a lost response.
 export async function sendDueReceipts(db:PrismaClient) {
