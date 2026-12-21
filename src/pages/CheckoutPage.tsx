@@ -317,7 +317,6 @@ export function CheckoutPage() {
                 )}
               </div>
               <div>
-                <p className="mb-3 text-xs text-gray-600">We record checkout progress for cart analytics. Contact details are used to process your order when you submit it.</p>
               <label htmlFor="chk-email" className="block text-xs font-medium text-gray-700 mb-1">
                   Email Address *
                 </label>
