@@ -1,3 +1,4 @@
+import { SHIPPING_NOTICE, updateLegacyShippingCopy } from '../lib/shipping.ts';
 import { RefreshCw, ShieldCheck, Truck } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
@@ -182,7 +183,7 @@ export function HomePage() {
                   {
                     id: 'trust-dispatch',
                     title: 'Fast Insured Dispatch',
-                    description: `Orders ship within 24 hours; complimentary over ৳${settings.freeShippingThreshold}.`,
+                    description: SHIPPING_NOTICE + '.',
                   },
                   {
                     id: 'trust-trial',
@@ -211,7 +212,7 @@ export function HomePage() {
                       <Icon className="w-5 h-5 text-[#4F46E5] shrink-0 mt-0.5" />
                       <div>
                         <h3 className="text-sm font-semibold text-gray-900">{item.title}</h3>
-                        <p className="text-xs text-gray-600 mt-0.5">{item.description}</p>
+                        <p className="text-xs text-gray-600 mt-0.5">{updateLegacyShippingCopy(item.description)}</p>
                       </div>
                     </div>
                   );

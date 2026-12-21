@@ -192,6 +192,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       const payload = checkout(ordinaryProductId, `${prefix}-replay@example.invalid`, { idempotencyKey: `${suffix}-replay` });
       const first = await repo.createOrderCheckout({ payload });
       const second = await repo.createOrderCheckout({ payload });
+      assert.equal(first.order.shippingAmount, 120);
       assert.equal(first.idempotentReplay, false);
       assert.equal(second.idempotentReplay, true);
       assert.equal(second.order.id, first.order.id);

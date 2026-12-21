@@ -645,7 +645,7 @@ export function CheckoutPage() {
             <div className="flex justify-between text-gray-600">
               <span>Shipping (Standard)</span>
               <span className="font-mono-num">
-                {totals.shippingAmount === 0 ? 'FREE' : formatCurrency(totals.shippingAmount)}
+                {formatCurrency(totals.shippingAmount)}
               </span>
             </div>
             <div className="flex justify-between text-gray-600">

@@ -1,3 +1,4 @@
+import { SHIPPING_NOTICE } from '../lib/shipping.ts';
 import { ArrowRight, Compass, Layers, ShieldCheck, Sparkles, Truck } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import { ProductVisual } from '../components/ProductVisual.tsx';
@@ -101,7 +102,7 @@ export function AboutPage() {
             <Truck className="w-5 h-5 text-[#4F46E5]" />
             <div className="text-sm font-semibold text-gray-900">24h Insured Dispatch</div>
             <p className="text-xs text-gray-600">
-              Complimentary standard shipping on orders over ৳{settings.freeShippingThreshold}.
+              {SHIPPING_NOTICE}.
             </p>
           </div>
           <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 space-y-1.5">

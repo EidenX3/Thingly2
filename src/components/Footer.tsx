@@ -1,3 +1,4 @@
+import { SHIPPING_NOTICE } from '../lib/shipping.ts';
 import {MetaPreferences} from './MetaPreferences.tsx';
 import {contactEmail,profiles} from '../lib/store-info.ts';
 import { useStore } from '../context/StoreContext.tsx';
@@ -87,7 +88,7 @@ export function Footer() {
         <div>
           <h2 className="text-sm font-semibold text-gray-900 mb-3">Store Guarantee</h2>
           <p className="text-sm text-gray-600 mb-3">
-            Complimentary shipping over ৳{settings.freeShippingThreshold.toFixed(0)} · 30-day studio trial.
+            {SHIPPING_NOTICE} · 30-day studio trial.
           </p>
           <p className="text-xs text-gray-500">
             Insured packaging and real-time order updates included.

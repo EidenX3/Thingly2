@@ -225,7 +225,7 @@ test('validateCouponForSubtotal enforces active, minOrderValue, and percentage m
   assert.equal(valid.discountAmount, 15);
 });
 
-test('calculateCartTotals computes variant prices, free shipping threshold, coupon, and tax', () => {
+test('calculateCartTotals computes variant prices, flat shipping, coupon, and tax', () => {
   const coupon: Coupon = {
     id: 'c1',
     code: 'SAVE10',
@@ -238,7 +238,7 @@ test('calculateCartTotals computes variant prices, free shipping threshold, coup
     createdAt: '2026-10-01T00:00:00Z',
   };
 
-  // Variant v1 price is 85. 85 - 10 = 75 -> meets freeShippingThreshold (75)
+  // The coupon changes merchandise value without changing delivery.
   const totals = calculateCartTotals(
     [{ productId: 'p1', variantId: 'v1', quantity: 1 }],
     sampleProducts,
@@ -248,10 +248,16 @@ test('calculateCartTotals computes variant prices, free shipping threshold, coup
   );
   assert.equal(totals.subtotal, 85);
   assert.equal(totals.discountAmount, 10);
-  assert.equal(totals.shippingAmount, 0);
+  assert.equal(totals.shippingAmount, 120);
   assert.equal(totals.taxAmount, 7.5);
-  assert.equal(totals.total, 82.5);
-  assert.equal(totals.freeShippingRemaining, 0);
+  assert.equal(totals.total, 202.5);
+  assert.equal(calculateCartTotals([], sampleProducts, settings).shippingAmount, 0);
+  assert.equal(calculateCartTotals(
+    [{ productId: 'p1', variantId: 'v1', quantity: 2 }],
+    sampleProducts,
+    { ...settings, shippingRate: 0, freeShippingThreshold: 0 },
+    'EXPRESS',
+  ).shippingAmount, 120);
 });
 
 test('validateCheckoutInput enforces Bangladesh, bKash details for ONLINE payment, and accepts valid COD/bKash', () => {

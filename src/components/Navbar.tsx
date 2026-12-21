@@ -1,3 +1,4 @@
+import { SHIPPING_NOTICE, updateLegacyShippingCopy } from '../lib/shipping.ts';
 import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
@@ -78,9 +79,7 @@ export function Navbar() {
   const nextThemeLabel = theme === 'grey' ? 'Dark' : theme === 'dark' ? 'Light' : 'Grey';
   const ThemeIcon = theme === 'dark' ? Moon : theme === 'light' ? Sun : Contrast;
 
-  const announcementCopy =
-    settings.announcementText?.trim() ||
-    `Free shipping on all orders over ৳${settings.freeShippingThreshold.toFixed(0)} · Use code THINGLY15 for 15% off`;
+  const announcementCopy = updateLegacyShippingCopy(settings.announcementText?.trim() || '') || SHIPPING_NOTICE;
 
   return (
     <>
@@ -95,7 +94,7 @@ export function Navbar() {
               <span className="px-6">{announcementCopy}</span>
               <span aria-hidden="true" className="text-indigo-400">·</span>
               <span className="px-6">
-                Free shipping on orders over ৳{settings.freeShippingThreshold.toFixed(0)}
+                {SHIPPING_NOTICE}
               </span>
               <span aria-hidden="true" className="text-indigo-400">·</span>
               <span className="px-6">{announcementCopy}</span>
@@ -105,7 +104,7 @@ export function Navbar() {
               <span className="px-6">{announcementCopy}</span>
               <span className="text-indigo-400">·</span>
               <span className="px-6">
-                Free shipping on orders over ৳{settings.freeShippingThreshold.toFixed(0)}
+                {SHIPPING_NOTICE}
               </span>
               <span className="text-indigo-400">·</span>
               <span className="px-6">{announcementCopy}</span>

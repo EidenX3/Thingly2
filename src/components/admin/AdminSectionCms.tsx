@@ -1,3 +1,4 @@
+import { SHIPPING_NOTICE } from '../../lib/shipping.ts';
 import { useEffect, useState } from 'react';
 import {
   ArrowDown,
@@ -452,32 +453,7 @@ export function AdminSectionCms({
             </div>
 
             <div className="grid grid-cols-2 gap-3 pt-2">
-              <div>
-                <label className="block text-xs font-medium text-gray-700 mb-1">
-                  Shipping Rate (৳)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={form.shippingRate}
-                  onChange={(e) => setForm({ ...form, shippingRate: Number(e.target.value) })}
-                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-700 mb-1">
-                  Free Shipping Over (৳)
-                </label>
-                <input
-                  type="number"
-                  step="1"
-                  value={form.freeShippingThreshold}
-                  onChange={(e) =>
-                    setForm({ ...form, freeShippingThreshold: Number(e.target.value) })
-                  }
-                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono-num"
-                />
-              </div>
+              <p className="col-span-2 text-xs text-gray-700">{SHIPPING_NOTICE}.</p>
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">Tax Rate</label>
                 <input

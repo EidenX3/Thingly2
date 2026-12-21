@@ -1,3 +1,4 @@
+import { SHIPPING_NOTICE } from '../lib/shipping.ts';
 import {useMyReviews} from '../lib/useMyReviews.ts';
 import { useEffect, useState } from 'react';
 import {
@@ -539,7 +540,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                 title: 'Shipping & Returns Policy',
                 body: (
                   <p className="text-sm text-gray-600 leading-relaxed">
-                    Dispatched within 24 hours in protective foam packaging. Free standard shipping on orders over ৳{settings.freeShippingThreshold}, backed by our 30-day studio trial and free return label.
+                    Dispatched within 24 hours in protective foam packaging. {SHIPPING_NOTICE}. Our 30-day studio trial includes a free return label.
                   </p>
                 ),
               },

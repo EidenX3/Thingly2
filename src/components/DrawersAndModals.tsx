@@ -70,10 +70,6 @@ export function DrawersAndModals() {
   }, [setAuthModalOpen, setCartOpen, setSearchOpen]);
 
   const totals = calculateCartTotals(cart, products, settings, 'STANDARD', appliedCoupon);
-  const freeShippingProgress = Math.min(
-    100,
-    Math.round(((settings.freeShippingThreshold - totals.freeShippingRemaining) / Math.max(1, settings.freeShippingThreshold)) * 100),
-  );
 
   const handleApplyPromo = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,21 +224,6 @@ export function DrawersAndModals() {
               </button>
             </div>
 
-            {/* Free Shipping Progress Bar */}
-            <div className="px-6 py-3 bg-gray-50 border-b border-gray-200">
-              <p className="text-xs font-medium text-gray-700 mb-2">
-                {totals.freeShippingRemaining > 0
-                  ? `Add ${formatCurrency(totals.freeShippingRemaining)} more for complimentary shipping`
-                  : 'You unlocked complimentary standard shipping'}
-              </p>
-              <div className="w-full h-1.5 bg-gray-200 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#4F46E5] transition-all duration-300"
-                  style={{ width: `${freeShippingProgress}%` }}
-                />
-              </div>
-            </div>
-
             <div className="flex-1 overflow-y-auto px-6 py-4 divide-y divide-gray-100">
               {cart.length === 0 ? (
                 <div className="py-16 text-center">
@@ -392,6 +373,10 @@ export function DrawersAndModals() {
                       <span className="font-mono-num">-{formatCurrency(totals.discountAmount)}</span>
                     </div>
                   )}
+                  <div className="flex justify-between text-gray-600">
+                    <span>Standard delivery</span>
+                    <span className="font-mono-num">{formatCurrency(totals.shippingAmount)}</span>
+                  </div>
                   <div className="flex justify-between font-semibold text-gray-900 pt-1 border-t border-gray-200">
                     <span>Estimated Total</span>
                     <span className="font-mono-num">{formatCurrency(totals.total)}</span>

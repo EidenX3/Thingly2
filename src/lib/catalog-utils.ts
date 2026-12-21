@@ -1,3 +1,4 @@
+import { STANDARD_SHIPPING_FEE } from './shipping.ts';
 import {validLocation} from './bangladesh-districts.ts';
 import type {
   AnalyticsSummary,
@@ -223,7 +224,7 @@ export function calculateCartTotals(
   items: CartItem[],
   products: Product[],
   settings: StoreSettings,
-  shippingMethod: ShippingMethod = 'STANDARD',
+  _shippingMethod: ShippingMethod = 'STANDARD',
   coupon?: Coupon | null,
   nowIso?: string,
 ): {
@@ -232,17 +233,18 @@ export function calculateCartTotals(
   shippingAmount: number;
   taxAmount: number;
   total: number;
-  freeShippingRemaining: number;
   couponError?: string;
 } {
   const productMap = new Map(products.map((p) => [p.id, p]));
   let subtotal = 0;
+  let hasItems = false;
 
   for (const item of items) {
     if (item.quantity <= 0) continue;
     const product = productMap.get(item.productId);
     if (!product) continue;
     const unitPrice = getEffectiveUnitPrice(product, item.variantId);
+    hasItems = true;
     subtotal += unitPrice * item.quantity;
   }
 
@@ -260,20 +262,7 @@ export function calculateCartTotals(
   }
 
   const discountedSubtotal = Math.max(0, subtotal - discountAmount);
-  const qualifiesFreeStandard = discountedSubtotal >= settings.freeShippingThreshold;
-  const freeShippingRemaining = Math.max(
-    0,
-    Math.round((settings.freeShippingThreshold - discountedSubtotal) * 100) / 100,
-  );
-
-  let shippingAmount = 0;
-  if (subtotal > 0) {
-    if (shippingMethod === 'EXPRESS') {
-      shippingAmount = qualifiesFreeStandard ? 9.99 : Math.round((settings.shippingRate + 10) * 100) / 100;
-    } else {
-      shippingAmount = qualifiesFreeStandard ? 0 : settings.shippingRate;
-    }
-  }
+  const shippingAmount = hasItems ? STANDARD_SHIPPING_FEE : 0;
 
   const taxAmount = Math.round(discountedSubtotal * settings.taxRate * 100) / 100;
   const total = Math.round((discountedSubtotal + shippingAmount + taxAmount) * 100) / 100;
@@ -284,7 +273,6 @@ export function calculateCartTotals(
     shippingAmount,
     taxAmount,
     total,
-    freeShippingRemaining,
     couponError,
   };
 }
@@ -758,7 +746,7 @@ export function normalizeStoreSettings(raw: Partial<StoreSettings> | null | unde
     },
     sectionOrder: cleanedOrder,
     tagRules: normalizeTagRules(raw?.tagRules, fallback.tagRules),
-    shippingRate: Math.max(0, Number(raw?.shippingRate ?? fallback.shippingRate)),
+    shippingRate: STANDARD_SHIPPING_FEE,
     freeShippingThreshold: Math.max(0, Number(raw?.freeShippingThreshold ?? fallback.freeShippingThreshold)),
     taxRate: Math.max(0, Number(raw?.taxRate ?? fallback.taxRate)),
     contactEmail: String(raw?.contactEmail ?? fallback.contactEmail),
