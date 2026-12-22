@@ -134,7 +134,7 @@ export function DrawersAndModals() {
     setAuthSubmitting(true);
     try {
       await sendPasswordReset(email);
-      toast('If an account exists for that address, Firebase will send a password reset link.');
+      toast('If that address uses email and password, we’ll send a password reset link.');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Could not send a password reset email.');
     } finally {

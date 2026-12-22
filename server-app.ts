@@ -22,6 +22,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { FirebaseConfigurationError, getFirebaseAdminAuth, hasAdminPermission, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
+import { brandedAuthEmailConfigured, sendBrandedAuthEmail } from './server/auth-emails.ts';
 import {
   deleteStoredMediaAsset,
   getMediaStorageProvider,
@@ -327,6 +328,21 @@ export function createApp() {
     legacyHeaders: false,
     message: { error: 'Too many authentication requests. Please wait a few minutes.' },
   });
+  const authMailLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, max: 8, standardHeaders: true, legacyHeaders: false,
+    message: { error: 'Too many email requests. Please wait a few minutes.' },
+  });
+  const authMailCooldown = new Map<string, number>();
+  const claimAuthMail = (kind: string, email: string) => {
+    const now = Date.now();
+    for (const [key, expires] of authMailCooldown) {
+      if (expires <= now) authMailCooldown.delete(key);
+    }
+    const key = kind + ':' + crypto.createHash('sha256').update(email.toLowerCase()).digest('hex');
+    if (authMailCooldown.has(key) || authMailCooldown.size >= 10000) return false;
+    authMailCooldown.set(key, now + 60000);
+    return true;
+  };
 
   const checkoutLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -398,6 +414,50 @@ export function createApp() {
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
     res.json({ user: req.authUser });
   });
+
+  app.post('/api/auth/email/verification', authMailLimiter, asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const token = extractTokenFromRequest(req);
+    if (!token) throw new AppError(401, 'Sign in again to verify your email.');
+    const claims = await verifyFirebaseIdToken(token).catch(() => null);
+    if (!claims?.email || claims.firebase.sign_in_provider !== 'password') {
+      throw new AppError(401, 'An email and password sign-in is required.');
+    }
+    if (claims.email_verified) { res.sendStatus(204); return; }
+    if (!brandedAuthEmailConfigured()) { res.json({ firebaseFallback: true }); return; }
+    if (!claimAuthMail('verify', claims.email)) { res.sendStatus(202); return; }
+    try {
+      const url = await getFirebaseAdminAuth().generateEmailVerificationLink(claims.email);
+      await sendBrandedAuthEmail('verification', claims.email, url);
+    } catch {
+      console.error('Branded verification email delivery failed.');
+      throw new AppError(503, 'Could not send the verification email. Wait a minute and sign in to try again.');
+    }
+    res.sendStatus(202);
+  }));
+
+  app.post('/api/auth/email/password-reset', authMailLimiter, validateBody(bodySchemas.authPasswordReset),
+    asyncHandler(async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (!brandedAuthEmailConfigured()) { res.json({ firebaseFallback: true }); return; }
+      const email = req.body.email.toLowerCase();
+      // Every request returns the same response before any account lookup.
+      res.sendStatus(202);
+      if (!claimAuthMail('reset', email)) return;
+      void (async () => {
+        const firebase = getFirebaseAdminAuth();
+        const identity = await firebase.getUserByEmail(email);
+        if (identity.disabled || !identity.providerData.some(method => method.providerId === 'password')) return;
+        const account = await getRepo().getUserByFirebaseUid(identity.uid);
+        if (account?.authProvider === 'google.com') return;
+        const url = await firebase.generatePasswordResetLink(email);
+        await sendBrandedAuthEmail('password-reset', email, url);
+      })().catch(error => {
+        if ((error as { code?: string }).code !== 'auth/user-not-found') {
+          console.error('Branded password reset email delivery failed.');
+        }
+      });
+    }));
 
   app.delete('/api/account', authLimiter, requireAuth, asyncHandler(async (req, res) => {
     const user = req.authUser!;

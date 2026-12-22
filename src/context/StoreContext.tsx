@@ -27,11 +27,27 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   GoogleAuthProvider, signInWithPopup, type UserCredential,
+  type User,
   EmailAuthProvider, reauthenticateWithCredential, reauthenticateWithPopup,
   signOut,
   updateProfile,
 } from 'firebase/auth';
 import { requireFirebaseAuth } from '../lib/firebase.ts';
+
+async function requestVerificationEmail(identity: User) {
+  const token = await identity.getIdToken();
+  const response = await fetch('/api/auth/email/verification', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || 'Could not send the verification email. Sign in again to retry.');
+  }
+  if (response.status === 200 && (await response.json()).firebaseFallback === true) {
+    await sendEmailVerification(identity);
+  }
+}
 import { captureMarketingAttribution, readMarketingAttribution, trackAnalyticsEvent } from '../lib/analytics.ts';
 import {
   normalizeStoreSettings,
@@ -561,9 +577,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const auth = requireFirebaseAuth();
       await credential.user.reload();
       if (!credential.user.emailVerified) {
-        await sendEmailVerification(credential.user).catch(() => undefined);
-        await signOut(auth);
-        throw new Error('Verify your email before signing in. We sent a verification link if one was needed.');
+        try {
+          await requestVerificationEmail(credential.user);
+        } finally {
+          await signOut(auth);
+        }
+        throw new Error('Verify your email before signing in. Check your inbox for the verification link.');
       }
       const token = await credential.user.getIdToken(true);
       const res = await fetchReadWithRetry('/api/auth/session', {
@@ -637,9 +656,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         throw error;
       }
-      await updateProfile(credential.user, { displayName: displayName.trim() });
-      await sendEmailVerification(credential.user);
-      await signOut(auth);
+      try {
+        await updateProfile(credential.user, { displayName: displayName.trim() });
+        await requestVerificationEmail(credential.user);
+      } finally {
+        await signOut(auth);
+      }
       setUser(null); setLastOrder(null);
       setAuthToken(null);
       setAuthModalOpen(false);
@@ -651,7 +673,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const sendPasswordReset = useCallback(async (email: string) => {
     if (!email.trim()) throw new Error('Enter your email address first.');
     if (user?.authProvider === 'google.com') throw new Error('This account signs in with Google.');
-    await sendPasswordResetEmail(requireFirebaseAuth(), email.trim());
+    const response = await fetch('/api/auth/email/password-reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.trim() }),
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error || 'Could not request a password reset. Please try again.');
+    }
+    if (response.status === 200 && (await response.json()).firebaseFallback === true) {
+      await sendPasswordResetEmail(requireFirebaseAuth(), email.trim());
+    }
   }, [user?.authProvider]);
 
   const logout = useCallback(async () => {

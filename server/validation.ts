@@ -61,6 +61,7 @@ const productUpdate = z.object(Object.fromEntries(
 ));
 
 export const bodySchemas = {
+  authPasswordReset: z.strictObject({ email }),
 
   checkout: z.object({
     acceptedPreorderProductIds: z.array(id).max(50).optional(),

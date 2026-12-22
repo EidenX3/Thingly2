@@ -1,0 +1,44 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { renderAuthEmail, sendBrandedAuthEmail } from '../../server/auth-emails.ts';
+
+test('verification emails include the official wordmark, an escaped CTA and a plain-text alternative', () => {
+  const url = 'https://thinglyfinal.firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=synthetic';
+  const email = renderAuthEmail('verification', url);
+  assert.equal(email.subject, 'Verify your email address | Thingly');
+  assert.match(email.html, /thingly-invoice-logo.jpeg/);
+  assert.match(email.html, /mode=verifyEmail&amp;oobCode=synthetic/);
+  assert.ok(email.text.includes(url));
+  assert.throws(() => renderAuthEmail('verification', 'http://example.invalid/'));
+});
+
+test('password reset uses the verified order sender by default and allows a dedicated sender', async context => {
+  const names = ['RESEND_API_KEY', 'ORDER_EMAIL_FROM', 'AUTH_EMAIL_FROM'] as const;
+  const previous = names.map(name => process.env[name]);
+  context.after(() => names.forEach((name, index) => {
+    const value = previous[index];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }));
+  process.env.RESEND_API_KEY = 'local-test';
+  process.env.ORDER_EMAIL_FROM = 'Thingly <orders@example.invalid>';
+  delete process.env.AUTH_EMAIL_FROM;
+
+  const requests: { from: string; to: string[]; html: string; subject: string }[] = [];
+  context.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, 'https://api.resend.com/emails');
+    assert.equal(init.redirect, 'error');
+    requests.push(JSON.parse(String(init.body)));
+    return Response.json({ id: 'mock' });
+  });
+  const url = 'https://thinglyfinal.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=synthetic';
+  await sendBrandedAuthEmail('password-reset', 'customer@example.invalid', url);
+  process.env.AUTH_EMAIL_FROM = 'Thingly <accounts@example.invalid>';
+  await sendBrandedAuthEmail('password-reset', 'customer@example.invalid', url);
+  assert.deepEqual(requests.map(request => request.from), [
+    'Thingly <orders@example.invalid>', 'Thingly <accounts@example.invalid>',
+  ]);
+  assert.deepEqual(requests[0].to, ['customer@example.invalid']);
+  assert.equal(requests[0].subject, 'Reset your password | Thingly');
+  assert.match(requests[0].html, /Reset my password/);
+});

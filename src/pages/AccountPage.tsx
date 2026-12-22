@@ -261,7 +261,7 @@ export function AccountPage() {
     setSendingReset(true);
     try {
       await sendPasswordReset(user.email);
-      toast('If the address is eligible, Firebase will send a password reset link.');
+      toast('If the address is eligible, we’ll send a password reset link.');
     } catch {
       toast('Could not send a password reset email.', 'error');
     } finally {
