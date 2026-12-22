@@ -603,6 +603,9 @@ export function AdminOrders({
                   />
                 </div>
               </div>
+              <p className="text-xs text-gray-600">
+                Marking an order Shipped or Delivered queues a customer email. Enter tracking details before saving Shipped to include them in the email.
+              </p>
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-1">
                   Record a settled refund (৳)

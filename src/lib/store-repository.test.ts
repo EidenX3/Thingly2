@@ -1,5 +1,6 @@
 import {maskedName} from '../../server/storefront-privacy.ts';
 import {sendDueReceipts} from '../../server/receipts.ts';
+import { sendDueFulfillmentEmails } from '../../server/fulfillment-emails.ts';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import test from 'node:test';
@@ -335,14 +336,61 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       assert.equal((await prisma.order.findUniqueOrThrow({ where: { id: placed.order.id } })).userId, null);
     });
 
-    await t.test('COD delivered transitions to PAID', async () => {
-      const created = await repo.createOrderCheckout({
-        payload: checkout(ordinaryProductId, `${prefix}-cod@example.invalid`),
+    await t.test('COD shipment and paid delivery send one branded email per status, including safe retries', async ctx => {
+      const before = [process.env.RESEND_API_KEY, process.env.ORDER_EMAIL_FROM];
+      const calls: RequestInit[] = [];
+      ctx.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+        assert.equal(url, 'https://api.resend.com/emails');
+        calls.push(init);
+        return new Response('{}', { status: calls.length === 1 ? 503 : 200 });
       });
-      await repo.updateAdminOrder(created.order.id, adminId, { fulfillmentStatus: 'DELIVERED' });
-      const updated = await prisma.order.findUniqueOrThrow({ where: { id: created.order.id } });
-      assert.equal(updated.orderStatus, 'DELIVERED');
-      assert.equal(updated.paymentStatus, 'PAID');
+      const email = `${prefix}-cod@example.invalid`;
+      const created = await repo.createOrderCheckout({
+        payload: checkout(ordinaryProductId, email),
+      });
+      const orderId = created.order.id;
+      try {
+        process.env.RESEND_API_KEY = 'test-fixture';
+        process.env.ORDER_EMAIL_FROM = 'orders@example.invalid';
+        await repo.updateAdminOrder(orderId, adminId, { fulfillmentStatus: 'SHIPPED', trackingCarrier: 'Courier & Co', trackingNumber: '<TRACK-42>' });
+        await repo.updateAdminOrder(orderId, adminId, { fulfillmentStatus: 'SHIPPED' });
+        const shipment = await prisma.orderFulfillmentEmail.findUniqueOrThrow({ where: { orderId_kind: { orderId, kind: 'SHIPPED' } } });
+        await sendDueFulfillmentEmails(prisma);
+        await prisma.orderFulfillmentEmail.update({ where: { id: shipment.id }, data: { dueAt: new Date() } });
+        await Promise.all([sendDueFulfillmentEmails(prisma), sendDueFulfillmentEmails(prisma)]);
+        assert.equal(calls.length, 2);
+        assert.equal(calls[0].body, calls[1].body);
+        assert.equal(new Headers(calls[0].headers).get('Idempotency-Key'), new Headers(calls[1].headers).get('Idempotency-Key'));
+        const shipped = JSON.parse(String(calls[1].body));
+        assert.deepEqual(shipped.to, [email]);
+        assert.match(shipped.subject, /has shipped/);
+        assert.match(shipped.text, /Tracking number: <TRACK-42>/);
+        assert.match(shipped.html, /Courier &amp; Co/);
+        assert.match(shipped.html, /&lt;TRACK-42&gt;/);
+        assert.ok(shipped.html.includes('https://thingly.store/track-order'));
+
+        await repo.updateAdminOrder(orderId, adminId, { fulfillmentStatus: 'DELIVERED' });
+        await repo.updateAdminOrder(orderId, adminId, { fulfillmentStatus: 'DELIVERED' });
+        await sendDueFulfillmentEmails(prisma);
+        await sendDueFulfillmentEmails(prisma);
+        assert.equal(calls.length, 3);
+        const delivered = JSON.parse(String(calls[2].body));
+        assert.deepEqual(delivered.to, [email]);
+        assert.match(delivered.subject, /has been delivered/);
+        assert.match(delivered.html, /thingly-invoice-logo\.jpeg/);
+        assert.doesNotMatch(delivered.text, /TRACK-42/);
+        const jobs = await prisma.orderFulfillmentEmail.findMany({ where: { orderId } });
+        assert.equal(jobs.length, 2);
+        assert.ok(jobs.every(job => job.sentAt && !job.dueAt));
+        const updated = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+        assert.equal(updated.orderStatus, 'DELIVERED');
+        assert.equal(updated.paymentStatus, 'PAID');
+      } finally {
+        for (const [i, key] of ['RESEND_API_KEY', 'ORDER_EMAIL_FROM'].entries()) {
+          if (before[i] === undefined) delete process.env[key];
+          else process.env[key] = before[i];
+        }
+      }
     });
 
     await t.test('preorder consent, allocation and permanent order item label', async () => {

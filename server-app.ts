@@ -6,6 +6,7 @@ import {escapeHtml,llms,publicCopy} from './server/public-pages.ts';
 import {homeTitle,shopTitle,productSearchTitle,searchImage,productAvailability,infoPage,intro,storeGraph} from './src/lib/store-info.ts';
 import {mapSettingValueToDto} from './server/mappers.ts';
 import { invoicePdf, receiptHash, startReceiptWorker } from './server/receipts.ts';
+import { startFulfillmentEmailWorker } from './server/fulfillment-emails.ts';
 import { mapOrderToDto } from './server/mappers.ts';
 function customerOrder(order:import('./src/lib/types.ts').Order) {
   const {paymentVerifiedBy,paymentNotes,statusHistory,...safe}=order;
@@ -1492,7 +1493,11 @@ function attachFrontendRoutes(app: express.Express) {
 export function startServer() {
   const app = createApp();
   attachFrontendRoutes(app);
-  if (process.env.DATABASE_URL) { startExportWorker(getPrisma); startReceiptWorker(getPrisma()); }
+  if (process.env.DATABASE_URL) {
+    startExportWorker(getPrisma);
+    startReceiptWorker(getPrisma());
+    startFulfillmentEmailWorker(getPrisma());
+  }
   return app.listen(port, process.env.APP_BIND_HOST?.trim() || '0.0.0.0', () => {
     console.log(`Server listening on port ${port} (${IS_PRODUCTION ? 'production' : 'development'})`);
   });

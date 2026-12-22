@@ -2787,6 +2787,18 @@ export class StoreRepository {
 
       const fulfillmentChanged = previousFulfillment !== nextFulfillment;
       const paymentChanged = order.paymentStatus !== nextPaymentStatus;
+      if (fulfillmentChanged && (nextFulfillment === 'SHIPPED' || nextFulfillment === 'DELIVERED')) {
+        await tx.orderFulfillmentEmail.upsert({
+          where: { orderId_kind: { orderId, kind: nextFulfillment } },
+          create: {
+            orderId,
+            kind: nextFulfillment,
+            carrier: nextFulfillment === 'SHIPPED' ? updated.trackingCarrier : null,
+            trackingNumber: nextFulfillment === 'SHIPPED' ? updated.trackingNumber : null,
+          },
+          update: {},
+        });
+      }
       if (fulfillmentChanged || paymentChanged) {
         await tx.orderStatusHistory.create({
           data: {

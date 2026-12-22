@@ -417,6 +417,7 @@ model Order {
   returns OrderReturn[]
   refundRecords RefundRecord[]
   courierReport CourierReport?
+  fulfillmentEmails OrderFulfillmentEmail[]
 
   @@index([userId, createdAt(sort: Desc)])
   @@index([customerEmail])
@@ -425,6 +426,29 @@ model Order {
   @@index([orderStatus, createdAt(sort: Desc)])
   @@index([mailDue])
   @@map("orders")
+}
+
+enum FulfillmentEmailKind {
+  SHIPPED
+  DELIVERED
+}
+
+model OrderFulfillmentEmail {
+  id             String               @id @default(cuid()) @db.VarChar(191)
+  orderId        String               @db.VarChar(191)
+  kind           FulfillmentEmailKind
+  carrier        String?              @db.VarChar(100)
+  trackingNumber String?              @db.VarChar(120)
+  dueAt          DateTime?            @default(now())
+  attempts       Int                  @default(0)
+  sentAt         DateTime?
+  createdAt      DateTime             @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, kind])
+  @@index([dueAt])
+  @@map("order_fulfillment_emails")
 }
 
 model OrderItem {
