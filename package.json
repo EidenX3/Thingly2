@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build:frontend": "vite build",
-    "build:backend": "tsc --noEmit && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs",
+    "build:backend": "tsc --noEmit && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/server.mjs && node scripts/install-review-encoder.mjs",
     "build": "npm run prisma:generate && npm run build:frontend && npm run build:backend",
     "build:hostinger-migrate": "npm run build && npm run prisma:migrate:deploy",
     "build:hostinger-init": "npm run build && npm run prisma:migrate:deploy && npm run prisma:seed",
@@ -41,7 +41,6 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "express-rate-limit": "^8.7.6",
-    "ffmpeg-for-homebridge": "2.2.2",
     "firebase": "^12.19.0",
     "firebase-admin": "^14.6.0",
     "google-auth-library": "^11.4.1",
@@ -70,6 +69,7 @@
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
+    "tar": "8.1.12",
     "tsx": "^4.21.0",
     "typescript": "5.9.3"
   },
@@ -87,7 +87,6 @@
       "minimatch": "^11.0.8"
     },
     "ws": "8.23.4",
-    "ffmpeg-for-homebridge": { "tar": "8.1.12" },
     "re2js": "2.12.0"
   }
 }

@@ -1,21 +1,22 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { storeMediaAsset, validateMagicBytes } from './media-storage.ts';
 import { AppError } from './store-repository.ts';
 
 const run = promisify(execFile);
-const require = createRequire(import.meta.url);
+const bundledEncoder = fileURLToPath(new URL('./review-encoder/ffmpeg', import.meta.url));
 const maxBytes = 8 * 1024 * 1024;
 let activeUploads = 0;
 let encoderReady: Promise<boolean> | undefined;
 
 export function reviewVideoEncoder() {
-  return process.env.REVIEW_FFMPEG_PATH || (require('ffmpeg-for-homebridge') as string | undefined) || 'ffmpeg';
+  return process.env.REVIEW_FFMPEG_PATH || (existsSync(bundledEncoder) ? bundledEncoder : 'ffmpeg');
 }
 
 export function isReviewVideoEncoderReady(): Promise<boolean> {
