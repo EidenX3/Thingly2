@@ -6,7 +6,8 @@ import { parseEmailAction } from './auth-action-link.ts';
 test('verification emails include the official wordmark, an escaped CTA and a plain-text alternative', () => {
   const url = 'https://thinglyfinal.firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=synthetic-fixture&continueUrl=https%3A%2F%2Fexample.invalid';
   const email = renderAuthEmail('verification', url);
-  assert.equal(email.subject, 'Verify your email address | Thingly');
+  assert.match(email.subject, /^Verify your email address \| Thingly · [A-F0-9]{10}$/);
+  assert.notEqual(email.subject, renderAuthEmail('verification', url).subject);
   assert.match(email.html, /thingly-invoice-logo.jpeg/);
   assert.match(email.html, /https:\/\/thingly\.store\/auth\/action#mode=verifyEmail&amp;oobCode=synthetic-fixture/);
   assert.ok(email.text.includes('https://thingly.store/auth/action#mode=verifyEmail&oobCode=synthetic-fixture'));
@@ -43,6 +44,7 @@ test('password reset uses the verified order sender by default and allows a dedi
     'Thingly <orders@example.invalid>', 'Thingly <accounts@example.invalid>',
   ]);
   assert.deepEqual(requests[0].to, ['customer@example.invalid']);
-  assert.equal(requests[0].subject, 'Reset your password | Thingly');
+  assert.match(requests[0].subject, /^Reset your password \| Thingly · [A-F0-9]{10}$/);
+  assert.notEqual(requests[0].subject, requests[1].subject);
   assert.match(requests[0].html, /Reset my password/);
 });

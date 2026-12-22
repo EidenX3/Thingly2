@@ -7,7 +7,16 @@ import { requireFirebaseAuth } from '../lib/firebase.ts';
 type Stage = 'checking' | 'ready' | 'invalid' | 'done';
 
 export function EmailActionPage() {
-  const [action] = useState(() => parseEmailAction(new URLSearchParams(window.location.hash.slice(1))));
+  const [hash, setHash] = useState(window.location.hash);
+  useEffect(() => {
+    const update = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, []);
+  return <EmailActionForm key={hash} action={parseEmailAction(new URLSearchParams(hash.slice(1)))} />;
+}
+
+function EmailActionForm({ action }: { action: ReturnType<typeof parseEmailAction> }) {
   const [stage, setStage] = useState<Stage>(action ? 'checking' : 'invalid');
   const [dark, setDark] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -55,7 +64,7 @@ export function EmailActionPage() {
     }
     void check();
     return () => { active = false; };
-  }, [action]);
+  }, [action?.mode, action?.code]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -103,13 +112,15 @@ export function EmailActionPage() {
       <section aria-labelledby="email-action-title" className="w-full max-w-md overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
         <div className="h-1.5 bg-[#4F46E5]" />
         <div className="p-6 sm:p-9">
-          <a href="/" className="inline-block rounded focus-visible:outline-2 focus-visible:outline-indigo-500" aria-label="Thingly home">
-            <img src={dark ? '/thingly-logo-dark.svg' : '/thingly-logo-light.svg'} className="h-10 w-auto" alt="Thingly" />
-          </a>
-          <div className="mt-7 inline-flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-[#4F46E5]">
-            <Icon size={22} aria-hidden="true" />
+          <div className="flex items-center justify-between gap-4">
+            <a href="/" className="rounded focus-visible:outline-2 focus-visible:outline-indigo-500" aria-label="Thingly home">
+              <img src={dark ? '/thingly-logo-dark.svg' : '/thingly-logo-light.svg'} className="h-10 w-auto" alt="Thingly" />
+            </a>
+            <div className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-[#4F46E5]">
+              <Icon size={22} aria-hidden="true" />
+            </div>
           </div>
-          <h1 id="email-action-title" className="mt-4 text-2xl font-bold leading-tight text-gray-900">{title}</h1>
+          <h1 id="email-action-title" className="mt-6 text-2xl font-bold leading-tight text-gray-900">{title}</h1>
           <p className="mt-2 text-sm leading-relaxed text-gray-600" role={stage === 'done' ? 'status' : undefined}>{description}</p>
           {stage === 'checking' && <p role="status" className="mt-6 text-sm text-gray-600">Checking your secure link…</p>}
           {stage === 'ready' && (

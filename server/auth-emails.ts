@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { escapeHtml } from './public-pages.ts';
 import { storeOrigin } from '../src/lib/store-info.ts';
 import { brandedEmailActionLink } from '../src/lib/auth-action-link.ts';
@@ -23,9 +24,11 @@ export function renderAuthEmail(kind: AuthEmailKind, actionUrl: string) {
   const safetyNote = isVerification
     ? 'If you didn’t create a Thingly account, you can ignore this email.'
     : 'If you didn’t request a reset, you can ignore this email. Your password stays the same.';
+  // Distinct subjects keep repeated security requests out of Gmail’s conversation threads.
+  const reference = randomBytes(5).toString('hex').toUpperCase();
   return {
-    subject: title + ' | Thingly',
-    text: `${title}\n\n${description}\n\n${action}: ${url}\n\n${safetyNote}\n\nThingly · ${storeOrigin}`,
+    subject: title + ' | Thingly · ' + reference,
+    text: `${title}\n\n${description}\n\n${action}: ${url}\n\n${safetyNote}\n\nRequest ${reference} · Thingly · ${storeOrigin}`,
     html: `<!doctype html>
 <html lang="en">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
@@ -40,6 +43,7 @@ export function renderAuthEmail(kind: AuthEmailKind, actionUrl: string) {
           <p style="margin:0 0 22px;font-size:15px;line-height:1.6;color:#383c56">${description}</p>
           <a href="${escapeHtml(url)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;font-weight:bold;font-size:14px;padding:13px 18px;border-radius:6px">${action}</a>
           <p style="margin:24px 0 0;border-top:1px solid #e3e5f1;padding-top:16px;font-size:13px;line-height:1.6;color:#505471">${safetyNote}</p>
+          <p style="margin:8px 0 0;font-size:12px;color:#505471">Request ${reference}</p>
         </td></tr>
       </table>
     </td></tr>
