@@ -3,6 +3,7 @@ import { Check, EyeOff, ImagePlus, Plus, Trash2, X } from 'lucide-react';
 import { formatCurrency, getReviewMediaItems, slugify } from '../../lib/catalog-utils.ts';
 import { readReviewMediaFiles, uploadProductImageFiles } from '../../lib/image-upload.ts';
 import { AdminSectionCms } from './AdminSectionCms.tsx';
+import { ReviewMediaGallery } from '../ReviewMediaGallery.tsx';
 import { useStore } from '../../context/StoreContext.tsx';
 import type {
   Category,
@@ -1221,31 +1222,7 @@ export function AdminReviews({
                   )}
                 </div>
                 <p className="text-sm text-gray-700">{rev.comment}</p>
-                {mediaItems.length > 0 && (
-                  <div className="flex flex-wrap gap-2 pt-1.5">
-                    {mediaItems.map((m, i) =>
-                      m.type === 'video' ? (
-                        <video
-                          key={m.id || `${rev.id}-vid-${i}`}
-                          src={m.url}
-                          controls
-                          muted
-                          playsInline
-                          preload="metadata"
-                          className="w-24 h-16 rounded-lg object-cover border border-gray-200 bg-black"
-                        />
-                      ) : (
-                        <img
-                          key={m.id || `${rev.id}-img-${i}`}
-                          src={m.url}
-                          alt={`Review photo by ${rev.authorName}`}
-                          referrerPolicy="no-referrer"
-                          className="w-14 h-14 rounded-lg object-cover border border-gray-200"
-                        />
-                      ),
-                    )}
-                  </div>
-                )}
+                <ReviewMediaGallery items={mediaItems} />
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">

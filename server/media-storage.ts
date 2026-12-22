@@ -86,7 +86,7 @@ function getFilePath(storageKey: string): string {
   return filePath;
 }
 
-function validateMagicBytes(buffer: Buffer, kind: 'image' | 'video'): boolean {
+export function validateMagicBytes(buffer: Buffer, kind: 'image' | 'video'): boolean {
   if (buffer.length < 12) return false;
   if (kind === 'image') {
     const png = buffer[0] === 0x89 && buffer.subarray(1, 4).toString('ascii') === 'PNG';
@@ -131,6 +131,13 @@ export async function uploadMediaAsset(options: {
   allowedKind: 'image' | 'image-or-video';
 }): Promise<{ url: string; fileName: string; mediaType: 'image' | 'video'; storageKey: string }> {
   const parsed = parseValidatedMediaDataUrl(options.dataUrl, options.allowedKind);
+  return storeMediaAsset(parsed, options);
+}
+
+export async function storeMediaAsset(
+  parsed: { buffer: Buffer; ext: string; mediaType: 'image' | 'video' },
+  options: { folder: 'products' | 'reviews'; desiredName?: string },
+) {
   const stem = sanitizeUploadStem(options.desiredName || `${options.folder}-${Date.now()}`);
   const fileName = `${stem}-${crypto.randomBytes(8).toString('hex')}.${parsed.ext}`;
   const storageKey = `${options.folder}/${fileName}`;

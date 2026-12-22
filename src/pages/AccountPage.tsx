@@ -8,7 +8,6 @@ import {
   MapPin,
   MessageSquareText,
   Package,
-  Pencil,
   Plus,
   RefreshCw,
   Star,
@@ -19,6 +18,8 @@ import {
 import { useStore } from '../context/StoreContext.tsx';
 import { FIXED_CHECKOUT_COUNTRY, formatCurrency, getReviewMediaItems } from '../lib/catalog-utils.ts';
 import { readReviewMediaFiles } from '../lib/image-upload.ts';
+import { ReviewActions } from '../components/ReviewActions.tsx';
+import { ReviewMediaGallery } from '../components/ReviewMediaGallery.tsx';
 import type { Address, FulfillmentStatus, Order, ReviewMediaItem } from '../lib/types.ts';
 
 const TIMELINE: FulfillmentStatus[] = ['PENDING', 'PROCESSING', 'SHIPPED', 'DELIVERED'];
@@ -600,25 +601,13 @@ export function AccountPage() {
                             <time dateTime={review.createdAt}>{new Date(review.createdAt).toLocaleDateString()}</time>
                           </div>
                         </div>
-                        <button type="button" onClick={() => openOrderReview(review.productId, title)}
-                          aria-label={`Edit review for ${title}`}
-                          className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-gray-200 px-2.5 text-xs font-semibold text-[#4F46E5] hover:bg-indigo-50">
-                          <Pencil size={13} aria-hidden="true" /> Edit review
-                        </button>
+                        <ReviewActions onEdit={() => openOrderReview(review.productId, title)} onDelete={async () => {
+                          try { await mine.remove(review.id); void refreshStorefront(); }
+                          catch (error) { toast(error instanceof Error ? error.message : 'Could not delete your review.', 'error'); }
+                        }} />
                       </div>
                       <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-gray-700">{review.comment}</p>
-                      {media.length > 0 && (
-                        <div className="grid max-w-md grid-cols-2 gap-2 sm:grid-cols-4">
-                          {media.map((item, index) => item.type === 'video' ? (
-                            <video key={item.id} src={item.url} controls playsInline preload="none"
-                              aria-label={`Review video ${index + 1}`}
-                              className="aspect-square w-full rounded-lg bg-black object-contain" />
-                          ) : (
-                            <img key={item.id} src={item.url} alt={`Review photo ${index + 1} for ${title}`} loading="lazy"
-                              referrerPolicy="no-referrer" className="aspect-square w-full rounded-lg bg-gray-50 object-contain" />
-                          ))}
-                        </div>
-                      )}
+                      <ReviewMediaGallery items={media} />
                     </li>
                   );
                 })}
@@ -952,7 +941,7 @@ export function AccountPage() {
                   </span>
                   <input
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/ogg,video/quicktime"
+                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/ogg,video/quicktime,.mp4,.webm,.mov,.ogg"
                     multiple
                     disabled={uploadingMedia || reviewMedia.length >= 4}
                     onChange={(e) => void handleOrderReviewMedia(e)}

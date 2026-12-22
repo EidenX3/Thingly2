@@ -7,6 +7,7 @@ import {homeTitle,shopTitle,productSearchTitle,searchImage,productAvailability,i
 import {mapSettingValueToDto} from './server/mappers.ts';
 import { invoicePdf, receiptHash, startReceiptWorker } from './server/receipts.ts';
 import { startFulfillmentEmailWorker } from './server/fulfillment-emails.ts';
+import { isReviewVideoEncoderReady, processReviewMedia } from './server/review-media.ts';
 import { mapOrderToDto } from './server/mappers.ts';
 function customerOrder(order:import('./src/lib/types.ts').Order) {
   const {paymentVerifiedBy,paymentNotes,statusHistory,...safe}=order;
@@ -31,6 +32,7 @@ import {
   getMediaStorageDirectory,
   getStorageKeyFromUrl,
   isMediaStorageConfigured,
+  parseValidatedMediaDataUrl,
   uploadMediaAsset,
 } from './server/media-storage.ts';
 import { checkDatabaseHealth, DatabaseUnavailableError, getPrisma } from './server/prisma.ts';
@@ -395,6 +397,7 @@ export function createApp() {
         },
         storageProvider: getMediaStorageProvider(),
         mediaStorageConfigured: isMediaStorageConfigured(),
+        reviewVideoEncoderReady: await isReviewVideoEncoderReady(),
         firebaseAdminConfigured: isFirebaseAdminConfigured(),
       });
     }),
@@ -666,6 +669,11 @@ export function createApp() {
     asyncHandler(async (req: AuthedRequest,res)=>{
       res.json({review:await getRepo().createCustomerReview(req.authUser!,req.body,req.params.id)});
     }));
+  app.delete('/api/reviews/:id', requireAuth, validateParams(paramSchemas.id),
+    asyncHandler(async (req: AuthedRequest, res) => {
+      await getRepo().deleteCustomerReview(req.authUser!.uid, req.params.id);
+      res.status(204).end();
+    }));
 
   // Verified buyer reviews and Hostinger filesystem uploads.
   app.post(
@@ -682,18 +690,22 @@ export function createApp() {
     '/api/uploads/review-media',
     uploadLimiter,
     requireAuth,
+    express.raw({ type: 'application/octet-stream', limit: '8mb', inflate: false }),
     express.json({limit:'12mb'}),
-    validateBody(bodySchemas.upload),
     asyncHandler(async (req, res) => {
-      const dataUrl = String(req.body?.dataUrl || '');
-      const uploaded = await uploadMediaAsset({
-        dataUrl,
-        folder: 'reviews',
-        allowedKind: 'image-or-video',
-      });
+      let bytes: Buffer;
+      if (Buffer.isBuffer(req.body)) {
+        bytes = req.body;
+      } else {
+        const parsed = bodySchemas.upload.safeParse(req.body);
+        if (!parsed.success) throw new AppError(400, 'Select a valid photo or video.');
+        try { bytes = parseValidatedMediaDataUrl(parsed.data.dataUrl, 'image-or-video').buffer; }
+        catch { throw new AppError(422, 'This media file is invalid or too large.'); }
+      }
+      const uploaded = await processReviewMedia(bytes);
       res.status(201).json({
         media: {
-          id: `med-${Date.now()}`,
+          id: uploaded.fileName,
           type: uploaded.mediaType,
           url: uploaded.url,
         },
@@ -1140,6 +1152,18 @@ export function createApp() {
     }),
   );
 
+  // Keep media requests out of the storefront's HTML fallback, including missing files.
+  const storedMedia = express.static(getMediaStorageDirectory(), {
+    dotfiles: 'deny', index: false, redirect: false, maxAge: IS_PRODUCTION ? '1d' : 0,
+  });
+  app.use('/uploads', (req, res, next) => {
+    if (!getStorageKeyFromUrl('/uploads' + req.path)) {
+      res.sendStatus(404);
+      return;
+    }
+    storedMedia(req, res, next);
+  }, (_req, res) => { res.sendStatus(404); });
+
   // Unknown API endpoints return JSON 404 instead of SPA index.html
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -1409,17 +1433,6 @@ function attachFrontendRoutes(app: express.Express) {
       return;
     }
     res.set('Cache-Control','no-cache').type('html').send(html);
-  }));
-
-  // Uploads are stored outside the deploy bundle and served by Express.
-  app.use('/uploads', express.static(getMediaStorageDirectory(), {
-    dotfiles: 'deny',
-    fallthrough: true,
-    index: false,
-    maxAge: IS_PRODUCTION ? '1d' : 0,
-    setHeaders(res) {
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-    },
   }));
 
   if (IS_PRODUCTION) {

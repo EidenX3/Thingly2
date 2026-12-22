@@ -41,6 +41,7 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "express-rate-limit": "^8.7.6",
+    "ffmpeg-for-homebridge": "2.2.2",
     "firebase": "^12.19.0",
     "firebase-admin": "^14.6.0",
     "google-auth-library": "^11.4.1",
@@ -53,6 +54,7 @@
     "react-dom": "^19.0.1",
     "react-is": "^19.0.0",
     "recharts": "^3.11.3",
+    "sharp": "0.35.6",
     "vite": "^8.3.0",
     "zod": "^4.6.7"
   },
@@ -85,6 +87,7 @@
       "minimatch": "^11.0.8"
     },
     "ws": "8.23.4",
+    "ffmpeg-for-homebridge": { "tar": "8.1.12" },
     "re2js": "2.12.0"
   }
 }

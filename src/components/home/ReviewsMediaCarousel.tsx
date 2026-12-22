@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Film, Star } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Expand, Play, Star } from 'lucide-react';
 import { ProductVisual } from '../ProductVisual.tsx';
+import { ReviewMediaViewer } from '../ReviewMediaGallery.tsx';
 import { getReviewMediaItems, selectShowcaseReviews } from '../../lib/catalog-utils.ts';
-import type { Product, Review } from '../../lib/types.ts';
+import type { Product, Review, ReviewMediaItem } from '../../lib/types.ts';
 
 interface ReviewsMediaCarouselProps {
   reviews: Review[];
@@ -30,6 +31,7 @@ export function ReviewsMediaCarousel({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [paused, setPaused] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [viewer, setViewer] = useState<{ items: ReviewMediaItem[]; start: number } | null>(null);
   const dragStateRef = useRef<{
     isDown: boolean;
     startX: number;
@@ -74,14 +76,14 @@ export function ReviewsMediaCarousel({
   }, []);
 
   useEffect(() => {
-    if (!autoplay || paused || dragging || prefersReducedMotion || showcaseReviews.length <= 1) {
+    if (!autoplay || paused || dragging || viewer || prefersReducedMotion || showcaseReviews.length <= 1) {
       return;
     }
     const timer = window.setInterval(() => {
       stepScroll(1);
     }, Math.max(2500, intervalMs || 4500));
     return () => window.clearInterval(timer);
-  }, [autoplay, dragging, intervalMs, paused, prefersReducedMotion, showcaseReviews.length, stepScroll]);
+  }, [autoplay, dragging, intervalMs, paused, prefersReducedMotion, showcaseReviews.length, stepScroll, viewer]);
 
   if (showcaseReviews.length === 0) return null;
 
@@ -191,30 +193,19 @@ export function ReviewsMediaCarousel({
             >
               <div>
                 <div className="aspect-[4/3] bg-gray-900 relative overflow-hidden">
-                  {primaryMedia?.type === 'video' ? (
-                    <>
-                      <video
-                        src={videoSrc}
-                        controls
-                        muted
-                        loop
-                        playsInline
-                        preload="auto"
-                        onPlay={() => setPaused(true)}
-                        className="absolute inset-0 h-full w-full object-contain"
-                      />
-                      <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/70 text-white text-[11px] font-medium pointer-events-none">
-                        <Film className="w-3 h-3" />
-                        <span>Video</span>
+                  {primaryMedia ? (
+                    <button type="button" aria-label={`Open review ${primaryMedia.type === 'video' ? 'video' : 'photo'}`}
+                      onClick={() => setViewer({ items: mediaItems, start: mediaItems.indexOf(primaryMedia) })}
+                      className="absolute inset-0 h-full w-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white">
+                      {primaryMedia.type === 'video' ? (
+                        <video src={videoSrc} muted playsInline preload="metadata" aria-hidden="true" className="pointer-events-none h-full w-full object-contain" />
+                      ) : (
+                        <ProductVisual src={primaryMedia.url} alt="" fit="contain" className="absolute inset-0" />
+                      )}
+                      <span className="absolute bottom-3 right-3 rounded-lg bg-black/70 p-2 text-white" aria-hidden="true">
+                        {primaryMedia.type === 'video' ? <Play size={19} className="fill-white" /> : <Expand size={19} />}
                       </span>
-                    </>
-                  ) : primaryMedia?.type === 'image' ? (
-                    <ProductVisual
-                      src={primaryMedia.url}
-                      alt={`${review.authorName} photo review`}
-                      fit="contain"
-                      className="absolute inset-0"
-                    />
+                    </button>
                   ) : (
                     <ProductVisual
                       src={prod?.images[0]}
@@ -271,6 +262,7 @@ export function ReviewsMediaCarousel({
           );
         })}
       </div>
+      {viewer && <ReviewMediaViewer {...viewer} onClose={() => setViewer(null)} />}
     </section>
   );
 }

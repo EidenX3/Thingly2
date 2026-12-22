@@ -1,7 +1,7 @@
 import { isSafeUploadedImageDataUrl } from './catalog-utils.ts';
 import type { ReviewMediaItem } from './types.ts';
 
-const MAX_VIDEO_BYTES = 8 * 1024 * 1024; // 8MB max per uploaded video
+const MAX_REVIEW_BYTES = 8 * 1024 * 1024;
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -74,16 +74,16 @@ const ALLOWED_VIDEO_TYPES = new Set([
 ]);
 
 async function uploadMediaToServer(
-  dataUrl: string,
+  file: Blob,
   authToken: string,
 ): Promise<ReviewMediaItem> {
   const res = await fetch('/api/uploads/review-media', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/octet-stream',
       Authorization: `Bearer ${authToken}`,
     },
-    body: JSON.stringify({ dataUrl }),
+    body: file,
   });
   const data = (await res.json().catch(() => ({}))) as {
     media?: ReviewMediaItem;
@@ -105,46 +105,18 @@ export async function readReviewMediaFiles(
   const results: ReviewMediaItem[] = [];
 
   for (const file of files) {
-    const isImage = file.type.startsWith('image/');
+    const isImage = /^image\/(jpeg|png|gif|webp)$/i.test(file.type) || /\.(jpe?g|png|gif|webp)$/i.test(file.name);
     const normalizedType = file.type.toLowerCase();
     const isVideo =
       ALLOWED_VIDEO_TYPES.has(normalizedType) ||
       /\.(mp4|webm|mov|ogg)$/i.test(file.name);
 
     if (!isImage && !isVideo) {
-      throw new Error(`"${file.name}" is unsupported. Upload PNG/JPG/WebP pictures or MP4/WebM videos.`);
+      throw new Error(`"${file.name}" is unsupported. Upload a JPEG, PNG, WebP, GIF, MP4, MOV, or WebM file.`);
     }
 
-    if (isVideo) {
-      if (file.size > MAX_VIDEO_BYTES) {
-        throw new Error(`"${file.name}" exceeds the 8MB video upload limit.`);
-      }
-      const rawDataUrl = await readFileAsDataUrl(file);
-      const uploaded = await uploadMediaToServer(rawDataUrl, authToken);
-      results.push(uploaded);
-      continue;
-    }
-
-    // Handle Image
-    const rawDataUrl = await readFileAsDataUrl(file);
-    let finalImage = '';
-    try {
-      const compressed = await compressViaCanvas(rawDataUrl);
-      if (isSafeUploadedImageDataUrl(compressed)) {
-        finalImage = compressed;
-      }
-    } catch {
-      // Fallback below
-    }
-    if (!finalImage && isSafeUploadedImageDataUrl(rawDataUrl)) {
-      finalImage = rawDataUrl;
-    }
-    if (!finalImage) {
-      throw new Error(`"${file.name}" format is unsupported. Please use PNG, JPG, or WebP.`);
-    }
-
-    const uploaded = await uploadMediaToServer(finalImage, authToken);
-    results.push(uploaded);
+    if (file.size > MAX_REVIEW_BYTES) throw new Error(`"${file.name}" exceeds the 8 MB upload limit.`);
+    results.push(await uploadMediaToServer(file, authToken));
   }
 
   return results;

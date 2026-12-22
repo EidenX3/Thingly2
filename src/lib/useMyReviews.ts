@@ -30,5 +30,16 @@ export function useMyReviews(token?:string|null) {
       };
     });
   }
-  return {items:current?.items??[],loading:!!token&&!current,error:current?.error,saved};
+  async function remove(id: string) {
+    if (!token) throw new Error('Sign in to delete your review.');
+    const response = await fetch('/api/reviews/' + encodeURIComponent(id), {
+      method: 'DELETE', headers: { Authorization: 'Bearer ' + token },
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || 'Could not delete your review.');
+    }
+    setState(prev => prev?.token === token ? { ...prev, items: prev.items.filter(review => review.id !== id) } : prev);
+  }
+  return {items:current?.items??[],loading:!!token&&!current,error:current?.error,saved,remove};
 }

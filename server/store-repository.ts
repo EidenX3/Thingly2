@@ -1864,6 +1864,18 @@ export class StoreRepository {
     return mapReviewToDto(created);
   }
 
+  async deleteCustomerReview(userId: string, id: string): Promise<void> {
+    const where = { id, userId, customerSubmission: true };
+    const review = await this.prisma.review.findFirst({ where, select: { productId: true } });
+    if (!review) throw new AppError(404, 'Review not found.');
+    await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM products WHERE id=${review.productId} FOR UPDATE`;
+      const deleted = await tx.review.deleteMany({ where });
+      if (!deleted.count) throw new AppError(404, 'Review not found.');
+      await this.recomputeProductRatingTx(tx, review.productId);
+    });
+  }
+
   async getAdminOverview(actor: UserProfile): Promise<{
     products: Product[];
     categories: Category[];

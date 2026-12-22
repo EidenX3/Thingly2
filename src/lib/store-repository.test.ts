@@ -8,6 +8,12 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { once } from 'node:events';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { reviewVideoEncoder } from '../../server/review-media.ts';
 import { OAuth2Client } from 'google-auth-library';
 import { AppError, StoreRepository } from '../../server/store-repository.ts';
 import { BusinessAnalyticsService, makeAnalyticsDateRange } from '../../server/business-analytics.ts';
@@ -604,6 +610,9 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           const actor = token === 'other-admin' ? otherAdmin : token.startsWith('customer') ? customerAccount : admin;
           return { uid:actor.firebaseUid,email:actor.email,email_verified:true, firebase, auth_time: Math.floor(Date.now()/1000)-600 } as DecodedIdToken;
         });
+        const originalMediaDir = process.env.MEDIA_STORAGE_DIR;
+        const mediaDir = await mkdtemp(join(tmpdir(), 'thingly-review-test-'));
+        process.env.MEDIA_STORAGE_DIR = mediaDir;
         const http = createApp().listen(0, '127.0.0.1');
         try {
           await once(http, 'listening');
@@ -613,6 +622,54 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           const headers = { Authorization: 'Bearer fixture-admin' };
           const jsonHeaders = { ...headers, 'Content-Type': 'application/json' };
           const customerHeaders = { Authorization: 'Bearer customer' };
+          await httpTest.test('compresses review photos and MOV video, publishes approved media, and restricts deletion to its author', async () => {
+            const upload = origin + '/api/uploads/review-media';
+            const photo = await sharp({ create: { width: 1800, height: 900, channels: 3, background: '#5344e1' } }).png().toBuffer();
+            const source = join(mediaDir, 'test.mov');
+            execFileSync(reviewVideoEncoder(), ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=120x240:r=24',
+              '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '1', '-c:v', 'mpeg4', '-c:a', 'aac', source], { timeout: 15_000 });
+            const mov = await readFile(source);
+            const uploadHeaders = { ...customerHeaders, 'Content-Type': 'application/octet-stream' };
+            const uploadMedia = async (bytes: Buffer) => {
+              const response = await fetch(upload, { method: 'POST', headers: uploadHeaders, body: new Uint8Array(bytes) });
+              const data = await response.json();
+              assert.equal(response.status, 201, JSON.stringify(data));
+              return data.media;
+            };
+            assert.equal((await fetch(upload, { method: 'POST', body: new Uint8Array(mov) })).status, 401);
+            assert.equal((await fetch(upload, { method: 'POST', headers: uploadHeaders, body: 'not a valid review photo' })).status, 422);
+            const image = await uploadMedia(photo);
+            const video = await uploadMedia(mov);
+            assert.equal(image.type, 'image');
+            assert.match(image.url, /\.webp$/);
+            assert.equal(video.type, 'video');
+            assert.match(video.url, /\.mp4$/);
+            const missingMedia = await fetch(origin + '/uploads/reviews/missing.mp4');
+            assert.equal(missingMedia.status, 404);
+            assert.match(missingMedia.headers.get('content-type') || '', /^text\/plain/);
+            const imageResponse = await fetch(origin + image.url);
+            assert.equal(imageResponse.headers.get('content-type'), 'image/webp');
+            assert.equal((await sharp(Buffer.from(await imageResponse.arrayBuffer())).metadata()).width, 1600);
+            const videoResponse = await fetch(origin + video.url, { headers: { Range: 'bytes=0-11' } });
+            assert.equal(videoResponse.status, 206);
+            assert.equal(videoResponse.headers.get('content-type'), 'video/mp4');
+            assert.equal(Buffer.from(await videoResponse.arrayBuffer()).subarray(4, 8).toString(), 'ftyp');
+            const [previous] = await repo.customerReviews(customerProfile!.uid);
+            const reviewPath = origin + '/api/reviews/' + previous.id;
+            const updated = await fetch(reviewPath, { method: 'PUT', headers: { ...customerHeaders, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ productId: ordinaryProductId, rating: 5, comment: 'Test media review', media: [video, image] }) });
+            assert.equal(updated.status, 200);
+            await repo.updateAdminReview(previous.id, { status: 'approved' });
+            const listing = await (await fetch(origin + '/api/storefront')).json();
+            const published = listing.reviews.find((review: { id: string }) => review.id === previous.id);
+            assert.deepEqual(published.media.map((item: { url: string }) => item.url), [video.url, image.url]);
+            assert.equal((await fetch(reviewPath, { method: 'DELETE' })).status, 401);
+            assert.equal((await fetch(reviewPath, { method: 'DELETE', headers })).status, 404);
+            assert.equal((await fetch(reviewPath, { method: 'DELETE', headers: customerHeaders })).status, 204);
+            assert.deepEqual(await repo.customerReviews(customerProfile!.uid), []);
+            assert.equal(await prisma.reviewMedia.count({ where: { reviewId: previous.id } }), 0);
+            assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: ordinaryProductId } })).reviewCount, 0);
+          });
           const wrongProvider = await fetch(origin+'/api/auth/session', { headers: { Authorization: 'Bearer customer-via-google' } });
           assert.equal(wrongProvider.status, 409);
           assert.match((await wrongProvider.json()).error, /Sign in with email and password/);
@@ -991,6 +1048,9 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           http.close();
           await getPrisma().$disconnect();
           await deleteApp(firebase);
+          if (originalMediaDir === undefined) delete process.env.MEDIA_STORAGE_DIR;
+          else process.env.MEDIA_STORAGE_DIR = originalMediaDir;
+          await rm(mediaDir, { recursive: true, force: true });
           if (originalUrl === undefined) delete process.env.DATABASE_URL;
           else process.env.DATABASE_URL = originalUrl;
         }

@@ -16,6 +16,8 @@ import { useStore } from '../context/StoreContext.tsx';
 import { ProductCard } from '../components/ProductCard.tsx';
 import { ProductVisual } from '../components/ProductVisual.tsx';
 import { RecentlyViewedSection } from '../components/RecentlyViewedSection.tsx';
+import { ReviewActions } from '../components/ReviewActions.tsx';
+import { ReviewMediaGallery } from '../components/ReviewMediaGallery.tsx';
 import {
   formatCurrency,
   getEffectiveProductTags,
@@ -72,13 +74,15 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
   const [reviewMedia, setReviewMedia] = useState<ReviewMediaItem[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
 
   useEffect(()=>{
     setReviewAuthor(ownReview?.authorName||user?.displayName||'');
     setAnonymous(ownReview?.anonymous??false);
     setReviewRating(ownReview?.rating??5);
     setReviewComment(ownReview?.comment??'');
-    setReviewMedia(ownReview?.media??[]);
+    setReviewMedia(ownReview ? getReviewMediaItems(ownReview) : []);
+    setEditingReviewId(null);
   },[ownReview,product?.id,user?.uid,user?.displayName]);
 
   useEffect(() => {
@@ -234,6 +238,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
         return;
       }
       mine.saved(data.review);
+      setEditingReviewId(null);
       void refreshStorefront();
     } catch {
       toast('Could not submit review.', 'error');
@@ -557,7 +562,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                       <p className="text-sm text-gray-500">No verified reviews for this object yet.</p>
                     ) : (
                       <div className="space-y-4">
-                        {productReviews.map((rev) => {
+                        {productReviews.filter(rev => rev.id !== ownReview?.id).map((rev) => {
                           const reviewMediaList = getReviewMediaItems(rev);
 
                           return (
@@ -576,31 +581,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                                 </span>
                               </div>
                               <p className="mt-1.5 text-sm text-gray-600">{rev.comment}</p>
-                              {reviewMediaList.length > 0 && (
-                                <div className="mt-2.5 flex flex-wrap gap-2">
-                                  {reviewMediaList.map((med, idx) =>
-                                    med.type === 'video' ? (
-                                      <video
-                                        key={med.id || `${rev.id}-vid-${idx}`}
-                                        src={med.url}
-                                        controls
-                                        muted
-                                        playsInline
-                                        preload="metadata"
-                                        className="w-32 h-24 rounded-lg object-cover border border-gray-200 bg-black"
-                                      />
-                                    ) : (
-                                      <img
-                                        key={med.id || `${rev.id}-img-${idx}`}
-                                        src={med.url}
-                                        alt={`Customer setup photo ${idx + 1} by ${rev.authorName}`}
-                                        referrerPolicy="no-referrer"
-                                        className="w-20 h-20 rounded-lg object-cover border border-gray-200"
-                                      />
-                                    ),
-                                  )}
-                                </div>
-                              )}
+                              <ReviewMediaGallery items={reviewMediaList} />
                             </div>
                           );
                         })}
@@ -623,6 +604,25 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                         </div>
                       ) : mine.error ? (<p>Could not load your review. Please refresh.</p>) : checkingPurchase || mine.loading ? (
                         <p className="text-xs text-gray-500">Checking your purchase history...</p>
+                      ) : ownReview && editingReviewId !== ownReview.id ? (
+                        <div className="rounded-xl border border-gray-200 p-4">
+                          <div className="flex items-center justify-between gap-3">
+                            <h3 className="text-sm font-semibold text-gray-900">Your review <span className="ml-1 text-amber-600">{ownReview.rating} ★</span></h3>
+                            <ReviewActions onEdit={() => {
+                              setReviewAuthor(ownReview.authorName);
+                              setAnonymous(ownReview.anonymous ?? false);
+                              setReviewRating(ownReview.rating);
+                              setReviewComment(ownReview.comment);
+                              setReviewMedia(getReviewMediaItems(ownReview));
+                              setEditingReviewId(ownReview.id);
+                            }} onDelete={async () => {
+                              try { await mine.remove(ownReview.id); void refreshStorefront(); }
+                              catch (error) { toast(error instanceof Error ? error.message : 'Could not delete your review.', 'error'); }
+                            }} />
+                          </div>
+                          <p className="mt-1 whitespace-pre-wrap break-words text-sm text-gray-600">{ownReview.comment}</p>
+                          <ReviewMediaGallery items={getReviewMediaItems(ownReview)} />
+                        </div>
                       ) : !canReview ? (
                         <div className="rounded-lg bg-gray-50 border border-gray-200 p-3.5 text-xs text-gray-600">
                           Only customers who have purchased this product can write a review. Once delivered, you can also review it from your Order History.
@@ -675,13 +675,14 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                               </span>
                               <input
                                 type="file"
-                              accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/ogg,video/quicktime"
+                              accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/ogg,video/quicktime,.mp4,.webm,.mov,.ogg"
                                 multiple
                                 disabled={uploadingMedia || reviewMedia.length >= 4}
                                 onChange={(e) => void handleMediaFilesChange(e)}
                                 className="sr-only"
                               />
                             </label>
+                            <p className="text-xs text-gray-500">Up to 8 MB per file and 60 seconds per video.</p>
                             {reviewMedia.length > 0 && (
                               <div className="flex flex-wrap gap-2">
                                 {reviewMedia.map((item, idx) => (
@@ -723,6 +724,10 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                           >
                             {submittingReview ? 'Saving...' : ownReview ? 'Save Changes' : 'Submit Review'}
                           </button>
+                          {ownReview && (
+                            <button type="button" disabled={submittingReview || uploadingMedia} onClick={() => setEditingReviewId(null)}
+                              className="ml-2 rounded-lg px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-100">Cancel</button>
+                          )}
                         </form>
                       )}
                     </div>
