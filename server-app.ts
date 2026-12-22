@@ -23,6 +23,7 @@ import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { FirebaseConfigurationError, getFirebaseAdminAuth, hasAdminPermission, isFirebaseAdminConfigured, verifyFirebaseIdToken } from './server/auth.ts';
 import { brandedAuthEmailConfigured, sendBrandedAuthEmail } from './server/auth-emails.ts';
+import { authActionPath } from './src/lib/auth-action-link.ts';
 import {
   deleteStoredMediaAsset,
   getMediaStorageProvider,
@@ -1423,9 +1424,11 @@ function attachFrontendRoutes(app: express.Express) {
     app.use(express.static(distDir, { index: false }));
     app.get('*', (req, res) => {
       const pathname = req.path.replace(/\/+$/, '') || '/';
-      const isPrivate = pathname === '/checkout' || pathname === '/account' || pathname === '/track-order' ||
+      const isEmailAction = pathname === authActionPath;
+      if (isEmailAction) res.set('Referrer-Policy', 'no-referrer');
+      const isPrivate = isEmailAction || pathname === '/checkout' || pathname === '/account' || pathname === '/track-order' ||
         pathname.startsWith('/admin') || pathname.startsWith('/order/');
-      const heading=pathname==='/checkout'?'Checkout':pathname==='/account'?'Your account':
+      const heading=isEmailAction?'Account security':pathname==='/checkout'?'Checkout':pathname==='/account'?'Your account':
         pathname==='/track-order'?'Track your order':pathname.startsWith('/admin')?'Administrator access':
         pathname.startsWith('/order/')?'Order confirmation':'Page not found';
       const page={title:heading+' | Thingly',description:heading,url:siteOrigin+pathname};
@@ -1440,7 +1443,7 @@ function attachFrontendRoutes(app: express.Express) {
         return;
       }
       if (!isPrivate) res.status(404);
-      res.set('Cache-Control','no-cache').type('html').send(html);
+      res.set('Cache-Control',isEmailAction?'no-store':'no-cache').type('html').send(html);
     });
     return;
   }

@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderAuthEmail, sendBrandedAuthEmail } from '../../server/auth-emails.ts';
+import { parseEmailAction } from './auth-action-link.ts';
 
 test('verification emails include the official wordmark, an escaped CTA and a plain-text alternative', () => {
-  const url = 'https://thinglyfinal.firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=synthetic';
+  const url = 'https://thinglyfinal.firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=synthetic-fixture&continueUrl=https%3A%2F%2Fexample.invalid';
   const email = renderAuthEmail('verification', url);
   assert.equal(email.subject, 'Verify your email address | Thingly');
   assert.match(email.html, /thingly-invoice-logo.jpeg/);
-  assert.match(email.html, /mode=verifyEmail&amp;oobCode=synthetic/);
-  assert.ok(email.text.includes(url));
+  assert.match(email.html, /https:\/\/thingly\.store\/auth\/action#mode=verifyEmail&amp;oobCode=synthetic-fixture/);
+  assert.ok(email.text.includes('https://thingly.store/auth/action#mode=verifyEmail&oobCode=synthetic-fixture'));
+  assert.doesNotMatch(email.html, /continueUrl|firebaseapp\.com/);
   assert.throws(() => renderAuthEmail('verification', 'http://example.invalid/'));
+  assert.throws(() => renderAuthEmail('password-reset', url));
+  assert.equal(parseEmailAction(new URLSearchParams('mode=verifyEmail&mode=resetPassword&oobCode=synthetic-fixture')), null);
 });
 
 test('password reset uses the verified order sender by default and allows a dedicated sender', async context => {
@@ -31,7 +35,7 @@ test('password reset uses the verified order sender by default and allows a dedi
     requests.push(JSON.parse(String(init.body)));
     return Response.json({ id: 'mock' });
   });
-  const url = 'https://thinglyfinal.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=synthetic';
+  const url = 'https://thinglyfinal.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=synthetic-fixture';
   await sendBrandedAuthEmail('password-reset', 'customer@example.invalid', url);
   process.env.AUTH_EMAIL_FROM = 'Thingly <accounts@example.invalid>';
   await sendBrandedAuthEmail('password-reset', 'customer@example.invalid', url);

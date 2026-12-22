@@ -1,6 +1,8 @@
 import {registerCatalogTools} from './lib/catalog-tools.ts';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { EmailActionPage } from './pages/EmailActionPage.tsx';
+import { authActionPath } from './lib/auth-action-link.ts';
 import './index.css';
 
 window.addEventListener('vite:preloadError', event => {
@@ -21,5 +23,6 @@ window.addEventListener('vite:preloadError', event => {
   }
 });
 
-registerCatalogTools();
-createRoot(document.getElementById('root')!).render(<App />);
+const accountAction = window.location.pathname.replace(/\/+$/, '') === authActionPath;
+if (!accountAction) registerCatalogTools();
+createRoot(document.getElementById('root')!).render(accountAction ? <EmailActionPage /> : <App />);

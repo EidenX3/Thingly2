@@ -1,5 +1,6 @@
 import { escapeHtml } from './public-pages.ts';
 import { storeOrigin } from '../src/lib/store-info.ts';
+import { brandedEmailActionLink } from '../src/lib/auth-action-link.ts';
 
 type AuthEmailKind = 'verification' | 'password-reset';
 
@@ -12,10 +13,8 @@ export function brandedAuthEmailConfigured() {
 }
 
 export function renderAuthEmail(kind: AuthEmailKind, actionUrl: string) {
-  const url = new URL(actionUrl);
-  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid Firebase action link.');
-
   const isVerification = kind === 'verification';
+  const url = brandedEmailActionLink(actionUrl, isVerification ? 'verifyEmail' : 'resetPassword');
   const action = isVerification ? 'Verify email address' : 'Reset my password';
   const title = isVerification ? 'Verify your email address' : 'Reset your password';
   const description = isVerification
@@ -26,7 +25,7 @@ export function renderAuthEmail(kind: AuthEmailKind, actionUrl: string) {
     : 'If you didn’t request a reset, you can ignore this email. Your password stays the same.';
   return {
     subject: title + ' | Thingly',
-    text: `${title}\n\n${description}\n\n${action}: ${url.href}\n\n${safetyNote}\n\nThingly · ${storeOrigin}`,
+    text: `${title}\n\n${description}\n\n${action}: ${url}\n\n${safetyNote}\n\nThingly · ${storeOrigin}`,
     html: `<!doctype html>
 <html lang="en">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
@@ -39,7 +38,7 @@ export function renderAuthEmail(kind: AuthEmailKind, actionUrl: string) {
             style="display:block;width:130px;height:auto;margin:0 0 24px">
           <h1 style="font-size:25px;line-height:1.2;margin:0 0 12px">${title}</h1>
           <p style="margin:0 0 22px;font-size:15px;line-height:1.6;color:#383c56">${description}</p>
-          <a href="${escapeHtml(url.href)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;font-weight:bold;font-size:14px;padding:13px 18px;border-radius:6px">${action}</a>
+          <a href="${escapeHtml(url)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;font-weight:bold;font-size:14px;padding:13px 18px;border-radius:6px">${action}</a>
           <p style="margin:24px 0 0;border-top:1px solid #e3e5f1;padding-top:16px;font-size:13px;line-height:1.6;color:#505471">${safetyNote}</p>
         </td></tr>
       </table>
