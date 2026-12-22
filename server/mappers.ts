@@ -151,6 +151,7 @@ export function mapProductToDto(product: ProductWithRelations): Product {
   return {
     id: product.id,
     title: product.name,
+    preorder: product.preorder,
     slug: product.slug,
     description: product.description,
     specs: specsJson.specs ?? [],
@@ -249,6 +250,7 @@ export function mapOrderItemToDto(item: PrismaOrderItem): OrderItem {
     variantName: item.variantName ?? undefined,
     title: item.productName,
     sku: item.productSku,
+    preorder: item.preorder,
     price: decimalToNumber(item.unitPrice),
     quantity: item.quantity,
     image: item.productImage,

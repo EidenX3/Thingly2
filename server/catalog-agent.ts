@@ -26,11 +26,11 @@ export async function catalogCall(db:PrismaClient,input:z.infer<typeof args>){
   const query=input.name==='search_products'?input.arguments.query?.replace(/[\\%_]/g,c=>'\\'+c):undefined;
   const rows=await db.product.findMany({where:{...visible,...(slug?{slug}:{}),
     ...(query?{OR:[{name:{contains:query}},{category:{name:{contains:query}}},{sku:{contains:query}}]}:{})},
-    select:{slug:true,name:true,price:true,stock:true,sku:true,category:{select:{name:true}},
+    select:{slug:true,name:true,price:true,stock:true,preorder:true,sku:true,category:{select:{name:true}},
       description:!!slug,variants:slug?{select:{name:true,price:true,stock:true,sku:true},orderBy:{sortOrder:'asc'}}:false},
     orderBy:[{createdAt:'desc'},{id:'asc'}],take:slug?1:12});
   return rows.map(p=>({slug:p.slug,name:p.name,sku:p.sku,category:p.category.name,currency:'BDT',
-    price:p.price.toFixed(2),available:p.stock>0,url:storeOrigin+'/product/'+encodeURIComponent(p.slug),
+    price:p.price.toFixed(2),available:p.stock>0,preorder:p.preorder,url:storeOrigin+'/product/'+encodeURIComponent(p.slug),
     ...(slug?{description:p.description,variants:p.variants?.map(v=>({name:v.name,sku:v.sku,price:v.price.toFixed(2),available:v.stock>0}))}:{})}));
 }
 

@@ -288,6 +288,7 @@ export function DrawersAndModals() {
                         {variant && (
                           <p className="text-xs text-gray-500 mt-0.5">{variant.name}</p>
                         )}
+                        {product.preorder && <p className="mt-1 text-xs font-semibold text-amber-700">Preorder · Ships when available</p>}
                         <div className="mt-3 flex items-center justify-between">
                           <div className="inline-flex items-center border border-gray-200 rounded-lg">
                             <button

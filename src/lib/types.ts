@@ -56,6 +56,7 @@ export interface ProductVariant {
 }
 
 export interface Product {
+  preorder?: boolean;
   id: string;
   title: string;
   slug: string;
@@ -106,6 +107,7 @@ export interface Review {
 }
 
 export interface OrderItem {
+  preorder?: boolean;
   productId: string;
   variantId?: string;
   variantName?: string;
@@ -304,6 +306,7 @@ export interface ProductFilterState {
 }
 
 export interface CheckoutPayload {
+  acceptedPreorderProductIds?: string[];
   idempotencyKey?: string;
   customerEmail: string;
   customerName: string;

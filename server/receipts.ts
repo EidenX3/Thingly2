@@ -11,7 +11,7 @@ export const mailReady = () => Boolean(process.env.RESEND_API_KEY?.trim() && pro
 const money = (value:number) => '\u09f3' + value.toFixed(2);
 const trackOrderUrl = 'https://thingly.store/track-order';
 
-function confirmationHtml(orderNumber:string,total:number,status:string){
+function confirmationHtml(orderNumber:string,total:number,status:string,hasPreorder:boolean){
   return `<!doctype html>
 <html lang="en">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
@@ -28,6 +28,7 @@ function confirmationHtml(orderNumber:string,total:number,status:string){
           <h1 style="font-size:21px;margin:0 0 12px">Order ${escapeHtml(orderNumber)} received</h1>
           <p style="margin:0 0 10px"><strong>Order total</strong> ${escapeHtml(money(total))}</p>
           <p style="margin:0 0 12px">${escapeHtml(status)}</p>
+          ${hasPreorder?'<p style="margin:0 0 12px">Preorder items will ship when stock arrives.</p>':''}
           <p style="margin:0 0 16px">Your PDF invoice is attached.</p>
           <a href="${trackOrderUrl}" style="color:#4035ba;font-weight:bold">Track your order</a>
           <p style="margin:8px 0 0;font-size:13px;color:#505471">Use your verified checkout email to view order details.</p>
@@ -57,12 +58,15 @@ export async function sendDueReceipts(db:PrismaClient) {
       const order=mapOrderToDto(row);
       const file=await invoicePdf(order);
       const status=order.paymentMethod==='COD'?'Cash on delivery.':order.paymentStatus==='PENDING_VERIFICATION'?'Your bKash payment awaits verification. Please allow up to one hour.':'Payment status: '+order.paymentStatus;
+      const hasPreorder = order.items.some(item => item.preorder);
       const response=await fetch('https://api.resend.com/emails',{method:'POST',signal:AbortSignal.timeout(12000),
         headers:{Authorization:'Bearer '+process.env.RESEND_API_KEY!.trim(),'Content-Type':'application/json','Idempotency-Key':'order/'+row.id},
         body:JSON.stringify({from:process.env.ORDER_EMAIL_FROM!.trim(),to:[row.customerEmail],
           subject:'Thingly order received - '+row.orderNumber,
-          text:'Thank you for ordering from Thingly. We received order '+row.orderNumber+' for '+money(order.total)+'.\n'+status+'\nYour invoice is attached. Track your order at https://thingly.store/track-order using your verified checkout email.',
-          html:confirmationHtml(row.orderNumber,order.total,status),
+          text:'Thank you for ordering from Thingly. We received order '+row.orderNumber+' for '+money(order.total)+'.\n'+status+
+            (hasPreorder?'\nPreorder items will ship when stock arrives.':'')+
+            '\nYour invoice is attached. Track your order at https://thingly.store/track-order using your verified checkout email.',
+          html:confirmationHtml(row.orderNumber,order.total,status,hasPreorder),
           attachments:[{filename:row.orderNumber+'.pdf',content:file.toString('base64')}]})});
       if(!response.ok) throw new Error('Mail provider rejected request');
       await db.order.update({where:{id:job.id},data:{mailSentAt:new Date(),mailDue:null}});

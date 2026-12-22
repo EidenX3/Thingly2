@@ -267,6 +267,7 @@ model Category {
 }
 
 model Product {
+  preorder         Boolean      @default(false)
   id               String       @id @default(cuid()) @db.VarChar(191)
   name             String       @db.VarChar(200)
   slug             String       @unique @db.VarChar(200)
@@ -427,6 +428,7 @@ model Order {
 }
 
 model OrderItem {
+  preorder           Boolean  @default(false)
   id                 String   @id @default(cuid()) @db.VarChar(191)
   orderId            String   @db.VarChar(191)
   productId          String?  @db.VarChar(191)

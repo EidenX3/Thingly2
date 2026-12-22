@@ -135,13 +135,13 @@ export function filterAndSortProducts(
   const filtered = products.filter((product) => {
     if (!includeDrafts && product.status !== 'active') return false;
     if (targetCategoryId && product.categoryId !== targetCategoryId) return false;
-    if (filters.inStockOnly && product.stock <= 0) return false;
+    if (filters.inStockOnly && (product.preorder || product.stock <= 0)) return false;
     if (filters.maxPrice > 0 && product.basePrice > filters.maxPrice) return false;
     if (filters.minRating > 0 && product.rating < filters.minRating) return false;
 
     if (filters.tags.length > 0) {
       const normalizedTags = new Set(
-        [...product.tags, ...(product.badge ? [product.badge] : [])].map((t) =>
+        [...product.tags, ...(product.badge ? [product.badge] : []), ...(product.preorder ? ['Preorder'] : [])].map((t) =>
           t.trim().toLowerCase(),
         ),
       );
@@ -938,7 +938,7 @@ export function syncProductBadgesWithTagRules(
 }
 
 export function getEffectiveProductTags(
-  product: Pick<Product, 'tags' | 'badge' | 'badgeMode' | 'salesCount'>,
+  product: Pick<Product, 'tags' | 'badge' | 'badgeMode' | 'salesCount' | 'preorder'>,
   settingsOrRules?: StoreSettings | TagRulesSettings | null,
 ): string[] {
   const result: string[] = [];
@@ -958,6 +958,7 @@ export function getEffectiveProductTags(
   if (resolvedBadge && resolvedBadge !== 'Low Stock') {
     pushTag(resolvedBadge);
   }
+  if (product.preorder) pushTag('Preorder');
   for (const t of product.tags || []) {
     pushTag(t);
   }
@@ -970,7 +971,7 @@ export function collectAvailableCatalogTags(
 ): string[] {
   const seen = new Set<string>();
   const tags: string[] = [];
-  const priorityOrder = ['Trending', 'Viral', 'Limited Run', 'Giftable', 'RGB', 'Wireless'];
+  const priorityOrder = ['Preorder', 'Trending', 'Viral', 'Limited Run', 'Giftable', 'RGB', 'Wireless'];
 
   const activeProducts = products.filter((p) => p.status === 'active');
   const rawPool: string[] = [];

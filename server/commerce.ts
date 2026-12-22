@@ -78,6 +78,7 @@ async function snapshot(db: PrismaClient) {
       description: true,
       price: true,
       stock: true,
+      preorder: true,
       category: { select: { name: true } },
       media: {
         where: { mediaType: 'IMAGE' },
@@ -93,7 +94,7 @@ async function snapshot(db: PrismaClient) {
   return rows.map((p) => {
     const url = base + '/product/' + encodeURIComponent(p.slug);
     const cover = p.media.map((m) => image(m.url)).find(Boolean);
-    const description = { plain: plain(p.description) || p.name };
+    const description = { plain: (p.preorder ? 'Preorder. Ships when available. ' : '') + (plain(p.description) || p.name) };
     const variants = (
       p.variants.length
         ? p.variants
@@ -110,6 +111,7 @@ async function snapshot(db: PrismaClient) {
         availability: { available: v.stock > 0 },
         variantId: v.id,
         stock: v.stock,
+        preorder: p.preorder,
       };
     });
     const amounts = variants.map((v) => v.price.amount);
@@ -127,7 +129,7 @@ async function snapshot(db: PrismaClient) {
 }
 export type Catalog = Awaited<ReturnType<typeof snapshot>>;
 function publicProduct(p: Catalog[number]) {
-  return { ...p, variants: p.variants.map(({ stock, variantId, ...v }) => v) };
+  return { ...p, variants: p.variants.map(({ stock, variantId, preorder, ...v }) => v) };
 }
 function feed(products: Catalog) {
   const lines = products.flatMap((p) =>
@@ -143,7 +145,7 @@ function feed(products: Catalog) {
           brand: 'Thingly',
           seller_name: 'Thingly',
           image_url,
-          availability: v.availability.available ? 'in_stock' : 'out_of_stock',
+          availability: v.availability.available ? (v.preorder ? 'pre_order' : 'in_stock') : 'out_of_stock',
           price: (v.price.amount / 100).toFixed(2) + ' BDT',
           target_countries: ['BD'],
           store_country: 'BD',

@@ -237,6 +237,7 @@ export function AdminOrders({
 }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [preordersOnly, setPreordersOnly] = useState(false);
   const { user } = useStore();
   const canVerifyPayments = user?.permissions?.includes('verify_payments') ?? false;
 
@@ -330,6 +331,7 @@ export function AdminOrders({
   };
 
   const filtered = orders.filter((o) => {
+    if (preordersOnly && !o.items.some(item => item.preorder)) return false;
     if (statusFilter !== 'ALL' && o.fulfillmentStatus !== statusFilter) return false;
     if (!search.trim()) return true;
     const q = search.toLowerCase();
@@ -363,6 +365,11 @@ export function AdminOrders({
           <option value="DELIVERED">Delivered</option>
           <option value="CANCELLED">Cancelled</option>
         </select>
+        <label className="inline-flex items-center gap-2 text-sm text-gray-700">
+          <input type="checkbox" checked={preordersOnly} onChange={event => setPreordersOnly(event.target.checked)}
+            className="accent-indigo-600" />
+          Preorders only
+        </label>
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
@@ -385,6 +392,7 @@ export function AdminOrders({
                     <div className="font-mono-num font-semibold text-gray-900">
                       {ord.orderNumber}
                     </div>
+                    {ord.items.some(item => item.preorder) && <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">Preorder</span>}
                     <div className="text-[11px] text-gray-500">
                       {new Date(ord.createdAt).toLocaleDateString()}
                     </div>
@@ -519,6 +527,7 @@ export function AdminOrders({
                 <div key={`${it.productId}-${it.sku}`} className="flex justify-between text-xs">
                   <span className="text-gray-700">
                     {it.title} {it.variantName ? `(${it.variantName})` : ''} × {it.quantity}
+                    {it.preorder && <span className="ml-2 font-semibold text-amber-700">Preorder</span>}
                   </span>
                   <span className="font-mono-num">{formatCurrency(it.price * it.quantity)}</span>
                 </div>

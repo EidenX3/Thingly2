@@ -116,7 +116,7 @@ export async function invoicePdf(order:Order):Promise<Buffer> {
   let y = tableHeading(Math.max(235,180+addressLines.length*13+14));
   for(const [index,item] of order.items.entries()){
     const title=wrap(item.title,210,10,true);
-    const details=wrap([item.variantName,item.sku].filter(Boolean).join('  |  '),210,8);
+    const details=wrap([item.variantName,item.sku,item.preorder?'Preorder':null].filter(Boolean).join('  |  '),210,8);
     const rowHeight=Math.max(43,20+title.length*13+details.length*11);
     const summaryRoom=index===order.items.length-1?224:0;
     if(y+rowHeight+summaryRoom>bottom)y=nextPage(true);

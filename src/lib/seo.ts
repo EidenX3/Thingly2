@@ -1,4 +1,4 @@
-import {infoPage,storeGraph,homeTitle,shopTitle,productSearchTitle,searchImage,intro} from './store-info.ts';
+import {infoPage,storeGraph,homeTitle,shopTitle,productSearchTitle,searchImage,productAvailability,intro} from './store-info.ts';
 import type { Product } from './types.ts';
 
 const SITE_ORIGIN = 'https://thingly.store';
@@ -100,7 +100,7 @@ export function getPageSeo(pathname: string, products: Product[],email?:string):
         url: `${SITE_ORIGIN}/product/${encodeURIComponent(product.slug)}`,
         priceCurrency: 'BDT',
         price: product.basePrice.toFixed(2),
-        availability: product.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+        availability: productAvailability(product.stock,product.preorder),
         itemCondition: 'https://schema.org/NewCondition',
       },
     };

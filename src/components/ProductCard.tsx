@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Heart, ShoppingBag, Star } from 'lucide-react';
+import { ShoppingBag, Star } from 'lucide-react';
 import { useStore } from '../context/StoreContext.tsx';
 import {
   computeTotalStock,
@@ -15,19 +15,8 @@ interface ProductCardProps {
 }
 
 export function ProductCard({ product, onOpen }: ProductCardProps) {
-  const { categories, settings, navigate, addToCart, trackCartActivity } = useStore();
+  const { categories, settings, navigate, addToCart } = useStore();
   const [hovered, setHovered] = useState(false);
-  const [saved, setSaved] = useState(() => {
-    try { return localStorage.getItem('thingly-wishlist:' + product.id) === '1'; } catch { return false; }
-  });
-  function toggleWishlist() {
-    const next = !saved;
-    setSaved(next);
-    try { if (next) localStorage.setItem('thingly-wishlist:' + product.id, '1'); else localStorage.removeItem('thingly-wishlist:' + product.id); } catch { /* Storage can be blocked. */ }
-    window.dispatchEvent(new Event('thingly:wishlist-change'));
-    if (next) void trackCartActivity({ type: 'WISHLIST_ADDED', productId: product.id });
-  }
-
   const category = categories.find((c) => c.id === product.categoryId);
   const hasDiscount = product.compareAtPrice && product.compareAtPrice > product.basePrice;
   const discountPct = hasDiscount
@@ -39,7 +28,7 @@ export function ProductCard({ product, onOpen }: ProductCardProps) {
   const totalStock = computeTotalStock(product.stock, product.variants);
 
   const resolvedBadge = resolveProductBadge(product, settings);
-  const kickerLabel = resolvedBadge || (hasDiscount ? `Save ${discountPct}%` : null);
+  const kickerLabel = product.preorder ? 'Preorder' : resolvedBadge || (hasDiscount ? `Save ${discountPct}%` : null);
 
   return (
     <article
@@ -67,10 +56,6 @@ export function ProductCard({ product, onOpen }: ProductCardProps) {
           />
         </a>
 
-        <button type="button" aria-label={saved ? 'Remove from wishlist' : 'Add to wishlist'} aria-pressed={saved}
-          onClick={toggleWishlist} className="absolute right-3 top-3 rounded-full bg-white p-2 text-indigo-700 shadow-sm">
-          <Heart className={saved ? 'h-4 w-4 fill-current' : 'h-4 w-4'} />
-        </button>
         {kickerLabel && (
           <span
             className={`absolute top-3 left-3 px-2.5 py-1 rounded text-[11px] font-semibold tracking-wide pointer-events-none ${
@@ -122,7 +107,8 @@ export function ProductCard({ product, onOpen }: ProductCardProps) {
           }`}
         >
           {totalStock <= 0
-            ? 'Out of stock'
+            ? (product.preorder ? 'Preorders full' : 'Out of stock')
+            : product.preorder ? totalStock + ' available to preorder'
             : totalStock <= 6
               ? `Only ${totalStock} in stock`
               : `${totalStock} in stock`}
@@ -144,11 +130,11 @@ export function ProductCard({ product, onOpen }: ProductCardProps) {
             type="button"
             disabled={totalStock <= 0}
             onClick={() => addToCart(product.id, undefined, 1, true)}
-            aria-label={`Add ${product.title} to bag`}
+            aria-label={product.preorder ? `Preorder ${product.title}` : `Add ${product.title} to bag`}
             className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#4F46E5] text-white text-xs font-medium hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-500 transition-colors whitespace-nowrap shrink-0"
           >
             <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-            <span>{totalStock > 0 ? 'Add' : 'Sold Out'}</span>
+            <span>{totalStock > 0 ? (product.preorder ? 'Preorder' : 'Add') : 'Sold Out'}</span>
           </button>
         </div>
       </div>

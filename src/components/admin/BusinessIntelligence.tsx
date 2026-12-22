@@ -33,7 +33,7 @@ const advancedViews = {
   marketing: { label: 'Marketing', options: { campaigns: 'Campaigns', sources: 'Campaign sources and media', coupons: 'Coupons' } },
   inventory: { label: 'Inventory', options: { velocity: 'Sales velocity', stock: 'Current stock', low: 'Low stock', out: 'Out of stock', movements: 'Movement history', restocks: 'Restocks', adjustments: 'Adjustments' } },
   delivery: { label: 'Delivery & Couriers', options: { carriers: 'Couriers', districts: 'Districts' } },
-  discovery: { label: 'Search & Wishlist', options: { terms: 'Search terms', products: 'Products opened from search', wishlist: 'Wishlist', options: 'Size and color labels' } },
+  discovery: { label: 'Search activity', options: { terms: 'Search terms', products: 'Products opened from search', options: 'Size and color labels' } },
   returns: { label: 'Returns & Cancellations', options: { trend: 'Daily trend', reasons: 'Recorded reasons', products: 'Returned products' } },
   location: { label: 'Customer Location', options: { districts: 'Districts', divisions: 'Divisions', products: 'Products by district' } },
   ga: { label: 'Website & GA4', options: { sources: 'Traffic sources', channels: 'Channels', landing: 'Landing pages', pages: 'Popular pages', devices: 'Devices', geography: 'Countries', campaigns: 'Campaigns' } },

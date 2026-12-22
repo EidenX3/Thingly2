@@ -1275,6 +1275,7 @@ export class StoreRepository {
         sku: string;
         price: number;
         unitCostSnapshot?: number;
+        preorder: boolean;
         quantity: number;
         image: string;
       }[] = [];
@@ -1291,6 +1292,9 @@ export class StoreRepository {
         const prod = workingProducts.get(reqItem.productId);
         if (!prod || prod.status !== 'active') {
           throw new AppError(400, 'One or more products are unavailable.');
+        }
+        if (prod.preorder && !normalizedPayload.acceptedPreorderProductIds?.includes(prod.id)) {
+          throw new AppError(409, 'Your bag includes a preorder item. Refresh the page and confirm that it will ship later.');
         }
         const qty = Math.floor(Number(reqItem.quantity) || 0);
         if (prod.variants.length > 0 && !reqItem.variantId) {
@@ -1320,6 +1324,7 @@ export class StoreRepository {
           variantId: variant?.id,
           variantName: variant?.name,
           title: prod.title,
+          preorder: Boolean(prod.preorder),
           sku: variant ? variant.sku : prod.sku,
           price: unitPrice,
           ...(Number.isFinite(currentUnitCost) && currentUnitCost > 0 ? { unitCostSnapshot: roundMoney(currentUnitCost) } : {}),
@@ -1479,6 +1484,7 @@ export class StoreRepository {
               productImage: it.image,
               unitPrice: roundMoney(it.price),
               unitCostSnapshot: it.unitCostSnapshot ?? null,
+              preorder: it.preorder,
               quantity: it.quantity,
               lineTotal: roundMoney(it.price * it.quantity),
             })),
@@ -2042,6 +2048,7 @@ export class StoreRepository {
         costPerItem: roundMoney(Number(input.costPerItem || 0)),
         categoryId,
         stock: totalStock,
+        preorder: input.preorder === true,
         sku: sku.slice(0, 100),
         status: input.status === 'draft' ? 'DRAFT' : 'ACTIVE',
         featured: Boolean(badge),
@@ -2168,6 +2175,7 @@ export class StoreRepository {
         categoryId:
           input.categoryId !== undefined ? String(input.categoryId) : existing.categoryId,
         stock: transactionTotalStock,
+        preorder: typeof input.preorder === 'boolean' ? input.preorder : lockedProduct.preorder,
         sku: input.sku !== undefined ? String(input.sku).trim().slice(0, 100) : existing.sku,
         status:
           input.status === 'draft'

@@ -48,6 +48,7 @@ const productFields = {
   specs: z.array(z.string().max(500)).max(100).optional(),
   badge: z.string().max(80).nullable().optional(),
   badgeMode: z.enum(['auto', 'manual', 'none']).optional(),
+  preorder: z.boolean().optional(),
   images: z.array(productMediaUrl).max(30).optional(),
   imageNames: z.record(z.string(), z.string().max(120)).optional(),
   variants: z.array(productVariant).max(100).optional(),
@@ -62,6 +63,7 @@ const productUpdate = z.object(Object.fromEntries(
 export const bodySchemas = {
 
   checkout: z.object({
+    acceptedPreorderProductIds: z.array(id).max(50).optional(),
     idempotencyKey: z.string().trim().min(8).max(128).optional(),
     customerEmail: email,
     customerName: z.string().trim().min(2).max(120),

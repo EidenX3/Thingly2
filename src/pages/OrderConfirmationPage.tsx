@@ -194,6 +194,7 @@ export function OrderConfirmationPage({ orderNumber }: OrderConfirmationPageProp
             <div key={`${item.productId}-${item.sku}`} className="flex justify-between text-sm">
               <span className="text-gray-700">
                 {item.title} {item.variantName ? `(${item.variantName})` : ''} × {item.quantity}
+                {item.preorder && <span className="ml-2 text-xs font-semibold text-amber-700">Preorder</span>}
               </span>
               <span className="font-mono-num font-medium text-gray-900">
                 {formatCurrency(item.price * item.quantity)}

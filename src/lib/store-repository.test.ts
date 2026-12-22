@@ -133,6 +133,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
 
   const checkout = (productId: string, email: string, options: Partial<CheckoutPayload> = {}): CheckoutPayload => ({
     idempotencyKey: options.idempotencyKey,
+    acceptedPreorderProductIds: options.acceptedPreorderProductIds,
     customerEmail: email,
     customerName: 'Integration Customer',
     shippingAddress: {
@@ -342,6 +343,34 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
       const updated = await prisma.order.findUniqueOrThrow({ where: { id: created.order.id } });
       assert.equal(updated.orderStatus, 'DELIVERED');
       assert.equal(updated.paymentStatus, 'PAID');
+    });
+
+    await t.test('preorder consent, allocation and permanent order item label', async () => {
+      const itemId = ordinaryProductId;
+      const acceptedPreorderProductIds = [itemId];
+      const email = prefix + '-preorder@example.invalid';
+      const original = await prisma.product.findUniqueOrThrow({ where: { id: itemId } });
+      const updated = await repo.updateProduct(itemId, { preorder: true, stock: 1 }, adminId);
+      assert.equal(updated.preorder, true);
+      try {
+        await assert.rejects(repo.createOrderCheckout({ payload: checkout(itemId, email) }), /confirm that it will ship later/);
+        await assert.rejects(repo.createOrderCheckout({
+          payload: checkout(itemId, email, { acceptedPreorderProductIds: [stockProductId] }),
+        }), /confirm that it will ship later/);
+        const placed = await repo.createOrderCheckout({
+          payload: checkout(itemId, email, { acceptedPreorderProductIds }),
+        });
+        assert.equal(placed.order.items[0].preorder, true);
+        await assert.rejects(repo.createOrderCheckout({
+          payload: checkout(itemId, email, { acceptedPreorderProductIds }),
+        }), /Insufficient stock/);
+        await repo.updateProduct(itemId, { preorder: false }, adminId);
+        assert.equal((await prisma.orderItem.findFirstOrThrow({ where: { orderId: placed.order.id } })).preorder, true);
+        await repo.updateAdminOrder(placed.order.id, adminId, { fulfillmentStatus: 'CANCELLED' });
+        assert.equal((await prisma.product.findUniqueOrThrow({ where: { id: itemId } })).stock, 1);
+      } finally {
+        await repo.updateProduct(itemId, { preorder: original.preorder, stock: original.stock }, adminId);
+      }
     });
 
     await t.test('cancellation restores stock once and prevents reopening a cancelled order', async () => {

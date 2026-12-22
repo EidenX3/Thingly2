@@ -405,7 +405,11 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
           </div>
 
           {/* Stock Urgency */}
-          {activeStock > 0 && activeStock <= 6 ? (
+          {product.preorder ? (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900">
+              {activeStock > 0 ? 'Available to preorder. Ships when stock arrives.' : 'Preorders are full for this option.'}
+            </p>
+          ) : activeStock > 0 && activeStock <= 6 ? (
             <div className="px-3.5 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold font-mono-num">
               Only {activeStock} left in stock — ready for dispatch
             </div>
@@ -450,7 +454,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                                 : 'text-gray-500'
                           }`}
                         >
-                          {variant.stock > 0 ? `${variant.stock} left` : 'Sold out'}
+                          {variant.stock > 0 ? `${variant.stock} ${product.preorder ? 'preorder slots' : 'left'}` : product.preorder ? 'Preorders full' : 'Sold out'}
                         </span>
                       </div>
                       <div className="text-[11px] text-gray-500 flex items-center justify-between mt-0.5">
@@ -494,7 +498,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                 className="flex-1 min-w-0 py-3 px-4 sm:px-5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-500 transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 <ShoppingBag className="w-4 h-4 shrink-0" />
-                <span>{activeStock > 0 ? 'Add to Bag' : 'Out of Stock'}</span>
+                <span>{activeStock > 0 ? (product.preorder ? 'Preorder' : 'Add to Bag') : product.preorder ? 'Preorders full' : 'Out of Stock'}</span>
               </button>
             </div>
 
@@ -507,7 +511,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
               }}
               className="w-full py-3 px-5 rounded-lg bg-[#111827] text-white text-sm font-semibold hover:bg-gray-800 disabled:bg-gray-200 disabled:text-gray-500 transition-colors"
             >
-              Buy It Now
+              {product.preorder ? 'Preorder now' : 'Buy It Now'}
             </button>
           </div>
 
@@ -540,7 +544,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                 title: 'Shipping & Returns Policy',
                 body: (
                   <p className="text-sm text-gray-600 leading-relaxed">
-                    Dispatched within 24 hours in protective foam packaging. {SHIPPING_NOTICE}. Our 30-day studio trial includes a free return label.
+                    {product.preorder ? 'Preorders ship once stock arrives.' : 'Dispatched within 24 hours in protective foam packaging.'} {SHIPPING_NOTICE}. Our 30-day studio trial includes a free return label.
                   </p>
                 ),
               },

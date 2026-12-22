@@ -76,6 +76,7 @@ export function CheckoutPage() {
   const [bkashTransactionId, setBkashTransactionId] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [acceptedPreorderKey, setAcceptedPreorderKey] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(() =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
@@ -97,6 +98,10 @@ export function CheckoutPage() {
   }, [user]);
 
   const totals = calculateCartTotals(cart, products, settings, 'STANDARD', appliedCoupon);
+  const preorderIds = [...new Set(cart.filter(item => products.some(product =>
+    product.id === item.productId && product.preorder)).map(item => item.productId))].sort();
+  const preorderKey = preorderIds.join(',');
+  const acceptedPreorder = preorderKey !== '' && acceptedPreorderKey === preorderKey;
 
   useEffect(() => {
     if (cart.length === 0 || !route.startsWith('/checkout')) return;
@@ -198,6 +203,10 @@ export function CheckoutPage() {
 
   const handleCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (preorderIds.length && !acceptedPreorder) {
+      toast('Confirm that your preorder items will ship later.', 'error');
+      return;
+    }
     const payload: CheckoutPayload = {
       idempotencyKey,
       customerEmail,
@@ -214,6 +223,7 @@ export function CheckoutPage() {
         country: FIXED_CHECKOUT_COUNTRY,
       },
       shippingMethod: 'STANDARD',
+      acceptedPreorderProductIds: acceptedPreorder ? preorderIds : undefined,
       paymentMethod,
       bkashNumber: paymentMethod === 'ONLINE' ? bkashNumber : undefined,
       bkashTransactionId: paymentMethod === 'ONLINE' ? bkashTransactionId : undefined,
@@ -622,6 +632,7 @@ export function CheckoutPage() {
                     <div className="text-xs text-gray-500">
                       {variant ? `${variant.name} · ` : ''}Qty {item.quantity}
                     </div>
+                    {product.preorder && <p className="mt-1 text-xs font-semibold text-amber-700">Preorder</p>}
                   </div>
                   <div className="text-sm font-mono-num font-semibold text-gray-900">
                     {formatCurrency(unitPrice * item.quantity)}
@@ -631,6 +642,14 @@ export function CheckoutPage() {
             })}
           </div>
 
+          {preorderIds.length > 0 && (
+            <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <input type="checkbox" required checked={acceptedPreorder}
+                onChange={event => setAcceptedPreorderKey(event.target.checked ? preorderKey : '')}
+                className="mt-1 accent-indigo-600" />
+              <span>I understand my preorder items will ship when stock arrives.</span>
+            </label>
+          )}
           <div className="border-t border-gray-200 pt-4 space-y-2 text-sm">
             <div className="flex justify-between text-gray-600">
               <span>Subtotal</span>

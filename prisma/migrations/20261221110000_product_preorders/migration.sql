@@ -1,0 +1,2 @@
+ALTER TABLE `products` ADD COLUMN `preorder` BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE `order_items` ADD COLUMN `preorder` BOOLEAN NOT NULL DEFAULT false;

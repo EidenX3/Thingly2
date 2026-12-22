@@ -203,6 +203,7 @@ export function TrackOrderPage() {
                         <span className="truncate">
                           {item.title} {item.variantName ? `(${item.variantName})` : ''} ×{' '}
                           {item.quantity}
+                          {item.preorder && <span className="ml-2 font-semibold text-amber-700">Preorder</span>}
                         </span>
                         <span className="font-mono-num shrink-0 font-medium text-gray-900">
                           {formatCurrency(item.price * item.quantity)}

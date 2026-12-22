@@ -83,6 +83,7 @@ export function AdminProducts({
   const [costPerItem, setCostPerItem] = useState(25);
   const [sku, setSku] = useState('');
   const [stock, setStock] = useState(10);
+  const [preorder, setPreorder] = useState(false);
   const [status, setStatus] = useState<'active' | 'draft'>('active');
   const [images, setImages] = useState<string[]>([]);
   const [imageNames, setImageNames] = useState<Record<string, string>>({});
@@ -103,6 +104,7 @@ export function AdminProducts({
     setProductTags(['Giftable']);
     setNewProductTagInput('');
     setBadgeMode('auto');
+    setPreorder(false);
     setManualBadge('');
     setBasePrice(65);
     setCompareAtPrice('');
@@ -138,6 +140,7 @@ export function AdminProducts({
     setCostPerItem(product.costPerItem);
     setSku(product.sku);
     setStock(product.stock);
+    setPreorder(Boolean(product.preorder));
     setStatus(product.status);
     setImages([...product.images]);
     setImageNames({ ...(product.imageNames || {}) });
@@ -190,6 +193,7 @@ export function AdminProducts({
       costPerItem: Number(costPerItem),
       sku,
       stock: resolvedStock,
+      preorder,
       status,
       images,
       imageNames: Object.keys(cleanedImageNames).length > 0 ? cleanedImageNames : undefined,
@@ -843,6 +847,7 @@ export function AdminProducts({
                     <td className="p-3 font-mono-num text-xs text-gray-600">{p.sku}</td>
                     <td className="p-3">
                       <div className="flex flex-wrap items-center gap-1 max-w-[210px]">
+                        {p.preorder && <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">Preorder</span>}
                         {resolvedBadge && (
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold ${
@@ -1219,7 +1224,7 @@ export function AdminProducts({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-gray-700 mb-1">
-                    {variants.length > 0 ? 'Total Stock (variants)' : 'Stock'}
+                    {preorder ? (variants.length ? 'Total preorder slots (variants)' : 'Preorder slots') : (variants.length ? 'Total stock (variants)' : 'Stock')}
                   </label>
                   <input
                     type="number"
@@ -1237,6 +1242,14 @@ export function AdminProducts({
                 </div>
               </div>
 
+              <label className="flex items-start gap-3 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm text-gray-700">
+                <input type="checkbox" checked={preorder} onChange={event => setPreorder(event.target.checked)}
+                  className="mt-1 accent-indigo-600" />
+                <span>
+                  <span className="block font-semibold text-gray-900">Sell as preorder</span>
+                  <span className="block text-xs text-gray-600">Customers will see a Preorder tag and confirm later dispatch at checkout. Enter the number of units customers can preorder using the stock field for this product or each variant. Zero closes preorders.</span>
+                </span>
+              </label>
               {/* Product Media Gallery */}
               <div className="border-t border-gray-200 pt-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1495,7 +1508,7 @@ export function AdminProducts({
                             next[idx] = { ...v, stock: Number(e.target.value) };
                             setVariants(next);
                           }}
-                          placeholder="Stock"
+                          placeholder={preorder ? 'Preorder slots' : 'Stock'}
                           aria-label={`Variant ${idx + 1} stock`}
                           className="w-full min-w-0 px-2.5 py-1.5 text-xs bg-white border border-gray-300 rounded-lg font-mono-num"
                         />

@@ -538,6 +538,7 @@ export function AccountPage() {
                           >
                             <span>
                               {item.title} × {item.quantity}
+                              {item.preorder && <span className="ml-2 text-xs font-semibold text-amber-700">Preorder</span>}
                             </span>
                             <div className="flex items-center gap-3">
                               {ord.fulfillmentStatus === 'DELIVERED' && (

@@ -20,16 +20,16 @@ export function llms(origin:string,email:string){
     ...profiles.map(p=>'- ['+p.name+']('+p.url+')'),''].join('\n');
 }
 
-export function publicCopy(path:string,origin:string,email:string,items:PublicItem[]=[],product?:{title:string;description:string;price:string;stock:number;sku:string;variants?:{name:string;price:string;stock:number}[]},hero?:{title:string;subtitle:string}){
+export function publicCopy(path:string,origin:string,email:string,items:PublicItem[]=[],product?:{title:string;description:string;price:string;stock:number;sku:string;preorder?:boolean;variants?:{name:string;price:string;stock:number}[]},hero?:{title:string;subtitle:string}){
   const about=infoPage(path);
   const title=product?.title??about?.title??(path==='/shop'?'Shop Thingly':homeTitle);
   const paragraphs=[product?.description??about?.description??intro];
   if(path==='/' || path==='/shop') paragraphs.push('Choose a product and select a variant to add to cart. At checkout, pay with bKash or choose cash on delivery.');
   if(path==='/' && hero) paragraphs.push(hero.title,hero.subtitle);
-  const price=(value:string,stock:number)=>'৳'+value+' · '+(stock>0?'In stock':'Out of stock');
-  if(product) paragraphs.push('SKU '+product.sku+' · '+price(product.price,product.stock),...(product.variants??[]).map(v=>v.name+' · '+price(v.price,v.stock)));
+  const price=(value:string,stock:number,preorder?:boolean)=>'৳'+value+' · '+(preorder?(stock>0?'Preorder · ships when available':'Preorders full'):(stock>0?'In stock':'Out of stock'));
+  if(product) paragraphs.push('SKU '+product.sku+' · '+price(product.price,product.stock,product.preorder),...(product.variants??[]).map(v=>v.name+' · '+price(v.price,v.stock,product.preorder)));
   const nav=[...links.map(([name,url])=>({name,url:origin+url})),{name:contactEmail(email),url:'mailto:'+contactEmail(email)},...profiles];
-  const list=items.map(p=>({name:p.title+' · '+price(p.basePrice.toFixed(2),p.stock),url:origin+'/product/'+encodeURIComponent(p.slug)}));
+  const list=items.map(p=>({name:p.title+' · '+price(p.basePrice.toFixed(2),p.stock,p.preorder),url:origin+'/product/'+encodeURIComponent(p.slug)}));
   const htmlLinks=(rows:typeof nav)=>rows.map(p=>'<li><a href="'+escapeHtml(p.url)+'">'+escapeHtml(p.name)+'</a></li>').join('');
   const mdLinks=(rows:typeof nav)=>rows.map(p=>'- ['+markdown(p.name)+']('+p.url+')').join('\n');
   const sections=about?.sections??[];

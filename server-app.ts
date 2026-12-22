@@ -3,7 +3,7 @@ import {registerCommerce} from './server/commerce.ts';
 import {registerAgentServices,registerPublicDirectory,searchMetadata} from './server/agent-services.ts';
 import {registerCatalogAgent,registerServerCard,visible} from './server/catalog-agent.ts';
 import {escapeHtml,llms,publicCopy} from './server/public-pages.ts';
-import {homeTitle,shopTitle,productSearchTitle,searchImage,infoPage,intro,storeGraph} from './src/lib/store-info.ts';
+import {homeTitle,shopTitle,productSearchTitle,searchImage,productAvailability,infoPage,intro,storeGraph} from './src/lib/store-info.ts';
 import {mapSettingValueToDto} from './server/mappers.ts';
 import { invoicePdf, receiptHash, startReceiptWorker } from './server/receipts.ts';
 import { mapOrderToDto } from './server/mappers.ts';
@@ -1219,10 +1219,10 @@ function attachFrontendRoutes(app: express.Express) {
     const pathname=req.path.replace(/\/+$/,'')||'/';
     const page=infoPage(pathname);
     const [config,rows]=await Promise.all([settings(),page?[]:getPrisma().product.findMany({
-      where:visible,select:{name:true,slug:true,price:true,stock:true,media:{where:{mediaType:'IMAGE'},select:{url:true},orderBy:{sortOrder:'asc'},take:1}},
+      where:visible,select:{name:true,slug:true,price:true,stock:true,preorder:true,media:{where:{mediaType:'IMAGE'},select:{url:true},orderBy:{sortOrder:'asc'},take:1}},
       orderBy:[{createdAt:'desc'},{id:'asc'}],take:pathname==='/'?12:100
     })]);
-    const items=rows.map(p=>({title:p.name,slug:p.slug,basePrice:Number(p.price),stock:p.stock,images:p.media.map(m=>m.url)}));
+    const items=rows.map(p=>({title:p.name,slug:p.slug,basePrice:Number(p.price),stock:p.stock,preorder:p.preorder,images:p.media.map(m=>m.url)}));
     const url=siteOrigin+pathname;
     const hero=config.heroSection?.enabled===false?undefined:config.heroSection?.slides?.[0]??{title:config.heroTitle,subtitle:config.heroSubtitle};
     const copy=publicCopy(pathname,siteOrigin,config.contactEmail,items,undefined,hero);
@@ -1325,7 +1325,7 @@ function attachFrontendRoutes(app: express.Express) {
         url,
         priceCurrency: 'BDT',
         price: product.price.toString(),
-        availability: product.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+        availability: productAvailability(product.stock,product.preorder),
         itemCondition: 'https://schema.org/NewCondition',
       },
     };
@@ -1335,7 +1335,7 @@ function attachFrontendRoutes(app: express.Express) {
     }
     const title = productSearchTitle(product.slug,product.name);
     const copy=publicCopy(req.path,siteOrigin,(await settings()).contactEmail,[],{
-      title:product.name,description:product.description,price:product.price.toFixed(2),sku:product.sku,stock:product.stock,
+      title:product.name,description:product.description,price:product.price.toFixed(2),sku:product.sku,stock:product.stock,preorder:product.preorder,
       variants:product.variants.map(v=>({...v,price:v.price.toFixed(2)}))
     });
     advertise(res,url);

@@ -65,7 +65,10 @@ export const profiles=[
 export function contactEmail(value?:string){
   return value && /^[\w.+-]+@[\w.-]+\.[a-z]{2,}$/i.test(value.trim())?value.trim():'concierge@thingly.store';
 }
-export type PublicItem={title:string;slug:string;basePrice:number;stock:number;images:string[]};
+export type PublicItem={title:string;slug:string;basePrice:number;stock:number;images:string[];preorder?:boolean};
+export function productAvailability(stock:number,preorder?:boolean){
+  return 'https://schema.org/'+(stock<=0?'OutOfStock':preorder?'PreOrder':'InStock');
+}
 export function storeGraph(path:string,items:PublicItem[],email?:string,origin=storeOrigin){
   const org=origin+'/#organization';
   const site=origin+'/#website';
@@ -88,7 +91,7 @@ export function storeGraph(path:string,items:PublicItem[],email?:string,origin=s
       image:p.images.map(i=>searchImage(i,origin)).filter(Boolean),
       offers:{'@type':'Offer',url:origin+'/product/'+encodeURIComponent(p.slug),
         price:p.basePrice.toFixed(2),priceCurrency:'BDT',seller:{'@id':org},
-        availability:'https://schema.org/'+(p.stock>0?'InStock':'OutOfStock')}
+        availability:productAvailability(p.stock,p.preorder)}
     }
   }))});
   return {'@context':'https://schema.org','@graph':graph};
