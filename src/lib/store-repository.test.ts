@@ -378,6 +378,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         assert.deepEqual(delivered.to, [email]);
         assert.match(delivered.subject, /has been delivered/);
         assert.match(delivered.html, /thingly-invoice-logo\.jpeg/);
+        assert.ok(delivered.html.includes('https://thingly.store/account?tab=orders'));
         assert.doesNotMatch(delivered.text, /TRACK-42/);
         const jobs = await prisma.orderFulfillmentEmail.findMany({ where: { orderId } });
         assert.equal(jobs.length, 2);
@@ -530,6 +531,7 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
         authUser: customerProfile,
         cartSessionHash: sessionHash,
       });
+      assert.ok((await repo.getAccountOrders(customerProfile!, true)).some(order => order.id === created.order.id));
       await repo.updateAdminOrder(created.order.id, adminId, { fulfillmentStatus: 'DELIVERED' });
       const converted = await prisma.shoppingCart.findUniqueOrThrow({ where: { id: cart.id } });
       assert.equal(converted.status, 'CONVERTED');
@@ -666,6 +668,13 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
           assert.equal((await fetch(origin + '/api/admin/analyst/status', { headers: customerHeaders })).status, 403);
           assert.equal((await fetch(origin + '/api/admin/business-exports', { headers: customerHeaders })).status, 403);
           assert.equal((await fetch(origin + '/api/orders/lookup?orderNumber=' + customerOrderNumber, { headers })).status, 403);
+          const orderHistory = origin + '/api/account/orders';
+          const accountHistory = await (await fetch(orderHistory, { headers: customerHeaders })).json();
+          assert.ok(accountHistory.orders.some((order: { id: string }) => order.id === created.order.id));
+          const tracking = await fetch(orderHistory + '?view=active', { headers: customerHeaders });
+          assert.equal(tracking.status, 200);
+          assert.ok(!(await tracking.json()).orders.some((order: { id: string }) => order.id === created.order.id));
+          assert.equal((await fetch(orderHistory + '?view=active')).status, 401);
           assert.equal((await fetch(origin + '/api/admin/overview', { headers: { Authorization: 'Bearer reused-email' } })).status, 409);
           assert.equal((await prisma.user.findUniqueOrThrow({ where: { id: admin.id } })).firebaseUid, admin.firebaseUid);
           const overview = await (await fetch(origin + '/api/admin/overview', { headers })).json();

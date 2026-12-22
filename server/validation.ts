@@ -170,6 +170,7 @@ export const bodySchemas = {
 
 export const querySchemas = {
   orderLookup: z.strictObject({ orderNumber: z.string().trim().min(1).max(40) }),
+  accountOrders: z.object({ view: z.enum(['active']).optional() }),
   cartAnalytics: z.object({
     view: z.enum(['overview', 'carts', 'products', 'customers', 'abandoned']).default('overview'),
     from: z.string().datetime().optional(),

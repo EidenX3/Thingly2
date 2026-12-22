@@ -45,6 +45,7 @@ export async function sendDueFulfillmentEmails(db: PrismaClient) {
       const tracking = [row.carrier && `Carrier: ${row.carrier}`, row.trackingNumber && `Tracking number: ${row.trackingNumber}`]
         .filter((line): line is string => Boolean(line));
       const linkText = shipped ? 'Track your order' : 'View order details';
+      const orderUrl = shipped ? trackingUrl : 'https://thingly.store/account?tab=orders';
       const deliveryHelp = 'If your package hasn’t arrived, contact us at https://thingly.store/contact.';
       const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
 <body style="margin:0;background:#f5f5fa;color:#17182c;font-family:Arial,sans-serif">
@@ -55,7 +56,7 @@ export async function sendDueFulfillmentEmails(db: PrismaClient) {
         <h1 style="font-size:24px;line-height:1.25;margin:24px 0 12px">${heading}</h1>
         <p style="margin:0 0 16px">${escapeHtml(message)}</p>
         ${tracking.map(line => `<p style="margin:4px 0;overflow-wrap:anywhere">${escapeHtml(line)}</p>`).join('')}
-        <p style="margin:20px 0 0"><a href="${trackingUrl}" style="display:inline-block;background:#4035ba;color:#fff;padding:11px 18px;border-radius:6px;text-decoration:none;font-weight:bold">${linkText}</a></p>
+        <p style="margin:20px 0 0"><a href="${orderUrl}" style="display:inline-block;background:#4035ba;color:#fff;padding:11px 18px;border-radius:6px;text-decoration:none;font-weight:bold">${linkText}</a></p>
         ${shipped ? '' : '<p style="margin:16px 0 0;font-size:14px">If your package hasn’t arrived, <a href="https://thingly.store/contact" style="color:#4035ba">contact us</a>.</p>'}
       </td></tr>
     </table>
@@ -73,7 +74,7 @@ export async function sendDueFulfillmentEmails(db: PrismaClient) {
           from: process.env.ORDER_EMAIL_FROM!.trim(),
           to: [row.order.customerEmail],
           subject: `${heading} · ${row.order.orderNumber} | Thingly`,
-          text: [message, ...tracking, `${linkText}: ${trackingUrl}`, ...(shipped ? [] : [deliveryHelp])].join('\n'),
+          text: [message, ...tracking, `${linkText}: ${orderUrl}`, ...(shipped ? [] : [deliveryHelp])].join('\n'),
           html,
         }),
       });

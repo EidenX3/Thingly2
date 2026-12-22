@@ -24,7 +24,7 @@ export function TrackOrderPage() {
 
     setLoading(true);
     setError(null);
-    fetch('/api/account/orders', {
+    fetch('/api/account/orders?view=active', {
       headers: { Authorization: `Bearer ${authToken}` },
     })
       .then(async (res) => {
@@ -51,8 +51,8 @@ export function TrackOrderPage() {
         <h1 className="font-display text-3xl font-bold text-gray-900">Track Your Order</h1>
         <p className="text-sm text-gray-600 mt-1">
           {user
-            ? 'Your orders are shown below.'
-            : 'Sign in with the verified email used at checkout to view your orders.'}
+            ? 'Track your active orders below.'
+            : 'Sign in with the verified email used at checkout to track active orders.'}
         </p>
       </div>
 
@@ -62,9 +62,8 @@ export function TrackOrderPage() {
         <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm font-semibold text-gray-900">Signed in as {user.email}</p>
-            <p className="text-xs text-gray-600 mt-1">Loading order history securely from your account.</p>
           </div>
-          <button type="button" onClick={() => navigate('/account')} className="text-xs font-semibold text-[#4F46E5] hover:underline">Open account</button>
+          <button type="button" onClick={() => navigate('/account?tab=orders')} className="text-xs font-semibold text-[#4F46E5] hover:underline">View order history</button>
         </div>
       ) : (
         <>
@@ -79,14 +78,14 @@ export function TrackOrderPage() {
         </>
       )}
 
-      {loading && user && <p className="mt-5 text-sm text-gray-600">Loading your orders…</p>}
+      {loading && user && <p className="mt-5 text-sm text-gray-600">Loading active orders…</p>}
       {error && user && <div role="alert" className="mt-5 p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-red-700">{error}</div>}
 
       {orders && user && !loading && (
         <section className="mt-8 space-y-5" aria-label="Tracked orders">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-lg font-semibold text-gray-900">
-              Found {orders.length} {orders.length === 1 ? 'Order' : 'Orders'}
+              {orders.length === 0 ? 'No active orders' : `${orders.length} active ${orders.length === 1 ? 'order' : 'orders'}`}
             </h2>
             <span className="text-xs text-gray-500 font-mono-num">{user.email}</span>
           </div>
@@ -142,33 +141,27 @@ export function TrackOrderPage() {
                   </div>
                 )}
 
-                {order.fulfillmentStatus === 'CANCELLED' ? (
-                  <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-                    This order has been cancelled.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-4 gap-2">
-                    {TIMELINE_STEPS.map((step, idx) => {
-                      const reached = idx <= currentIdx;
-                      return (
-                        <div key={step}>
-                          <div
-                            className={`h-1.5 rounded-full ${
-                              reached ? 'bg-[#4F46E5]' : 'bg-gray-200'
-                            }`}
-                          />
-                          <div
-                            className={`text-[11px] font-semibold mt-1.5 ${
-                              reached ? 'text-gray-900' : 'text-gray-400'
-                            }`}
-                          >
-                            {step}
-                          </div>
+                <div className="grid grid-cols-4 gap-2">
+                  {TIMELINE_STEPS.map((step, idx) => {
+                    const reached = idx <= currentIdx;
+                    return (
+                      <div key={step}>
+                        <div
+                          className={`h-1.5 rounded-full ${
+                            reached ? 'bg-[#4F46E5]' : 'bg-gray-200'
+                          }`}
+                        />
+                        <div
+                          className={`text-[11px] font-semibold mt-1.5 ${
+                            reached ? 'text-gray-900' : 'text-gray-400'
+                          }`}
+                        >
+                          {step}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      </div>
+                    );
+                  })}
+                </div>
 
                 {order.trackingNumber && (
                   <div className="text-xs text-gray-700 bg-gray-50 border border-gray-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">

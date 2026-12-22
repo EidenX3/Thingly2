@@ -1651,10 +1651,11 @@ export class StoreRepository {
     throw new AppError(403, 'You do not have permission to view this order.');
   }
 
-  async getAccountOrders(user: UserProfile): Promise<Order[]> {
+  async getAccountOrders(user: UserProfile, activeOnly = false): Promise<Order[]> {
     const orders = await this.prisma.order.findMany({
       where: {
         OR: [{ userId: user.uid }, { userId: null, customerEmail: user.email.toLowerCase() }],
+        orderStatus: activeOnly ? { in: ['PENDING', 'PROCESSING', 'SHIPPED'] } : undefined,
       },
       include: { items: true, payments: { orderBy: { createdAt: 'desc' } } },
       orderBy: { createdAt: 'desc' },

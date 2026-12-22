@@ -612,8 +612,9 @@ export function createApp() {
   app.get(
     '/api/account/orders',
     requireAuth,
+    validateQuery(querySchemas.accountOrders),
     asyncHandler(async (req: AuthedRequest, res) => {
-      const orders = await getRepo().getAccountOrders(req.authUser!);
+      const orders = await getRepo().getAccountOrders(req.authUser!, req.query.view === 'active');
       res.json({ orders:orders.map(customerOrder) });
     }),
   );
