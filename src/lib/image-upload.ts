@@ -76,11 +76,12 @@ const ALLOWED_VIDEO_TYPES = new Set([
 async function uploadMediaToServer(
   file: Blob,
   authToken: string,
+  contentType = 'application/octet-stream',
 ): Promise<ReviewMediaItem> {
   const res = await fetch('/api/uploads/review-media', {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/octet-stream',
+      'Content-Type': contentType,
       Authorization: `Bearer ${authToken}`,
     },
     body: file,
@@ -115,7 +116,17 @@ export async function readReviewMediaFiles(
       throw new Error(`"${file.name}" is unsupported. Upload a JPEG, PNG, WebP, GIF, MP4, MOV, or WebM file.`);
     }
 
-    if (file.size > MAX_REVIEW_BYTES) throw new Error(`"${file.name}" exceeds the 8 MB upload limit.`);
+    if (isVideo) {
+      if (file.size > 40 * 1024 * 1024) throw new Error(`"${file.name}" exceeds the 40 MB video limit.`);
+      let video: Blob | undefined;
+      try { video = await (await import('./browser-review-video.ts')).compressReviewVideo(file); }
+      catch (error) { if (file.size > MAX_REVIEW_BYTES) throw error; }
+      if (video) {
+        results.push(await uploadMediaToServer(video, authToken, video.type));
+        continue;
+      }
+    }
+    if (file.size > MAX_REVIEW_BYTES) throw new Error(`"${file.name}" exceeds the 8 MB photo limit.`);
     results.push(await uploadMediaToServer(file, authToken));
   }
 

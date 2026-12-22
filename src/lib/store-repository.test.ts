@@ -654,15 +654,20 @@ test('Hostinger MySQL transaction, RBAC ownership, payment audit, and review int
             assert.equal(videoResponse.status, 206);
             assert.equal(videoResponse.headers.get('content-type'), 'video/mp4');
             assert.equal(Buffer.from(await videoResponse.arrayBuffer()).subarray(4, 8).toString(), 'ftyp');
+            const browserMp4 = await (await fetch(origin + video.url)).arrayBuffer();
+            const accepted = await fetch(upload, { method: 'POST', headers: { ...customerHeaders, 'Content-Type': 'video/mp4' }, body: browserMp4 });
+            assert.equal(accepted.status, 201);
+            const approvedVideo = (await accepted.json()).media;
+            assert.equal((await fetch(upload, { method: 'POST', headers: { ...customerHeaders, 'Content-Type': 'video/mp4' }, body: 'not a video' })).status, 413);
             const [previous] = await repo.customerReviews(customerProfile!.uid);
             const reviewPath = origin + '/api/reviews/' + previous.id;
             const updated = await fetch(reviewPath, { method: 'PUT', headers: { ...customerHeaders, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ productId: ordinaryProductId, rating: 5, comment: 'Test media review', media: [video, image] }) });
+              body: JSON.stringify({ productId: ordinaryProductId, rating: 5, comment: 'Test media review', media: [approvedVideo, image] }) });
             assert.equal(updated.status, 200);
             await repo.updateAdminReview(previous.id, { status: 'approved' });
             const listing = await (await fetch(origin + '/api/storefront')).json();
             const published = listing.reviews.find((review: { id: string }) => review.id === previous.id);
-            assert.deepEqual(published.media.map((item: { url: string }) => item.url), [video.url, image.url]);
+            assert.deepEqual(published.media.map((item: { url: string }) => item.url), [approvedVideo.url, image.url]);
             assert.equal((await fetch(reviewPath, { method: 'DELETE' })).status, 401);
             assert.equal((await fetch(reviewPath, { method: 'DELETE', headers })).status, 404);
             assert.equal((await fetch(reviewPath, { method: 'DELETE', headers: customerHeaders })).status, 204);

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { BufferSource, Input, MP4, WEBM } from 'mediabunny';
 import { storeMediaAsset, validateMagicBytes } from './media-storage.ts';
 import { AppError } from './store-repository.ts';
 
@@ -61,13 +62,41 @@ async function compressVideo(bytes: Buffer, format: string) {
   }
 }
 
-export async function processReviewMedia(bytes: Buffer) {
+async function saveBrowserEncodedVideo(bytes: Buffer, format: 'mp4' | 'webm') {
+  const container = format === 'mp4' ? MP4 : WEBM;
+  const input = new Input({ formats: [container], source: new BufferSource(bytes) });
+  try {
+    if (await input.getFormat() !== container) throw new Error('Unexpected video format');
+    const tracks = await input.getTracks();
+    const video = await input.getPrimaryVideoTrack();
+    const audio = await input.getPrimaryAudioTrack();
+    if (!video || tracks.length !== (audio ? 2 : 1)) throw new Error('Unexpected video tracks');
+    const [videoCodec, width, height, audioCodec, duration] = await Promise.all([
+      video.getCodec(), video.getCodedWidth(), video.getCodedHeight(), audio?.getCodec(), input.computeDuration(),
+    ]);
+    if (videoCodec !== (format === 'mp4' ? 'avc' : 'vp9') || (audio && audioCodec !== (format === 'mp4' ? 'aac' : 'opus')) ||
+      width < 2 || height < 2 || width > 1280 || height > 1280 || !Number.isFinite(duration) || duration <= 0 || duration > 60.2) {
+      throw new Error('Unsupported video encoding');
+    }
+  } catch {
+    throw new AppError(422, 'This video could not be verified. Try uploading a shorter clip.');
+  } finally {
+    input.dispose();
+  }
+  return storeMediaAsset({ buffer: bytes, ext: format, mediaType: 'video' }, { folder: 'reviews' });
+}
+
+export async function processReviewMedia(bytes: Buffer, browserEncoding?: 'mp4' | 'webm') {
   if (bytes.length < 12 || bytes.length > maxBytes) throw new AppError(413, 'Upload a photo or video up to 8 MB.');
   if (activeUploads >= 2) throw new AppError(503, 'Media processing is busy. Try uploading again in a moment.');
   activeUploads++;
   try {
+    if (browserEncoding) return await saveBrowserEncodedVideo(bytes, browserEncoding);
     const format = videoFormat(bytes);
     if (format) {
+      if (!await isReviewVideoEncoderReady()) {
+        throw new AppError(503, 'This browser could not prepare the video. Try an up-to-date Chrome, Edge, or Safari.');
+      }
       const buffer = await compressVideo(bytes, format);
       return await storeMediaAsset({ buffer, ext: 'mp4', mediaType: 'video' }, { folder: 'reviews' });
     }

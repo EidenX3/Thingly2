@@ -398,6 +398,7 @@ export function createApp() {
         storageProvider: getMediaStorageProvider(),
         mediaStorageConfigured: isMediaStorageConfigured(),
         reviewVideoEncoderReady: await isReviewVideoEncoderReady(),
+        reviewVideoBrowserEncodingEnabled: true,
         firebaseAdminConfigured: isFirebaseAdminConfigured(),
       });
     }),
@@ -690,7 +691,7 @@ export function createApp() {
     '/api/uploads/review-media',
     uploadLimiter,
     requireAuth,
-    express.raw({ type: 'application/octet-stream', limit: '8mb', inflate: false }),
+    express.raw({ type: ['application/octet-stream', 'video/mp4', 'video/webm'], limit: '8mb', inflate: false }),
     express.json({limit:'12mb'}),
     asyncHandler(async (req, res) => {
       let bytes: Buffer;
@@ -702,7 +703,8 @@ export function createApp() {
         try { bytes = parseValidatedMediaDataUrl(parsed.data.dataUrl, 'image-or-video').buffer; }
         catch { throw new AppError(422, 'This media file is invalid or too large.'); }
       }
-      const uploaded = await processReviewMedia(bytes);
+      const browserEncoding = req.is('video/mp4') ? 'mp4' : req.is('video/webm') ? 'webm' : undefined;
+      const uploaded = await processReviewMedia(bytes, browserEncoding);
       res.status(201).json({
         media: {
           id: uploaded.fileName,

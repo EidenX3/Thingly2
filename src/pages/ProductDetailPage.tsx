@@ -682,7 +682,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                                 className="sr-only"
                               />
                             </label>
-                            <p className="text-xs text-gray-500">Up to 8 MB per file and 60 seconds per video.</p>
+                            <p className="text-xs text-gray-500">Photos up to 8 MB. Videos up to 60 seconds and 40 MB.</p>
                             {reviewMedia.length > 0 && (
                               <div className="flex flex-wrap gap-2">
                                 {reviewMedia.map((item, idx) => (
