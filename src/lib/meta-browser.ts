@@ -1,7 +1,6 @@
 import {metaEvent, metaPixelUrl} from './meta-events.ts';
 
 let config:Promise<string|null>|undefined;
-const pending = new Set<HTMLImageElement>();
 function allowed(){
   return !(navigator as Navigator & {globalPrivacyControl?:boolean}).globalPrivacyControl&&
     document.cookie.split(';').some(c=>c.trim()==='thingly_meta=yes');
@@ -18,14 +17,11 @@ export function trackMeta(name:string,value?:unknown,eventID?:string){
     // Use the image beacon without running Meta code in the storefront.
     const image = new Image(1, 1);
     image.referrerPolicy = 'no-referrer';
-    pending.add(image);
-    const timer = window.setTimeout(cleanup, 15_000);
-    function cleanup() {
-      window.clearTimeout(timer);
-      pending.delete(image);
-    }
-    image.onload = cleanup;
-    image.onerror = cleanup;
+    image.hidden = true;
+    image.alt = '';
+    image.dataset.metaPixelEvent = event.event;
+    document.querySelector(`img[data-meta-pixel-event="${event.event}"]`)?.remove();
     image.src = metaPixelUrl(pixel, location.origin, path, event);
+    document.body.append(image);
   });
 }
