@@ -261,7 +261,7 @@ export function createApp() {
         styleSrc:["'self'","'unsafe-inline'"],
         fontSrc:["'self'",'data:'],
         imgSrc:["'self'",'https:','data:','blob:'],mediaSrc:["'self'",'https:','blob:','data:'],
-        connectSrc:["'self'",...(pixelId()?['https://www.facebook.com/tr/']:[]),'https://*.googleapis.com','https://*.google-analytics.com','https://*.analytics.google.com',
+        connectSrc:["'self'",'https://*.googleapis.com','https://*.google-analytics.com','https://*.analytics.google.com',
           'https://*.googletagmanager.com','https://*.firebaseapp.com','https://www.gstatic.com','https://accounts.google.com'],
         frameSrc:["'self'",'https://*.firebaseapp.com','https://accounts.google.com','https://www.googletagmanager.com'],
         formAction:["'self'"]

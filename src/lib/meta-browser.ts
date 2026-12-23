@@ -1,6 +1,7 @@
-import {metaEvent} from './meta-events.ts';
+import {metaEvent, metaPixelUrl} from './meta-events.ts';
 
 let config:Promise<string|null>|undefined;
+const pending = new Set<HTMLImageElement>();
 function allowed(){
   return !(navigator as Navigator & {globalPrivacyControl?:boolean}).globalPrivacyControl&&
     document.cookie.split(';').some(c=>c.trim()==='thingly_meta=yes');
@@ -14,13 +15,17 @@ export function trackMeta(name:string,value?:unknown,eventID?:string){
   config??=fetch('/api/meta/config').then(r=>r.json()).then(c=>c.pixelId).catch(()=>null);
   void config.then(pixel=>{
     if(!pixel||!allowed())return;
-    // Image transport keeps the third-party script out of checkout and private pages.
-    const url=new URL('https://www.facebook.com/tr/');
-    url.searchParams.set('id',pixel);
-    url.searchParams.set('ev',event.event);
-    url.searchParams.set('dl',location.origin+path);
-    url.searchParams.set('eid',event.eventID||crypto.randomUUID());
-    for(const [key,val] of Object.entries(event.data))url.searchParams.set('cd['+key+']',String(val));
-    void fetch(url,{mode:'no-cors',credentials:'omit',referrerPolicy:'no-referrer',keepalive:true,redirect:'error'}).catch(()=>{});
+    // Use the image beacon without running Meta code in the storefront.
+    const image = new Image(1, 1);
+    image.referrerPolicy = 'no-referrer';
+    pending.add(image);
+    const timer = window.setTimeout(cleanup, 15_000);
+    function cleanup() {
+      window.clearTimeout(timer);
+      pending.delete(image);
+    }
+    image.onload = cleanup;
+    image.onerror = cleanup;
+    image.src = metaPixelUrl(pixel, location.origin, path, event);
   });
 }
