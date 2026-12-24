@@ -1,4 +1,4 @@
-import {trackMeta} from '../lib/meta-browser.ts';
+import {clearMetaBrowserFrame, trackMeta} from '../lib/meta-browser.ts';
 import {useEffect,useState} from 'react';
 
 export function MetaPreferences(){
@@ -17,6 +17,7 @@ export function MetaPreferences(){
     document.cookie='thingly_meta='+value+';Path=/;Max-Age=15552000;SameSite=Lax'+(location.protocol==='https:'?';Secure':'');
     setOpen(false);
     if(value==='yes')trackMeta('page_view');
+    else clearMetaBrowserFrame();
   }
   return <>
     <button onClick={()=>setOpen(true)} className="underline">Ad preferences</button>
