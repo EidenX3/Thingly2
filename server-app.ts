@@ -1,4 +1,4 @@
-import {metaBrowserFrame,metaPurchase,pixelId} from './server/meta.ts';
+import {metaPurchase,pixelId} from './server/meta.ts';
 import {registerCommerce} from './server/commerce.ts';
 import {registerAgentServices,registerPublicDirectory,searchMetadata} from './server/agent-services.ts';
 import {registerCatalogAgent,registerServerCard,visible} from './server/catalog-agent.ts';
@@ -325,7 +325,6 @@ export function createApp() {
   registerAgentServices(app,getPrisma);
   registerCommerce(app,getPrisma);
   app.get('/api/meta/config',(req,res)=>res.set('Cache-Control','no-store').json({pixelId:req.get('Sec-GPC')==='1'?null:pixelId()}));
-  app.use(metaBrowserFrame);
   const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 40,
