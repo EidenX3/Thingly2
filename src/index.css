@@ -1,7 +1,5 @@
 @import "tailwindcss";
-@import "@fontsource-variable/newsreader/wght.css";
-@import "@fontsource-variable/newsreader/wght-italic.css";
-@import "./design1.css";
+@import "./design2.css";
 @import "@fontsource-variable/plus-jakarta-sans/wght.css";
 @import "@fontsource-variable/dm-sans/standard.css";
 @import "@fontsource-variable/dm-sans/standard-italic.css";

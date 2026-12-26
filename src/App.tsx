@@ -79,7 +79,7 @@ function AppShell() {
   };
 
   return (
-    <div data-storefront="design1" className="min-h-screen flex flex-col bg-[#FAFAFA] text-[#111827] transition-colors">
+    <div data-storefront="design2" className="min-h-screen flex flex-col bg-[#FAFAFA] text-[#111827] transition-colors">
       <Navbar />
       <div className="flex-1">
         <Suspense fallback={<PageLoadingState />}>{renderPage()}</Suspense>
