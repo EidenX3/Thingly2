@@ -47,6 +47,7 @@ function AppShell() {
     if (isCartOpen) void trackCartActivity({ type: 'CART_VIEWED' });
   }, [isCartOpen, trackCartActivity]);
 
+  if (/^\/(admin|account|track-order|order)(\/|$)/.test(pathname)) return <main className="p-10">Accounts and orders are unavailable in this preview. <a className="underline" href="/">Back to shop</a></main>;
   if (pathname.startsWith('/admin')) {
     return (
       <Suspense fallback={<PageLoadingState />}>

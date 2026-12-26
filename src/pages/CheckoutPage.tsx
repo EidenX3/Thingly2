@@ -301,7 +301,8 @@ export function CheckoutPage() {
         </p>
       </div>
 
-      <form onSubmit={handleCheckout} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <p className="mb-6 font-semibold">Design preview only. Payments and orders are disabled.</p>
+      <form inert onSubmit={event => event.preventDefault()} className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left: Form Sections */}
         <div className="lg:col-span-7 space-y-6">
           {/* 1. Contact Information */}
@@ -677,82 +678,7 @@ export function CheckoutPage() {
             </div>
           </div>
 
-          {/* bKash Send Money Card pulled out below Total Order Value when Online Payment is selected */}
-          {paymentMethod === 'ONLINE' && (
-            <div className="p-4 rounded-xl bg-pink-50 border border-pink-200 space-y-3">
-              <div className="flex items-start gap-2.5">
-                <Smartphone className="w-4 h-4 text-pink-700 shrink-0 mt-0.5" />
-                <div className="text-xs text-pink-950 space-y-1">
-                  <p className="font-semibold">
-                    Bkash Send money number:{' '}
-                    <span className="font-mono-num font-bold select-all">
-                      {BKASH_SEND_MONEY_NUMBER}
-                    </span>
-                  </p>
-                  <p className="text-pink-900">
-                    Send exactly <strong className="font-mono-num">{formatCurrency(totals.total)}</strong> via bKash Send Money, then enter the details below and click Payment Completed.
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-2.5 pt-1">
-                <div>
-                  <label
-                    htmlFor="chk-bkash-number"
-                    className="block text-xs font-medium text-pink-950 mb-1"
-                  >
-                    bKash Number Used *
-                  </label>
-                  <input
-                    id="chk-bkash-number"
-                    type="tel"
-                    value={bkashNumber}
-                    onChange={(e) => setBkashNumber(e.target.value)}
-                    placeholder="01XXXXXXXXX"
-                    className="w-full px-3 py-2 text-sm bg-white border border-pink-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-pink-500"
-                  />
-                  {fieldErrors.bkashNumber && (
-                    <p className="text-xs text-red-600 mt-1">{fieldErrors.bkashNumber}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="chk-bkash-trx"
-                    className="block text-xs font-medium text-pink-950 mb-1"
-                  >
-                    Transaction ID (TrxID) *
-                  </label>
-                  <input
-                    id="chk-bkash-trx"
-                    type="text"
-                    value={bkashTransactionId}
-                    onChange={(e) => setBkashTransactionId(e.target.value)}
-                    placeholder="BL84K92MPX"
-                    className="w-full px-3 py-2 text-sm bg-white border border-pink-200 rounded-lg font-mono-num focus:outline-none focus:ring-2 focus:ring-pink-500"
-                  />
-                  {fieldErrors.bkashTransactionId && (
-                    <p className="text-xs text-red-600 mt-1">{fieldErrors.bkashTransactionId}</p>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-3.5 px-5 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
-          >
-            <Lock className="w-4 h-4" />
-            <span>
-              {submitting
-                ? 'Processing Order...'
-                : paymentMethod === 'ONLINE'
-                  ? 'Payment Completed'
-                  : `Place COD Order (${formatCurrency(totals.total)})`}
-            </span>
-          </button>
+          <button disabled type="button" className="w-full border py-3">Preview only — orders disabled</button>
         </aside>
       </form>
     </main>

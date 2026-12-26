@@ -163,6 +163,7 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 const THEME_STORAGE_KEY = 'thingly_theme_v1';
 const RECENTLY_VIEWED_STORAGE_KEY = 'thingly_recently_viewed_v1';
 
+const previewOnly = true;
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [route, setRoute] = useState<string>(() => window.location.pathname + window.location.search);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -273,7 +274,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [refreshStorefront]);
 
   useEffect(() => {
-    if (!cartOwner || loadingStorefront) return;
+    if (previewOnly || !cartOwner || loadingStorefront) return;
     let cancelled = false;
     const headers: HeadersInit = { 'Content-Type': 'application/json' };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -440,7 +441,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     customerEmail?: string;
     customerPhone?: string;
   }): Promise<void> => {
-    if (!cartOwner) return Promise.resolve();
+    if (previewOnly || !cartOwner) return Promise.resolve();
     const headers: HeadersInit = { 'Content-Type': 'application/json' };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const eventKey = event.eventKey || (typeof crypto !== 'undefined' && crypto.randomUUID
@@ -766,7 +767,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     isSearchOpen,
     setSearchOpen,
     isAuthModalOpen,
-    setAuthModalOpen,
+    setAuthModalOpen: open => open ? toast('Accounts are unavailable in this preview.', 'info') : setAuthModalOpen(false),
     user,
     authToken,
     authReady,
