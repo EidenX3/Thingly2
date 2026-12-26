@@ -248,7 +248,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
   };
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-24 sm:pb-12">
+    <main className="detail max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-24 sm:pb-12">
       {/* Breadcrumb */}
       <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-gray-500 mb-6">
         <a
@@ -279,7 +279,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
       {/* Main Split Module */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
         {/* Left: Interactive Gallery */}
-        <div className="lg:col-span-7 space-y-4 lg:sticky lg:top-24">
+        <div className="lookbook lg:col-span-7 space-y-4 lg:sticky lg:top-24">
           <div
             className="relative aspect-[4/3] bg-white border border-gray-200 rounded-2xl overflow-hidden cursor-zoom-in"
             onClick={() => setZoomed((z) => !z)}
@@ -342,7 +342,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
         </div>
 
         {/* Right: Contiguous Purchase Module */}
-        <div className="lg:col-span-5 bg-white border border-gray-200 rounded-2xl p-6 sm:p-8 space-y-6">
+        <div className="specs lg:col-span-5 bg-white border border-gray-200 rounded-2xl p-6 sm:p-8 space-y-6">
           <div>
             <div className="flex items-center gap-2 text-xs text-gray-500">
               <span>{category?.name}</span>
@@ -516,7 +516,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
               }}
               className="w-full py-3 px-5 rounded-lg bg-[#111827] text-white text-sm font-semibold hover:bg-gray-800 disabled:bg-gray-200 disabled:text-gray-500 transition-colors"
             >
-              {product.preorder ? 'Preorder now' : 'Buy It Now'}
+              Preview checkout
             </button>
           </div>
 
@@ -592,15 +592,7 @@ export function ProductDetailPage({ slug }: ProductDetailPageProps) {
                       {!user ? (
                         <div className="rounded-lg bg-gray-50 border border-gray-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <p className="text-xs text-gray-600">
-                            Only verified buyers can write a review. Sign in to check your purchase history.
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => setAuthModalOpen(true)}
-                            className="shrink-0 px-3.5 py-1.5 rounded-lg bg-[#4F46E5] text-white text-xs font-semibold hover:bg-indigo-700"
-                          >
-                            Sign In
-                          </button>
+                            Reviews are read-only in this design preview.</p>
                         </div>
                       ) : mine.error ? (<p>Could not load your review. Please refresh.</p>) : checkingPurchase || mine.loading ? (
                         <p className="text-xs text-gray-500">Checking your purchase history...</p>

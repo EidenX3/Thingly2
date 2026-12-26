@@ -1,5 +1,6 @@
 @import "tailwindcss";
-@import "./design2.css";
+@import "@fontsource/anton/latin-400.css";
+@import "./studio.css";
 @import "@fontsource-variable/plus-jakarta-sans/wght.css";
 @import "@fontsource-variable/dm-sans/standard.css";
 @import "@fontsource-variable/dm-sans/standard-italic.css";

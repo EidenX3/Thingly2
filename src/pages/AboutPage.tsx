@@ -7,7 +7,7 @@ export function AboutPage() {
   const { navigate, settings } = useStore();
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-24 space-y-12">
+    <main className="studio-story max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-24 space-y-12">
       {/* Hero Story */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch bg-white border border-gray-200/80 rounded-2xl overflow-hidden">
         <div className="lg:col-span-6 p-6 sm:p-10 lg:p-12 flex flex-col justify-center">

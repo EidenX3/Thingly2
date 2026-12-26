@@ -138,7 +138,7 @@ export function ShopPage() {
                 : 'text-gray-700 hover:bg-gray-100'
             }`}
           >
-            All Objects
+            All objects
           </button>
           {categories.map((cat) => (
             <button
@@ -243,7 +243,7 @@ export function ShopPage() {
   );
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-8">
+    <main className="catalog max-w-7xl mx-auto px-4 sm:px-6 pt-8">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-gray-200">
         <div>
           <h1 className="font-display text-3xl font-bold text-gray-900">
@@ -260,7 +260,7 @@ export function ShopPage() {
           <button
             type="button"
             onClick={() => setMobileFiltersOpen(true)}
-            className="lg:hidden inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-gray-300 bg-white text-sm font-medium text-gray-800"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-gray-300 bg-white text-sm font-medium text-gray-800"
           >
             <SlidersHorizontal className="w-4 h-4" />
             <span>Filters</span>
@@ -289,11 +289,11 @@ export function ShopPage() {
       </div>
 
       <div className="pt-8 grid grid-cols-1 lg:grid-cols-12 gap-8">
-        <aside className="hidden lg:block lg:col-span-3">{FilterPanel}</aside>
 
-        <section className="lg:col-span-9">
+
+        <section className="lg:col-span-12">
           {loadingStorefront && products.length === 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
               {Array.from({ length: 6 }).map((_, i) => (
                 <div key={i} className="bg-white border border-gray-200 rounded-xl h-80 animate-pulse" />
               ))}
@@ -326,7 +326,7 @@ export function ShopPage() {
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
                 {visibleProducts.map((product) => (
                   <ProductCard key={product.id} product={product} onOpen={searchable ? () => void trackCartActivity({ type: 'SEARCH_PRODUCT_OPENED', productId: product.id }) : undefined} />
                 ))}
@@ -350,7 +350,7 @@ export function ShopPage() {
 
       {/* Mobile Filter Drawer */}
       {mobileFiltersOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="filter-sheet fixed inset-0 z-50 flex">
           <div className="fixed inset-0 bg-black/40" onClick={() => setMobileFiltersOpen(false)} />
           <div className="relative z-10 w-80 max-w-full bg-white h-full p-6 overflow-y-auto shadow-2xl">
             <div className="flex items-center justify-between pb-4 mb-5 border-b border-gray-200">
@@ -365,6 +365,7 @@ export function ShopPage() {
               </button>
             </div>
             {FilterPanel}
+            <button className="show-results" onClick={()=>setMobileFiltersOpen(false)}>Show {filtered.length} objects</button>
           </div>
         </div>
       )}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import { ProductVisual } from '../ProductVisual.tsx';
 import type { HeroSlide } from '../../lib/types.ts';
 
@@ -53,46 +53,31 @@ export function HeroLiveShowcase({
   const goNext = () => setActiveIdx((prev) => (prev + 1) % count);
 
   const [headline, ...rest] = current.title.split(/\s+—\s+/);
-  const number = (i: number) => String(i + 1).padStart(2, '0');
-  return (
-    <section aria-label="Featured spotlight" className="spotlight">
-      <div className="stage">
-      {safeSlides.map((slide, idx) => (
-        <div key={slide.id} aria-hidden={idx !== activeIdx} className="spotlight-photo">
-          <ProductVisual src={slide.image} alt={slide.title} className="w-full h-full object-cover" />
-        </div>
-      ))}
-        <span className="counter">{number(activeIdx)} / {number(count - 1)}</span>
+
+  const choices = safeSlides.map((slide,i)=>({slide,i})).filter(({i})=>i!==activeIdx);
+  return <section className="exhibit" aria-label="Featured spotlight">
+    <div className="poster">
+      <ProductVisual src={current.image} alt={current.title}/>
+      <div className="poster-controls">
+        <span>{current.badgeText}</span>
+        {count>1 && <div><button aria-label="Previous spotlight slide" onClick={goPrev}><ChevronLeft/></button>
+          <button aria-label="Next spotlight slide" onClick={goNext}><ChevronRight/></button></div>}
       </div>
-      <div className="spotlight-copy" key={current.id}>
-        {current.badgeText && <p className="edition">{current.badgeText}</p>}
+      <div className="poster-copy">
         <h2>{headline}</h2>
-        {rest.length > 0 && <h3>{rest.join(' — ')}</h3>}
-        <p className="standfirst">{current.subtitle}</p>
-        <div className="shop-links">
-          <button onClick={() => onNavigate(current.ctaLink || '/shop')}>
-            {current.ctaText || 'Shop Collection'} <ArrowRight size={18} />
-          </button>
-          <button onClick={() => onNavigate('/shop')}>Explore All Objects</button>
-        </div>
+        {rest.length>0&&<p>{rest.join(' — ')}</p>}
+        <div><button onClick={()=>onNavigate(current.ctaLink||'/shop')}>{current.ctaText||'View product'} <ArrowUpRight/></button>
+        <button onClick={()=>onNavigate('/shop')}>Shop all</button></div>
       </div>
-      {count > 1 && (
-        <div className="spotlight-controls">
-          <div role="group" aria-label="Spotlight slides">
-
-            {safeSlides.map((slide, idx) => (
-              <button key={slide.id} aria-pressed={activeIdx === idx}
-                aria-label={`Show spotlight slide ${idx + 1}: ${slide.title}`}
-                onClick={() => setActiveIdx(idx)}><ProductVisual src={slide.image} alt="" /></button>
-            ))}
-
-          </div>
-          <div>
-            <button onClick={goPrev} aria-label="Previous spotlight slide"><ChevronLeft size={20}/></button>
-            <button onClick={goNext} aria-label="Next spotlight slide"><ChevronRight size={20}/></button>
-          </div>
-        </div>
-      )}
-    </section>
-  );
+    </div>
+    {choices.length>0&&<div className="other-posters">
+      {choices.slice(0,2).map(({slide,i})=><button key={slide.id} onClick={()=>setActiveIdx(i)} aria-label={'Show '+slide.title}>
+        <ProductVisual src={slide.image} alt=""/>
+        <span>{slide.title.split(/\s+—\s+/)[0]}<ArrowUpRight/></span>
+      </button>)}
+    </div>}
+    <div className="caption"><span>{String(activeIdx+1).padStart(2,'0')} / {String(count).padStart(2,'0')}</span><p>{current.subtitle}</p>
+      <div>{safeSlides.map((s,i)=><button key={s.id} aria-label={'Slide '+(i+1)} aria-pressed={activeIdx===i} onClick={()=>setActiveIdx(i)}/>)}</div>
+    </div>
+  </section>
 }

@@ -110,7 +110,7 @@ export function ShopByVibeCarousel({
 
   return (
     <section
-      aria-labelledby="categories-heading"
+      className="vibes" aria-labelledby="categories-heading"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => {
         setPaused(false);
@@ -177,22 +177,14 @@ export function ShopByVibeCarousel({
               if (dragStateRef.current.moved) return;
               onNavigate(`/shop?category=${cat.slug}`);
             }}
-            className="group relative flex-none w-[80%] sm:w-[calc((100%-16px)/2)] md:w-[calc((100%-32px)/3)] lg:w-[calc((100%-48px)/4)] aspect-[4/3] rounded-xl overflow-hidden bg-gray-900 text-left snap-start focus-visible:outline-2 focus-visible:outline-[#4F46E5]"
+            className="vibe"
           >
             <ProductVisual
               src={cat.coverImage}
               alt={cat.name}
               className="w-full h-full transition-transform duration-300 group-hover:scale-105 pointer-events-none"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent pointer-events-none" />
-            <div className="absolute inset-x-0 bottom-0 p-4 pointer-events-none">
-              <span className="text-sm font-semibold text-white block">{cat.name}</span>
-              {cat.description && (
-                <span className="text-xs text-gray-200 line-clamp-1 mt-0.5 block">
-                  {cat.description}
-                </span>
-              )}
-            </div>
+            <span>{cat.name}</span>
           </button>
         ))}
       </div>

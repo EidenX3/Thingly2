@@ -24,7 +24,7 @@ export function DrawersAndModals() {
     updateCartQty,
     removeFromCart,
     appliedCoupon,
-    setAppliedCoupon,
+
     isSearchOpen,
     setSearchOpen,
     isAuthModalOpen,
@@ -35,10 +35,6 @@ export function DrawersAndModals() {
     navigate,
     toast,
   } = useStore();
-
-  const [promoInput, setPromoInput] = useState('');
-  const [promoLoading, setPromoLoading] = useState(false);
-  const [promoError, setPromoError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedVariantId, setSelectedVariantId] = useState('');
@@ -70,33 +66,6 @@ export function DrawersAndModals() {
   }, [setAuthModalOpen, setCartOpen, setSearchOpen]);
 
   const totals = calculateCartTotals(cart, products, settings, 'STANDARD', appliedCoupon);
-
-  const handleApplyPromo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPromoError(null);
-    const code = promoInput.trim().toUpperCase();
-    if (!code) return;
-    setPromoLoading(true);
-    try {
-      const res = await fetch('/api/coupons/validate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, subtotal: totals.subtotal }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setPromoError(data.error || 'Invalid promo code.');
-        return;
-      }
-      setAppliedCoupon(data.coupon);
-      setPromoInput('');
-      toast(`Promo ${data.coupon.code} applied.`);
-    } catch {
-      setPromoError('Could not validate promo code.');
-    } finally {
-      setPromoLoading(false);
-    }
-  };
 
   const searchMatches = searchQuery.trim()
     ? products
@@ -206,13 +175,13 @@ export function DrawersAndModals() {
             onClick={() => setCartOpen(false)}
           />
           <aside
-            aria-label="Shopping bag"
+            aria-label="Shopping bag" data-basket=""
             className="relative z-10 w-full max-w-md bg-white h-full flex flex-col shadow-2xl border-l border-gray-200"
           >
             <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <ShoppingBag className="w-5 h-5 text-gray-900" />
-                <h2 className="font-display text-lg font-semibold text-gray-900">Your Bag</h2>
+                <h2 className="font-display text-lg font-semibold text-gray-900">Your bag</h2>
               </div>
               <button
                 type="button"
@@ -329,40 +298,6 @@ export function DrawersAndModals() {
 
             {cart.length > 0 && (
               <div className="p-6 border-t border-gray-200 bg-gray-50/70 space-y-4">
-                <form onSubmit={handleApplyPromo} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={promoInput}
-                    onChange={(e) => setPromoInput(e.target.value)}
-                    placeholder="Promo code (e.g. THINGLY15)"
-                    aria-label="Promo code"
-                    className="flex-1 px-3 py-2 text-sm bg-white border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#4F46E5]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={promoLoading}
-                    className="px-4 py-2 text-sm font-medium bg-gray-900 text-white rounded-lg hover:bg-gray-800 disabled:opacity-50"
-                  >
-                    Apply
-                  </button>
-                </form>
-                {promoError && <p className="text-xs text-red-600">{promoError}</p>}
-                {appliedCoupon && (
-                  <div className="flex items-center justify-between text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg">
-                    <span>
-                      Code <strong>{appliedCoupon.code}</strong> applied (-
-                      {formatCurrency(totals.discountAmount)})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setAppliedCoupon(null)}
-                      className="underline font-medium"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                )}
-
                 <div className="space-y-1.5 text-sm">
                   <div className="flex justify-between text-gray-600">
                     <span>Subtotal</span>
@@ -392,7 +327,7 @@ export function DrawersAndModals() {
                   }}
                   className="w-full py-3 px-4 rounded-lg bg-[#4F46E5] text-white text-sm font-semibold hover:bg-indigo-700 transition-colors flex items-center justify-center gap-2"
                 >
-                  <span>Proceed to Checkout</span>
+                  <span>Preview checkout</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -403,7 +338,7 @@ export function DrawersAndModals() {
 
       {/* Predictive Search Overlay */}
       {isSearchOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 px-4">
+        <div className="finder fixed inset-0 z-50 flex items-start justify-center">
           <div
             className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
             onClick={() => setSearchOpen(false)}
@@ -413,6 +348,7 @@ export function DrawersAndModals() {
             aria-label="Search Thingly products"
             className="relative z-10 w-full max-w-2xl bg-white rounded-xl shadow-2xl border border-gray-200 overflow-hidden"
           >
+            <h2 className="search-title">Search the collection</h2>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -427,7 +363,7 @@ export function DrawersAndModals() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search galaxy lamps, levitating planters, kinetic toys..."
+                placeholder="Find an object…"
                 aria-label="Search products"
                 className="flex-1 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none"
               />
