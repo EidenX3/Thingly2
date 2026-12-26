@@ -250,6 +250,10 @@ function requireCartDetailAccess(req: AuthedRequest) {
 
 export function createApp() {
   const app = express();
+  app.use((req, res, next) => {
+    if (req.hostname === 'design1.thingly.store') res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    next();
+  });
   app.set('trust proxy', 1);
 
   app.use(

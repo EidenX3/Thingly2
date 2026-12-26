@@ -32,6 +32,7 @@ export function ProductCard({ product, onOpen }: ProductCardProps) {
 
   return (
     <article
+      data-product-card=""
       className="group bg-white border border-gray-200/80 rounded-xl overflow-hidden flex flex-col transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
