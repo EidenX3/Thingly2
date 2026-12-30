@@ -1,5 +1,5 @@
 export const storeOrigin='https://thingly.store';
-export const homeTitle='Ambient Lighting & Room Decor in Bangladesh | Thingly';
+export const homeTitle='Thingly';
 export const shopTitle='Shop Ambient Lamps & Desk Decor in Bangladesh | Thingly';
 const productSearchNames = new Map([
   ['horizon-sunset-projection-lamp','Sunset Projection Lamp'],

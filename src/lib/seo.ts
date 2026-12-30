@@ -3,7 +3,7 @@ import type { Product } from './types.ts';
 
 const SITE_ORIGIN = 'https://thingly.store';
 const SITE_NAME = 'Thingly';
-const DEFAULT_TITLE = 'Thingly | Aesthetic Room Decor & Ambient Lighting';
+const DEFAULT_TITLE = homeTitle;
 const DEFAULT_DESCRIPTION =
   'Shop curated lifestyle objects, ambient lighting, kinetic desk sculptures, and thoughtful room decor from Thingly Bangladesh.';
 const DEFAULT_IMAGE = `${SITE_ORIGIN}/products/hero_starry_projector_1797063300249.jpg`;
